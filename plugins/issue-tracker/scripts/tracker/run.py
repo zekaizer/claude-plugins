@@ -1,0 +1,710 @@
+"""One tracker run: read the vault, ask the agents, write notes."""
+import re
+import traceback
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import PurePosixPath
+from urllib.parse import quote
+
+from . import daily, schemas
+from .agent import AgentError
+from .config import STATUSES
+from .notes import Note, sanitize_block, sanitize_line
+from .state import parse_decisions, weekdays_between, windows
+from .vault import VaultError
+
+_ID_RE = re.compile(r"iss-\d{8}-\d{2}")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣_.@:+=,;~$%&/-]+")
+_FRONT_KEYS = (
+    "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
+    "blocked_since", "waiting_on_me", "waiting_on_others", "next_due",
+)
+
+
+@dataclass
+class Issue:
+    path: str
+    note: Note
+    original: str
+
+    @property
+    def id(self):
+        return self.note.get("id")
+
+    @property
+    def stem(self):
+        return PurePosixPath(self.path).stem
+
+    @property
+    def status(self):
+        return self.note.get("status")
+
+
+def parse_date(value):
+    """A date from user-editable frontmatter, or None - a hand-edited value must not abort the run."""
+    try:
+        return date.fromisoformat(str(value).strip()[:10])
+    except ValueError:
+        return None
+
+
+def file_stem(title):
+    stem = re.sub(r'[\\/:*?"<>|#^\[\]]', " ", title)
+    return " ".join(stem.split())[:80].strip(" .") or "issue"
+
+
+class Runner:
+    def __init__(self, cfg, home, vault, claude, state, now, log, dry_run=False):
+        self.cfg, self.home, self.vault, self.claude, self.state = cfg, home, vault, claude, state
+        self.now, self.today, self.log, self.dry_run = now, now.date(), log, dry_run
+        self.L, self.lim = cfg["labels"], cfg["limits"]
+        self.providers = {p["name"]: p for p in cfg["providers"]}
+        self.issues = {}
+        self.dailies = {}
+        self.instructions = ""
+        self.ops = []
+        self.fresh = {}
+        self.targets = set()
+        self.track_all = False
+        self.incomplete = False
+        self.preview = []
+        self.plan = []
+
+    # ---- vault helpers
+
+    def put(self, path, text):
+        self.plan.append(path)
+        if not self.dry_run:
+            self.vault.write(path, text)
+
+    def front(self):
+        stamp = self.now.strftime(self.cfg["vault"]["modified_format"])
+        return self.cfg["vault"].get("note_frontmatter", "").strip("\n").replace("{now}", stamp)
+
+    def save(self, issue):
+        """Write the issue note if the runner changed it. Returns False when the vault refused the write."""
+        if issue.note.render() == issue.original:
+            return True
+        key = self.cfg["vault"]["modified_key"]
+        if key:
+            issue.note.set(key, self.now.strftime(self.cfg["vault"]["modified_format"]))
+        text = issue.note.render()
+        try:
+            self.put(issue.path, text)
+        except VaultError as e:
+            self.ops.append(f"{issue.stem}: {e}")
+            return False
+        issue.original = text
+        return True
+
+    def set_status(self, issue, status):
+        if issue.status != status:
+            self.state.log_change(self.today, issue.id, "transitions", f"- {issue.status} → {status}")
+        issue.note.set("status", status)
+        self.state.issue(issue.id)["status"] = status
+
+    def guide(self, rel):
+        path = self.home / rel
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+    # ---- step 1: read the vault, apply what the user did
+
+    def load(self):
+        paths = self.vault.list()
+        issue_paths = [p for p in paths if p.startswith("Issues/")]
+        daily_paths = sorted(p for p in paths if p.startswith("Daily/"))[-14:]
+        instr = [self.L["instructions"]] if self.L["instructions"] in paths else []
+        texts = self.vault.read(issue_paths + daily_paths + instr)
+        cap = self.lim["instructions_max_chars"]
+        self.instructions = texts.get(self.L["instructions"], "")
+        if len(self.instructions) > cap:
+            self.instructions = self.instructions[:cap]
+            self.ops.append(f"{self.L['instructions']}: truncated to {cap} chars")
+        self.dailies = {p: texts[p] for p in daily_paths if p in texts}
+        self.taken_stems = {PurePosixPath(p).stem for p in issue_paths}
+        self.taken_ids = {m for t in texts.values() for m in re.findall(r"^id:\s*[\"']?(iss-\d{8}-\d{2})", t, re.M)}
+        for path in issue_paths:
+            if path in texts:
+                self._index(path, texts[path])
+        for issue in list(self.issues.values()):
+            self._user_status_change(issue)
+
+    def _index(self, path, text):
+        try:
+            issue = Issue(path, Note(text), text)
+        except ValueError as e:
+            self.ops.append(f"{path}: skipped, {e}")
+            return
+        note = issue.note
+        if not note.get("status"):
+            note.set("status", "active")
+        if note.get("status").lower() not in STATUSES:
+            self.ops.append(f"{path}: skipped, unknown status {note.get('status')!r}")
+            return
+        if not note.get("id"):
+            self._register(issue)
+        if issue.id in self.issues:
+            self.ops.append(f"{path}: skipped, duplicate id {issue.id}")
+            return
+        self.issues[issue.id] = issue
+
+    def _next_id(self):
+        prefix = f"iss-{self.today:%Y%m%d}-"
+        new = next(f"{prefix}{n:02d}" for n in range(1, 100) if f"{prefix}{n:02d}" not in self.taken_ids)
+        self.taken_ids.add(new)
+        return new
+
+    def _register(self, issue):
+        """A note the user dropped into Issues/ with no id: fill in the runner keys and backfill it."""
+        note = issue.note
+        note.set("id", self._next_id())
+        if not note.get("title"):
+            note.set("title", issue.stem)
+        note.set("origin", "manual")
+        note.set("opened", self.today.isoformat())
+        self._fill(note)
+        self.state.issue(note.get("id"))["force"] = True
+
+    def _fill(self, note):
+        for key in _FRONT_KEYS:
+            if not note.has(key):
+                note.set(key, "0" if key.startswith("waiting") else "")
+        for key in ("anchors", "threads", "rejected"):
+            if not note.has(key):
+                note.set_list(key, [])
+        for name in ("state", "timeline", "memo"):
+            if not note.has_section(self.L[name]):
+                note.set_section(self.L[name], "", before=self.L["memo"])
+
+    def _user_status_change(self, issue):
+        note, rec = issue.note, self.state.issue(issue.id)
+        status = note.get("status").lower()
+        if status != note.get("status"):
+            note.set("status", status)
+        prev = rec.get("status")
+        if prev and prev != status:
+            self.state.log_change(self.today, issue.id, "transitions", f"- {prev} → {status}")
+            self._retire(issue.id, "candidate", "close", "reopen")
+            if status == "closed":
+                rec["close_pending"] = True
+                if not note.get("closed"):
+                    note.set("closed", self.today.isoformat())
+            elif prev == "closed":
+                note.set("closed", "")
+                self.targets.add(issue.id)
+        rec["status"] = status
+
+    def _retire(self, issue_id, *kinds):
+        """The user settled it by editing the note - a proposal still asking would act on a stale question."""
+        for p in self.state.open_proposals():
+            if p["issue"] == issue_id and p["type"] in kinds:
+                p["state"] = "expired"
+
+    def read_decisions(self):
+        for path, text in self.dailies.items():
+            for pid, yn in parse_decisions(text).items():
+                # A tick older than the proposal belongs to an earlier round of the same question.
+                if PurePosixPath(path).stem < self.state.proposals.get(pid, {}).get("created", ""):
+                    continue
+                if yn == "conflict":
+                    if self.state.proposals.get(pid, {}).get("state") == "open":
+                        self.ops.append(f"{path}: both boxes checked for ^p-{pid}, ignored")
+                else:
+                    self.state.decide(pid, yn)
+
+    def apply_decisions(self):
+        for p in self.state.unapplied():
+            issue = self.issues.get(p["issue"])
+            yes = p["state"] == "accepted"
+            if p["type"] == "file":
+                if yes and not any(i.note.get("proposal") == p["id"] for i in self.issues.values()):
+                    new = self.create_issue(p["payload"]["title"], "active", [p["target"]], [], "", p["id"])
+                    if not new:
+                        continue
+                    self.targets.add(new.id)
+            elif not issue:
+                self.ops.append(f"proposal ^p-{p['id']}: issue {p['issue']} not found")
+            else:
+                getattr(self, f"_apply_{p['type']}")(issue, p["target"], yes)
+                if not self.save(issue):
+                    continue
+            self.state.mark_applied(p["id"])
+
+    def _apply_candidate(self, issue, _target, yes):
+        if issue.status == "candidate":
+            self.set_status(issue, "active" if yes else "dropped")
+
+    def _apply_link(self, issue, unit, yes):
+        if yes:
+            self.link(issue, unit)
+        else:
+            issue.note.set_list("rejected", sorted(set(issue.note.get_list("rejected")) | {unit}))
+
+    def _apply_unlink(self, issue, unit, yes):
+        if not yes:
+            return
+        note = issue.note
+        note.remove_unit_lines(self.L, unit)
+        note.set_list("threads", [u for u in note.get_list("threads") if u != unit])
+        note.set_list("rejected", sorted(set(note.get_list("rejected")) | {unit}))
+        entry = self.state.day(self.today).get(issue.id, {})
+        entry["lines"] = [l for l in entry.get("lines", []) if f"<!--ref:{unit} " not in l]
+        entry["links"] = [u for u in entry.get("links", []) if u != unit]
+        self.state.issue(issue.id)["force"] = True
+        self.targets.add(issue.id)
+
+    def _apply_anchor(self, issue, anchor, yes):
+        if yes:
+            issue.note.set_list("anchors", sorted(set(issue.note.get_list("anchors")) | {anchor}))
+
+    def _apply_close(self, issue, _target, yes):
+        if yes and issue.status != "closed":
+            self.set_status(issue, "closed")
+            issue.note.set("closed", self.today.isoformat())
+            self.state.issue(issue.id)["close_pending"] = True
+
+    def _apply_reopen(self, issue, _target, yes):
+        if yes and issue.status == "closed":
+            self.set_status(issue, "active")
+            issue.note.set("closed", "")
+            self.targets.add(issue.id)
+
+    def link(self, issue, unit):
+        note = issue.note
+        if unit not in note.get_list("threads"):
+            note.set_list("threads", note.get_list("threads") + [unit])
+            rec = self.state.issue(issue.id)
+            rec["backfill"] = sorted(set(rec.get("backfill", [])) | {unit})
+            self.state.log_change(self.today, issue.id, "links", unit)
+        self.targets.add(issue.id)
+
+    def create_issue(self, title, status, units, anchors, summary, proposal=""):
+        title = sanitize_line(title)[:120] or "issue"
+        stem = file_stem(title)
+        iid = self._next_id()
+        if stem in self.taken_stems:
+            stem = f"{stem} {iid}"
+        self.taken_stems.add(stem)
+        front = self.front()
+        note = Note("---\n" + (front + "\n" if front else "") + f"---\n# {title}\n")
+        note.set("id", iid)
+        note.set("title", title)
+        note.set("status", status)
+        note.set("origin", "auto")
+        note.set("opened", self.today.isoformat())
+        if proposal:
+            note.set("proposal", proposal)
+        self._fill(note)
+        note.set_list("anchors", anchors)
+        note.set_list("threads", units)
+        if summary:
+            note.set_section(self.L["state"], sanitize_block(summary))
+        issue = Issue(f"Issues/{stem}.md", note, "")
+        if not self.save(issue):
+            return None
+        self.issues[iid] = issue
+        rec = self.state.issue(iid)
+        rec["status"] = status
+        rec["backfill"] = list(units)
+        return issue
+
+    # ---- step 2: providers
+
+    def provider_tools(self, names):
+        return [t for n in names for t in self.providers[n]["tools"]]
+
+    def parse_ts(self, value):
+        try:
+            ts = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return (ts if ts.tzinfo else ts.replace(tzinfo=self.now.tzinfo)).astimezone(self.now.tzinfo)
+        except OverflowError:
+            raise ValueError("time out of range") from None
+
+    def check_providers(self):
+        if not self.providers:
+            self.ops.append("no providers configured")
+            return
+        args = {"now": self.now.isoformat(), "providers": [
+            {"name": p["name"], "guide": self.guide(p["guide"]), "freshness": "freshness" in p["capabilities"]}
+            for p in self.providers.values()]}
+        try:
+            out = self.claude.call("check", args, schemas.CHECK, self.provider_tools(self.providers))
+        except AgentError as e:
+            self.ops.append(f"provider check failed: {e}")
+            self.incomplete = True
+            return
+        seen = {r["name"]: r for r in out["providers"]}
+        for name, p in self.providers.items():
+            r = seen.get(name)
+            if not r or not r["reachable"]:
+                self.ops.append(f"{name}: unreachable, skipped")
+                self.incomplete = True
+                continue
+            fresh = self.now
+            if "freshness" in p["capabilities"]:
+                try:
+                    fresh = min(self.parse_ts(r.get("fresh_until", "")), self.now)
+                    fresh = max(fresh, self.now - timedelta(days=3650))
+                except ValueError:
+                    self.ops.append(f"{name}: no usable fresh_until, assuming now")
+            if self.now - fresh > timedelta(hours=self.lim["stale_hours"]):
+                self.ops.append(f"{name}: data is stale, last ingested {fresh:%Y-%m-%d %H:%M}")
+                self.incomplete = True
+            self.fresh[name] = fresh
+
+    def valid_unit(self, unit):
+        return (
+            bool(_TOKEN_RE.fullmatch(unit)) and unit.split(":", 1)[0] in self.providers
+            and ":" in unit and unit not in self.cfg["exclude"]["units"]
+        )
+
+    def common_args(self):
+        return {
+            "language": self.L["language_name"], "today": self.today.isoformat(),
+            "exclude": self.cfg["exclude"], "user_instructions": self.instructions,
+        }
+
+    # ---- step 3: discovery
+
+    def discover(self, create=True):
+        listing = [n for n in self.fresh if "list_active" in self.providers[n]["capabilities"]]
+        if len(listing) < len(self.fresh):
+            self.track_all = True
+        spans = {}
+        for name in listing:
+            w = windows(self.state.last_ok("discover", name), self.now, self.fresh[name],
+                        self.lim["overlap_hours"], 10 ** 6, self.lim["backfill_days"])
+            if w:
+                spans[name] = w[0]
+        if not spans:
+            return
+        args = {
+            **self.common_args(), "max_unfiled": 10,
+            "providers": [self._provider_arg(n, *spans[n]) for n in spans],
+            "issues": [{
+                "id": i.id, "title": i.note.get("title"), "status": i.status,
+                "anchors": i.note.get_list("anchors"), "threads": i.note.get_list("threads"),
+                "rejected": i.note.get_list("rejected"),
+            } for i in self.issues.values()],
+        }
+        try:
+            out = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(spans))
+        except AgentError as e:
+            self.ops.append(f"discovery failed: {e}")
+            self.track_all = True
+            return
+        owner = {u: i for i in self.issues.values() for u in i.note.get_list("threads")}
+        saved = True
+        for row in out["active_units"]:
+            issue = owner.get(row["unit"])
+            if not issue:
+                continue
+            if issue.status in ("active", "candidate"):
+                self.targets.add(issue.id)
+            elif issue.status == "closed":
+                title = sanitize_line(row.get("title", ""))
+                self.state.propose("reopen", issue.id, "", f"{self.L['p_reopen']}: [[{issue.stem}]] ({title})", self.today)
+            elif issue.status == "expired":
+                self.set_status(issue, "candidate")
+                issue.note.set("opened", self.today.isoformat())
+                self._propose_candidate(issue)
+                self.targets.add(issue.id)
+                saved &= self.save(issue)
+        for hint in out.get("link_hints", []):
+            issue = self.issues.get(hint["issue"])
+            if issue and self._linkable(issue, hint["unit"]) and hint["unit"] not in owner:
+                self.offer_link(issue, hint["unit"], hint["via"], hint.get("reason", ""))
+                saved &= self.save(issue)
+        taken = set(owner) | {p["target"] for p in self.state.proposals.values() if p["type"] == "file"}
+        for row in out.get("unfiled", [])[:10]:
+            if self.valid_unit(row["unit"]) and row["unit"] not in taken:
+                title = sanitize_line(row["title"])
+                self.state.propose("file", "", row["unit"], f"{self.L['p_file']}: {title} (`{row['unit']}`)",
+                                   self.today, {"title": title})
+        saved &= self._candidates(out["candidates"], taken, create)
+        for name in out["covered"]:
+            if name in spans and saved:
+                self.state.set_last_ok("discover", name, spans[name][1])
+
+    def _provider_arg(self, name, since, until):
+        p = self.providers[name]
+        return {"name": name, "guide": self.guide(p["guide"]), "capabilities": p["capabilities"],
+                "self_ids": p["self_ids"], "since": since.isoformat(), "until": until.isoformat()}
+
+    def _linkable(self, issue, unit):
+        note = issue.note
+        return self.valid_unit(unit) and unit not in note.get_list("threads") and unit not in note.get_list("rejected")
+
+    def offer_link(self, issue, unit, via, reason):
+        """Anchor matches link at once with an undo checkbox; judgment calls only become a proposal."""
+        reason = sanitize_line(reason)
+        if via == "anchor":
+            self.link(issue, unit)
+            self.state.propose("unlink", issue.id, unit, f"{self.L['p_unlink']}: `{unit}` ({reason})", self.today)
+        else:
+            self.state.propose("link", issue.id, unit, f"{self.L['p_link']}: `{unit}` → [[{issue.stem}]] ({reason})", self.today)
+
+    def _propose_candidate(self, issue):
+        self.state.propose("candidate", issue.id, "", f"{self.L['p_candidate']}: [[{issue.stem}]]", self.today)
+
+    def _candidates(self, found, taken, create):
+        queue = self.state.data["queue"]
+        keywords = [k.lower() for k in self.cfg["exclude"]["keywords"]]
+        for c in found:
+            units = [u for u in c["units"] if self.valid_unit(u)]
+            title = sanitize_line(c["title"])
+            if not units or set(units) & taken or any(k in title.lower() for k in keywords):
+                continue
+            if not any(q["units"][0] == units[0] for q in queue):
+                queue.append({"title": title, "summary": c.get("summary", ""), "units": units,
+                              "anchors": [sanitize_line(a) for a in c.get("anchors", []) if sanitize_line(a)]})
+        if not create:
+            self.preview = [f"{q['title']} (`{q['units'][0]}`)" for q in queue]
+            return True
+        day = self.state.day(self.today)
+        room = self.lim["candidate_cap"] - day.get("_created", 0)
+        while queue and room > 0:
+            q = queue.pop(0)
+            if set(q["units"]) & {u for i in self.issues.values() for u in i.note.get_list("threads")}:
+                continue
+            issue = self.create_issue(q["title"], "candidate", q["units"], q["anchors"], q["summary"])
+            if not issue:
+                queue.insert(0, q)
+                return False
+            self._propose_candidate(issue)
+            self.targets.add(issue.id)
+            day["_created"] = day.get("_created", 0) + 1
+            room -= 1
+        return True
+
+    # ---- step 4: tracking
+
+    def track_targets(self, only=None):
+        ids = set(self.targets)
+        if only is not None:
+            ids |= set(only)
+        else:
+            for i in self.issues.values():
+                rec = self.state.issue(i.id)
+                if self.track_all or rec.get("backfill") or rec.get("force"):
+                    ids.add(i.id)
+        return [self.issues[i] for i in sorted(ids) if i in self.issues and self.issues[i].status in ("active", "candidate")]
+
+    def track(self, issue):
+        rec = self.state.issue(issue.id)
+        spans = {n: windows(self.state.last_ok(issue.id, n), self.now, f, self.lim["overlap_hours"],
+                            self.lim["window_chunk_hours"], self.lim["backfill_days"]) for n, f in self.fresh.items()}
+        rounds = max((len(w) for w in spans.values()), default=0)
+        if not rounds and (rec.get("backfill") or rec.get("force")):
+            spans = {n: [(f - timedelta(hours=self.lim["overlap_hours"]), f)] for n, f in self.fresh.items()}
+            rounds = 1 if spans else 0
+        for i in range(rounds):
+            part = {n: w[i] for n, w in spans.items() if len(w) > i}
+            sent = [u for u in rec.get("backfill", []) if u.split(":", 1)[0] in part]
+            note = issue.note
+            args = {
+                **self.common_args(),
+                "issue": {
+                    "id": issue.id, "title": note.get("title"), "exit_criteria": note.get("exit_criteria"),
+                    "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
+                    "rejected": note.get_list("rejected"), "current_state": note.section(self.L["state"]).strip(),
+                    "timeline": note.section(self.L["timeline"]).strip()[-8000:],
+                    "user_memo": note.section(self.L["memo"]).strip(),
+                },
+                "providers": [self._provider_arg(n, *part[n]) for n in part],
+                "backfill_units": sent,
+                "backfill_since": (self.now - timedelta(days=self.lim["backfill_days"])).isoformat(),
+            }
+            try:
+                out = self.claude.call("track", args, schemas.TRACK, self.provider_tools(part))
+            except AgentError as e:
+                self.ops.append(f"{issue.stem}: tracking failed: {e}")
+                rec["force"] = True
+                return
+            self.apply_track(issue, out)
+            if not self.save(issue):
+                rec["force"] = True
+                return
+            for name in out["covered"]:
+                if name in part:
+                    self.state.set_last_ok(issue.id, name, part[name][1])
+            if not set(out["covered"]) >= set(part):
+                rec["force"] = True
+                return
+            rec["backfill"] = [u for u in rec.get("backfill", []) if u not in sent]
+        if rounds:
+            rec.pop("force", None)
+
+    def apply_track(self, issue, out):
+        note = issue.note
+        for l in out.get("links", []):
+            if self._linkable(issue, l["unit"]):
+                self.offer_link(issue, l["unit"], l["via"], l.get("reason", ""))
+        threads = set(note.get_list("threads"))
+        items, dates = [], []
+        for f in out["facts"]:
+            mid = f["message_id"]
+            if f["unit"] not in threads or not _TOKEN_RE.fullmatch(mid) or "--" in mid or f["kind"] not in schemas.KINDS:
+                self.ops.append(f"{issue.stem}: dropped a fact from an unlinked unit or with a malformed id")
+                continue
+            try:
+                day = self.parse_ts(f["ts"]).date().isoformat()
+            except ValueError:
+                self.ops.append(f"{issue.stem}: dropped a fact with an unreadable time")
+                continue
+            text = sanitize_line(f["text"])
+            if not text:
+                continue
+            ref = f"{f['unit']} {mid} {f['kind']}"
+            shown = f"- [{f['kind']}] {text}{self._link(f['unit'], mid)}"
+            items.append((day, f"{shown} <!--ref:{ref}-->", ref))
+            dates.append(day)
+        before = note.refs(self.L)
+        if note.add_timeline(self.L, items):
+            for day, line, ref in items:
+                if ref not in before:
+                    self.state.log_change(self.today, issue.id, "lines", f"{day} {line}")
+            note.set("last_event", max([d.isoformat() for d in [parse_date(note.get("last_event"))] if d] + dates))
+        state_text = sanitize_block(out["current_state"])
+        if state_text:
+            note.set_section(self.L["state"], state_text)
+        for key in ("waiting_on_me", "waiting_on_others"):
+            value = out.get(key, 0)
+            note.set(key, max(0, value) if isinstance(value, int) else 0)
+        if out.get("blocked"):
+            if not note.get("blocked_since"):
+                note.set("blocked_since", self.today.isoformat())
+        else:
+            note.set("blocked_since", "")
+        due = parse_date(out.get("next_due", ""))
+        note.set("next_due", due.isoformat() if due else "")
+        for a in out.get("anchors", []):
+            anchor = sanitize_line(a["anchor"])[:40]
+            if anchor and anchor not in note.get_list("anchors"):
+                self.state.propose("anchor", issue.id, anchor,
+                                   f"{self.L['p_anchor']}: `{anchor}` → [[{issue.stem}]] ({sanitize_line(a.get('reason', ''))})", self.today)
+        close = out.get("close") or {}
+        if close.get("met") and issue.status == "active":
+            self.state.propose("close", issue.id, "", f"{self.L['p_close']}: [[{issue.stem}]] ({sanitize_line(close.get('reason', ''))})", self.today)
+
+    def _link(self, unit, message_id):
+        provider, unit_id = unit.split(":", 1)
+        template = self.providers[provider]["link_template"]
+        if not template:
+            return ""
+        url = template.replace("{unit_id}", quote(unit_id, safe="")).replace("{message_id}", quote(message_id, safe=""))
+        return f" ([{self.L['source']}]({url}))"
+
+    def close_pending(self):
+        for issue in self.issues.values():
+            rec = self.state.issue(issue.id)
+            if not rec.get("close_pending") or issue.status != "closed":
+                rec.pop("close_pending", None)
+                continue
+            args = {**self.common_args(), "note": issue.note.render()[-12000:]}
+            try:
+                out = self.claude.call("close", args, schemas.CLOSE)
+            except AgentError as e:
+                self.ops.append(f"{issue.stem}: closing summary failed, will retry: {e}")
+                continue
+            old = issue.note.section(self.L["closing"]).strip()
+            block = f"### {self.today.isoformat()}\n{sanitize_block(out['summary'])}"
+            if f"### {self.today.isoformat()}" not in old:
+                issue.note.set_section(self.L["closing"], f"{old}\n\n{block}" if old else block, before=self.L["memo"])
+            if self.save(issue):
+                rec.pop("close_pending")
+                self._checkpoint()
+
+    # ---- step 5: runner judgments, summary, daily note
+
+    def judge(self):
+        for issue in self.issues.values():
+            note = issue.note
+            last, opened = parse_date(note.get("last_event")), parse_date(note.get("opened"))
+            if issue.status == "active" and last:
+                quiet = (self.today - last).days
+                if quiet >= self.lim["close_idle_days"]:
+                    text = f"{self.L['p_close']}: [[{issue.stem}]] ({self.L['idle'].format(days=quiet)})"
+                    self.state.propose("close", issue.id, "", text, self.today)
+            if issue.status == "candidate" and opened:
+                age = weekdays_between(opened, self.today)
+                if age >= self.lim["candidate_ttl_days"]:
+                    self.set_status(issue, "expired")
+                    self.save(issue)
+                    for p in self.state.open_proposals():
+                        if p["type"] == "candidate" and p["issue"] == issue.id:
+                            p["state"] = "expired"
+        self.state.expire(self.today, self.lim["proposal_ttl_days"], skip=("candidate",))
+
+    def summarize(self):
+        day = self.state.day(self.today)
+        recent = [d["_summary"] for _, d in sorted(self.state.data["days"].items())[-6:-1] if d.get("_summary")]
+        changes = {
+            f"{i} {self.issues[i].note.get('title')}": e
+            for i, e in day.items() if not i.startswith("_") and i in self.issues
+        }
+        args = {
+            **self.common_args(), "changes": changes, "recent_summaries": recent,
+            "metrics": [dict(zip(("issue", "status", "quiet_days", "blocked_days", "waiting_on_me", "waiting_on_others", "due_in_days"), r))
+                        for r in daily.metrics_rows(self.issues.values(), self.today)],
+            "incomplete": self.incomplete, "incomplete_label": self.L["incomplete"],
+        }
+        try:
+            text = sanitize_block(self.claude.call("summary", args, schemas.SUMMARY)["summary_md"])
+        except AgentError as e:
+            self.ops.append(f"summary failed: {e}")
+            day["_summary"] = ""
+            return
+        day["_summary"] = _ID_RE.sub(lambda m: f"[[{self.issues[m.group()].stem}]]" if m.group() in self.issues else m.group(), text)
+
+    def write_daily(self):
+        path = f"Daily/{self.today.isoformat()}.md"
+        summary = self.state.day(self.today).get("_summary") or (self.L["summary_failed"] if "_summary" in self.state.day(self.today) else "")
+        slow = sorted(self.claude.calls, key=lambda c: -c[1])[:3]
+        ops = [sanitize_line(o) for o in self.ops] + [f"{len(self.claude.calls)} agent calls, {sum(c[1] for c in self.claude.calls):.0f}s total"
+                          + "".join(f"; {t} {s:.0f}s" for t, s, _ in slow)]
+        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, ops, summary, self.preview)
+        old = self.dailies.get(path, "")
+        front = old.split("\n---\n", 1)[0] + "\n---\n" if old.startswith("---\n") and "\n---\n" in old else (
+            f"---\n{self.front()}\n---\n" if self.front() else "")
+        text = front + body
+        if front and self.cfg["vault"]["modified_key"]:
+            note = Note(text)
+            note.set(self.cfg["vault"]["modified_key"], self.now.strftime(self.cfg["vault"]["modified_format"]))
+            text = note.render()
+        self.put(path, text)
+
+    # ---- entry points
+
+    def run(self, refresh=None, create=True):
+        """Full run, or with refresh (a list of issue ids, possibly empty) a quick pass without discovery or summary."""
+        self.load()
+        self.read_decisions()
+        self.apply_decisions()
+        for issue in self.issues.values():
+            self.save(issue)
+        self._checkpoint()
+        self.check_providers()
+        if self.fresh and refresh is None:
+            self.discover(create)
+            self._checkpoint()
+        if self.fresh:
+            for issue in self.track_targets(refresh):
+                try:
+                    self.track(issue)
+                except Exception as e:  # one issue's failure must not cost the user the daily note
+                    self.log(f"{issue.id} crashed:\n{traceback.format_exc()}")
+                    self.ops.append(f"{issue.stem}: tracking crashed ({type(e).__name__}), see the log")
+                    self.state.issue(issue.id)["force"] = True
+                self._checkpoint()
+        self.close_pending()
+        self.judge()
+        if refresh is None:
+            self.summarize()
+        self.write_daily()
+        self.state.prune_days(30)
+        self._checkpoint()
+
+    def _checkpoint(self):
+        if not self.dry_run:
+            self.state.save()

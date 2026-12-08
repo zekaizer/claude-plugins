@@ -1,0 +1,215 @@
+"""Issue note model: frontmatter, sections, timeline, sanitizing."""
+import re
+
+REF_RE = re.compile(r"<!--ref:(.+?)-->")
+_DATE_BLOCK_RE = re.compile(r"^### (\d{4}-\d{2}-\d{2})\s*$")
+_PLAIN_RE = re.compile(r"^[^\s\[\]{}\"'&*!|>%@`#,?-][^\n]*$")
+
+
+def _strip_once(s):
+    s = re.sub(r"[\x00-\x1f\x7f]", " ", s)
+    s = re.sub(r"<!--.*?-->", " ", s, flags=re.S)
+    s = s.replace("%%", "").replace("`", "'").replace("^", "")
+    s = re.sub(r"<[^>]*>", "", s)
+    s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)
+    s = re.sub(r"[A-Za-z][\w+.-]*://\S*", "", s)
+    s = re.sub(r"\[[ xX]\]", "", s)
+    return s.replace("![", "[").replace("[[", "[").replace("]]", "]").replace("](", "] (")
+
+
+def sanitize_line(text):
+    """Reduce untrusted text to one inert line - it lands in notes the runner later parses.
+
+    Runs to a fixed point - removing one pattern can splice the pieces of another together.
+    """
+    s = str(text)
+    while (nxt := _strip_once(s)) != s:
+        s = nxt
+    return " ".join(s.replace("<", "&lt;").split())
+
+
+def sanitize_block(text):
+    lines = []
+    for raw in str(text).splitlines():
+        line = sanitize_line(raw)
+        while line != (line := sanitize_line(line.lstrip("# \t"))):
+            pass
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _unquote(v):
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] == '"':
+        return re.sub(r"\\(.)", r"\1", v[1:-1])
+    if len(v) >= 2 and v[0] == v[-1] == "'":
+        return v[1:-1].replace("''", "'")
+    return v
+
+
+def _quote(v):
+    v = str(v)
+    plain = _PLAIN_RE.match(v) and v == v.strip() and ": " not in v and " #" not in v and not v.endswith(":")
+    if v == "" or plain:
+        return v
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _split_inline(v):
+    items, cur, q = [], "", ""
+    for ch in v:
+        if q:
+            cur += ch
+            if ch == q:
+                q = ""
+        elif ch in "\"'":
+            q = ch
+            cur += ch
+        elif ch == ",":
+            items.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    items.append(cur)
+    return [_unquote(i) for i in items if i.strip()]
+
+
+class Note:
+    """A note split into frontmatter entries and body lines; untouched parts render byte-identical."""
+
+    def __init__(self, text):
+        lines = text.split("\n")
+        if not lines or lines[0].strip() != "---":
+            raise ValueError("note has no frontmatter")
+        try:
+            end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+        except StopIteration:
+            raise ValueError("frontmatter is not closed") from None
+        self._fm = []
+        for line in lines[1:end]:
+            m = re.match(r"^([^\s#-][^:]*):(\s.*|)$", line)
+            if m:
+                self._fm.append([_unquote(m.group(1)), [line]])
+            elif self._fm and (not line.strip() or line[0] in " \t-#"):
+                self._fm[-1][1].append(line)
+            else:
+                self._fm.append([None, [line]])
+        self._body = lines[end + 1:]
+
+    def _entry(self, key):
+        return next((e for e in self._fm if e[0] == key), None)
+
+    def has(self, key):
+        return self._entry(key) is not None
+
+    def get(self, key):
+        e = self._entry(key)
+        if not e:
+            return ""
+        return _unquote(e[1][0].split(":", 1)[1])
+
+    def get_list(self, key):
+        e = self._entry(key)
+        if not e:
+            return []
+        head = e[1][0].split(":", 1)[1].strip()
+        if head.startswith("["):
+            return _split_inline(head.strip("[]"))
+        if head:
+            return [_unquote(head)]
+        return [_unquote(l.strip()[1:]) for l in e[1][1:] if l.strip().startswith("-")]
+
+    def _put(self, key, lines):
+        e = self._entry(key)
+        if e:
+            e[1] = lines
+        else:
+            self._fm.append([key, lines])
+
+    def set(self, key, value):
+        v = _quote(value)
+        self._put(key, [f"{key}: {v}" if v else f"{key}:"])
+
+    def set_list(self, key, items):
+        if items:
+            self._put(key, [f"{key}:"] + [f"  - {_quote(i)}" for i in items])
+        else:
+            self._put(key, [f"{key}: []"])
+
+    def render(self):
+        fm = [l for _, ls in self._fm for l in ls]
+        return "\n".join(["---"] + fm + ["---"] + self._body)
+
+    def _span(self, heading):
+        start = next((i for i, l in enumerate(self._body) if l.strip() == f"## {heading}"), None)
+        if start is None:
+            return None
+        end = next((i for i in range(start + 1, len(self._body)) if re.match(r"#{1,2} ", self._body[i])), len(self._body))
+        return start, end
+
+    def has_section(self, heading):
+        return self._span(heading) is not None
+
+    def section(self, heading):
+        span = self._span(heading)
+        return "\n".join(self._body[span[0] + 1:span[1]]) if span else ""
+
+    def set_section(self, heading, content, before=None):
+        text = content.strip("\n")
+        new = [f"## {heading}"] + (text.split("\n") if text else []) + [""]
+        span = self._span(heading) or (before and self._span(before) and (self._span(before)[0],) * 2)
+        if span:
+            self._body[span[0]:span[1]] = new
+        else:
+            while self._body and not self._body[-1].strip():
+                self._body.pop()
+            self._body += [""] + new
+
+    def refs(self, labels):
+        return set(REF_RE.findall(self.section(labels["timeline"])))
+
+    def _timeline_blocks(self, labels):
+        pre, blocks, cur = [], {}, None
+        for line in self.section(labels["timeline"]).split("\n"):
+            m = _DATE_BLOCK_RE.match(line)
+            if m:
+                cur = blocks.setdefault(m.group(1), [])
+            elif cur is None:
+                pre.append(line)
+            elif line.strip():
+                cur.append(line)
+        return [l for l in pre if l.strip()], blocks
+
+    def _write_timeline(self, labels, pre, blocks):
+        out = list(pre)
+        for date in sorted(blocks):
+            if blocks[date]:
+                out += ["", f"### {date}"] + blocks[date]
+        self.set_section(labels["timeline"], "\n".join(out), before=labels["memo"])
+
+    def add_timeline(self, labels, items):
+        """items: (date, line, ref). Lines whose ref is already present are skipped. Returns count added."""
+        seen = self.refs(labels)
+        pre, blocks = self._timeline_blocks(labels)
+        added = 0
+        for date, line, ref in items:
+            if ref in seen:
+                continue
+            seen.add(ref)
+            blocks.setdefault(date, []).append(line)
+            added += 1
+        if added:
+            self._write_timeline(labels, pre, blocks)
+        return added
+
+    def remove_unit_lines(self, labels, unit):
+        pre, blocks = self._timeline_blocks(labels)
+        removed = 0
+        for date, lines in blocks.items():
+            keep = [l for l in lines if not any(r.split(" ")[0] == unit for r in REF_RE.findall(l))]
+            removed += len(lines) - len(keep)
+            blocks[date] = keep
+        if removed:
+            self._write_timeline(labels, pre, blocks)
+        return removed

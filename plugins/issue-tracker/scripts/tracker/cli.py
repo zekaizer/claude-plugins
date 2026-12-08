@@ -1,0 +1,234 @@
+"""Command line: run, doctor, install, timer, probe."""
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import __version__, config
+from .agent import AgentError, Claude
+from .run import Runner
+from .state import State
+from .vault import AgentVault, DirVault, VaultError
+
+PKG = Path(__file__).parent
+UNIT = "issue-tracker"
+_DAYS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
+
+
+def make_vault(cfg, home, claude):
+    v = cfg["vault"]
+    if v["mode"] == "dir":
+        return DirVault(Path(v["path"]).expanduser() / v["tracker_dir"])
+    guide = home / v["guide"]
+    return AgentVault(claude, cfg, guide.read_text(encoding="utf-8") if guide.is_file() else "")
+
+
+def make_logger(home, now):
+    (home / "log").mkdir(exist_ok=True)
+    for old in sorted((home / "log").glob("*.log"))[:-14] + sorted((home / "log").glob("*.calls.jsonl"))[:-14]:
+        old.unlink()
+    path = home / "log" / f"{now:%Y-%m-%d}.log"
+
+    def log(msg):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%H:%M:%S} {msg}\n")
+    return log
+
+
+def cmd_run(home, a):
+    try:
+        cfg = config.load(home / "config.toml")
+    except (OSError, ValueError) as e:
+        print(f"config: {e}\nrun /issue-tracker:setup or fix {home / 'config.toml'}", file=sys.stderr)
+        return 2
+    tz = ZoneInfo(cfg["timezone"])
+    now = datetime.fromisoformat(a.now) if a.now else datetime.now(tz)
+    now = (now if now.tzinfo else now.replace(tzinfo=tz)).astimezone(tz).replace(microsecond=0)
+    log = make_logger(home, now)
+    with open(home / "lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another run is in progress", file=sys.stderr)
+            return 75
+        claude = Claude(cfg, home, log, home / "log" / f"{now:%Y-%m-%d}.calls.jsonl")
+        runner = Runner(cfg, home, make_vault(cfg, home, claude), claude, State(home / "state.json"), now, log, a.dry_run)
+        log(f"run start refresh={a.refresh} dry_run={a.dry_run}")
+        try:
+            runner.run(refresh=a.refresh, create=not a.no_create)
+        except VaultError as e:
+            log(f"run failed: {e}")
+            print(f"vault error: {e}", file=sys.stderr)
+            return 1
+    log(f"run done: {len(runner.plan)} notes written, {len(runner.ops)} notes in ops")
+    if a.dry_run:
+        print(json.dumps({"would_write": runner.plan, "ops": runner.ops}, ensure_ascii=False, indent=1))
+    else:
+        print(f"wrote {len(runner.plan)} notes; daily note: Daily/{now.date().isoformat()}.md")
+        for o in runner.ops:
+            print(f"  ! {o}")
+    return 0
+
+
+def cmd_install(home, a):
+    """Copy the runner next to its data so the timer keeps a stable path across plugin updates."""
+    home.mkdir(parents=True, exist_ok=True)
+    src = PKG.parent
+    if src.resolve() != home.resolve():
+        shutil.copytree(PKG, home / "tracker", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy2(src / "issue_tracker.py", home / "issue_tracker.py")
+    (home / "guides" / "providers").mkdir(parents=True, exist_ok=True)
+    if not (home / "config.toml").exists():
+        shutil.copy2(PKG / "templates" / "config.toml", home / "config.toml")
+        print(f"created {home / 'config.toml'} - edit it, then run doctor")
+    print(f"installed runner {__version__} in {home}")
+    return 0
+
+
+def unit_files(home, cfg):
+    """systemd units. PATH is captured now - a user service does not see the login shell's PATH, where claude lives."""
+    days = ",".join(_DAYS[d] for d in cfg["schedule"]["days"])
+    service = (
+        "[Unit]\nDescription=Issue tracker daily run\n\n[Service]\nType=oneshot\n"
+        f'Environment="PATH={os.environ.get("PATH", "")}"\n'
+        f"ExecStart={sys.executable} {home / 'issue_tracker.py'} --home {home} run\n"
+    )
+    timer = (
+        "[Unit]\nDescription=Issue tracker daily run\n\n[Timer]\n"
+        f"OnCalendar={days} *-*-* {cfg['schedule']['time']}:00 {cfg['timezone']}\n"
+        "Persistent=true\n\n[Install]\nWantedBy=timers.target\n"
+    )
+    return {f"{UNIT}.service": service, f"{UNIT}.timer": timer}
+
+
+def _systemctl(*args):
+    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
+
+
+def cmd_timer(home, a):
+    unit_dir = Path.home() / ".config" / "systemd" / "user"
+    if a.action == "status":
+        r = _systemctl("list-timers", f"{UNIT}.timer", "--no-pager")
+        print(r.stdout.strip() or r.stderr.strip())
+        return r.returncode
+    if a.action == "remove":
+        _systemctl("disable", "--now", f"{UNIT}.timer")
+        for name in (f"{UNIT}.service", f"{UNIT}.timer"):
+            (unit_dir / name).unlink(missing_ok=True)
+        _systemctl("daemon-reload")
+        print("timer removed")
+        return 0
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    for name, text in unit_files(home, config.load(home / "config.toml")).items():
+        (unit_dir / name).write_text(text)
+    _systemctl("daemon-reload")
+    r = _systemctl("enable", "--now", f"{UNIT}.timer")
+    if r.returncode:
+        print(f"could not enable the timer: {r.stderr.strip()}", file=sys.stderr)
+        return 1
+    print(_systemctl("list-timers", f"{UNIT}.timer", "--no-pager").stdout.strip())
+    return 0
+
+
+def cmd_probe(home, a):
+    """Exercise the vault or one provider with the exact flags a real run uses."""
+    cfg = config.load(home / "config.toml")
+    now = datetime.now(ZoneInfo(cfg["timezone"])).replace(microsecond=0)
+    claude = Claude(cfg, home, lambda m: None)
+    try:
+        if a.target == "vault":
+            vault = make_vault(cfg, home, claude)
+            path = "Daily/.probe.md"
+            text = f"---\nprobe: {now.isoformat()}\n---\nissue-tracker probe 한글 ✓\n"
+            vault.write(path, text)
+            ok = vault.read([path]).get(path, "").strip() == text.strip() and path in vault.list()
+            if isinstance(vault, DirVault):
+                (vault.root / path).unlink()
+            print("vault: ok (wrote, listed and read back a probe note)" if ok
+                  else "vault: FAILED, the note read back differs from what was written")
+            return 0 if ok else 1
+        runner = Runner(cfg, home, None, claude, State(home / "state.json"), now, lambda m: None, dry_run=True)
+        if a.target not in runner.providers:
+            print(f"no provider named {a.target!r} in config.toml", file=sys.stderr)
+            return 2
+        runner.providers = {a.target: runner.providers[a.target]}
+        runner.check_providers()
+        if a.target in runner.fresh:
+            print(f"{a.target}: ok, data fresh until {runner.fresh[a.target]:%Y-%m-%d %H:%M}")
+        for o in runner.ops:
+            print(f"  ! {o}")
+        return 0 if a.target in runner.fresh else 1
+    except (AgentError, VaultError) as e:
+        print(f"{a.target}: FAILED, {e}", file=sys.stderr)
+        return 1
+
+
+def cmd_doctor(home, a):
+    """One line per check, problem first with what to do about it."""
+    bad = 0
+
+    def report(ok, text, fix=""):
+        nonlocal bad
+        bad += not ok
+        print(("ok   " if ok else "FAIL ") + text + (f"\n     -> {fix}" if fix and not ok else ""))
+
+    report(sys.version_info >= (3, 11), f"python {sys.version.split()[0]}", "Python 3.11 or newer is required")
+    try:
+        cfg = config.load(home / "config.toml")
+        report(True, f"config {home / 'config.toml'}")
+    except (OSError, ValueError) as e:
+        report(False, f"config: {e}", f"fix {home / 'config.toml'} or run /issue-tracker:setup")
+        return 1
+    report(bool(shutil.which(cfg["claude"]["bin"])), f"claude CLI ({cfg['claude']['bin']})", "install Claude Code or set claude.bin")
+    report((home / "tracker" / "__init__.py").exists(), "runner installed in the data directory", "run /issue-tracker:setup")
+    installed = home / "tracker" / "__init__.py"
+    if installed.exists() and PKG.resolve() != (home / "tracker").resolve():
+        same = installed.read_text() == (PKG / "__init__.py").read_text()
+        report(same, "installed runner matches the plugin version", "run /issue-tracker:setup to update the runner")
+    if cfg["vault"]["mode"] == "dir":
+        root = Path(cfg["vault"]["path"]).expanduser()
+        report(root.is_dir(), f"vault directory {root}", "set vault.path to your vault folder")
+    else:
+        report((home / cfg["vault"]["guide"]).is_file(), f"vault guide {cfg['vault']['guide']}", "write the guide or rerun setup")
+    report(bool(cfg["providers"]), f"{len(cfg['providers'])} provider(s) configured", "add a [[providers]] entry or rerun setup")
+    for p in cfg["providers"]:
+        report((home / p["guide"]).is_file(), f"provider {p['name']}: guide {p['guide']}", "write the guide or rerun setup")
+    r = _systemctl("is-enabled", f"{UNIT}.timer")
+    report(r.stdout.strip() == "enabled", "systemd timer enabled", "run: issue_tracker.py timer install")
+    logs = sorted((home / "log").glob("*.log")) if (home / "log").is_dir() else []
+    if logs:
+        last = [l for l in logs[-1].read_text(encoding="utf-8").splitlines() if " run " in l][-1:]
+        print(f"last run: {logs[-1].stem} {last[0] if last else ''}")
+    else:
+        print("last run: never")
+    return 1 if bad else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="issue_tracker.py")
+    ap.add_argument("--home", type=Path, default=PKG.parent, help="data directory (config.toml, state.json, guides/)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    run = sub.add_parser("run", help="daily run")
+    run.add_argument("--dry-run", action="store_true", help="call the agents but write nothing")
+    run.add_argument("--refresh", nargs="*", metavar="ISSUE_ID", default=None,
+                     help="quick pass: apply checkboxes and track the given issues; no discovery or summary")
+    run.add_argument("--no-create", action="store_true", help="list candidates in the daily note without creating notes")
+    run.add_argument("--now", help=argparse.SUPPRESS)
+    sub.add_parser("install", help="copy the runner into --home")
+    timer = sub.add_parser("timer", help="manage the systemd user timer")
+    timer.add_argument("action", choices=["install", "remove", "status"])
+    probe = sub.add_parser("probe", help="test the vault or a provider with real run flags")
+    probe.add_argument("target", help='"vault" or a provider name')
+    sub.add_parser("doctor", help="check the installation")
+    sub.add_parser("version")
+    a = ap.parse_args(argv)
+    if a.cmd == "version":
+        print(__version__)
+        return 0
+    return globals()[f"cmd_{a.cmd}"](a.home.expanduser().resolve(), a)

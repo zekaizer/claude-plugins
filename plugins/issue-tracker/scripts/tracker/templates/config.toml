@@ -1,0 +1,56 @@
+# issue-tracker configuration. /issue-tracker:setup fills this in; edit by hand any time.
+
+language = "ko"                 # "ko" | "en": note headings and the language agents write in
+timezone = "Asia/Seoul"
+
+[claude]
+bin = "claude"
+model = ""                      # empty = the CLI default
+args = []                       # extra arguments for every call, e.g. ["--mcp-config", "/path/mcp.json"]
+
+[claude.env]                    # extra environment for every call
+# ANTHROPIC_BASE_URL = "https://llm.internal.example"
+
+[vault]
+mode = "dir"                    # "dir": the runner edits files itself | "agent": an agent uses your vault tools
+path = ""                       # dir mode: the vault folder
+tracker_dir = "Tracker"         # everything the tracker writes lives under this folder
+guide = "guides/vault.md"       # agent mode: how to list, read and write notes with `tools`
+tools = []                      # agent mode: allow rules for the vault agent only
+modified_key = ""               # frontmatter key to stamp on every write, e.g. "modified"
+modified_format = "%Y-%m-%d %H:%M"
+note_frontmatter = ""           # extra frontmatter for new notes; {now} expands to the current time
+
+[schedule]
+days = ["mon", "tue", "wed", "thu", "fri"]
+time = "06:30"
+
+[limits]
+candidate_cap = 3               # new candidate issues per day; the rest wait for the next day
+candidate_ttl_days = 7          # weekdays before an unanswered candidate expires
+proposal_ttl_days = 10          # weekdays before an unanswered proposal expires
+overlap_hours = 6
+backfill_days = 14
+window_chunk_hours = 336
+close_idle_days = 14
+stale_hours = 12
+instructions_max_chars = 2000
+max_turns = 40
+call_timeout_min = 15
+
+# One block per message source. `tools` must list read-only allow rules only:
+#   MCP tool      "mcp__<server>__<tool>"
+#   CLI command   "Bash(<command> <subcommand>:*)"
+#   skill         "Skill(<name>)" plus the tools that skill uses
+# [[providers]]
+# name = "mail"
+# guide = "guides/providers/mail.md"
+# tools = ["mcp__mail__search", "mcp__mail__get_thread"]
+# capabilities = ["freshness", "search", "thread", "list_active"]
+# self_ids = ["me@example.com"]
+# link_template = "https://mail.example/thread/{unit_id}#msg-{message_id}"
+
+[exclude]
+units = []                      # "<provider>:<unit id>"
+people = []
+keywords = []
