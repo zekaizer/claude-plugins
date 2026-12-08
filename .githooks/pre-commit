@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
-# Blocks commits whose staged changes contain secrets.
+# Blocks commits whose staged changes contain secrets or fail plugin validation.
 # Enable per clone: git config core.hooksPath .githooks
 set -euo pipefail
+shopt -s nullglob
 
-if ! command -v gitleaks >/dev/null 2>&1; then
-	echo "pre-commit: gitleaks not found in PATH; install it or bypass with --no-verify" >&2
-	exit 1
-fi
+for tool in gitleaks claude; do
+	if ! command -v "$tool" >/dev/null 2>&1; then
+		echo "pre-commit: $tool not found in PATH; install it or bypass with --no-verify" >&2
+		exit 1
+	fi
+done
 
-exec gitleaks git --pre-commit --staged --redact --no-banner
+gitleaks git --pre-commit --staged --redact --no-banner
+
+# Validate the staged tree, not the working tree - unstaged edits must not mask or cause failures.
+tree=$(mktemp -d)
+trap 'rm -rf "$tree"' EXIT
+git checkout-index --all --prefix="$tree/"
+
+claude plugin validate "$tree"
+for plugin in "$tree"/plugins/*/; do
+	claude plugin validate "$plugin"
+done
