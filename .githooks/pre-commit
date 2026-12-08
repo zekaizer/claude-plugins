@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Blocks commits whose staged changes contain secrets.
+# Enable per clone: git config core.hooksPath .githooks
+set -euo pipefail
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+	echo "pre-commit: gitleaks not found in PATH; install it or bypass with --no-verify" >&2
+	exit 1
+fi
+
+exec gitleaks git --pre-commit --staged --redact --no-banner
