@@ -119,7 +119,7 @@ class ManualIssueTest(unittest.TestCase):
         w.issue(extra="threads:\n  - mail:t1\n")
         w.run(9)
         call = w.calls("track")[0]
-        self.assertEqual(call["args"]["providers"][0]["since"], "2026-11-18T06:30:00+09:00")
+        self.assertEqual(call["args"]["providers"][0]["since"], "2026-11-25T06:30:00+09:00")
         self.assertEqual(call["args"]["issue"]["user_memo"], "mine")
         self.assertIn("mcp__mail__search", call["argv"])
         self.assertEqual(w.calls("summary")[0]["argv"][w.calls("summary")[0]["argv"].index("--tools") + 1], "")
@@ -226,6 +226,24 @@ class ProposalFlowTest(unittest.TestCase):
         self.assertRegex(note, r"rejected:\n  - mail:t3")
         self.assertNotIn("  - mail:t3\nrejected", note)
 
+    def test_same_day_unlink_also_drops_the_lines_from_the_daily_note(self):
+        w = self.w
+        w.reply("track", track([fact("m7", "anchor hit", unit="mail:t3"), fact("m1", "kept line")],
+                               links=[{"unit": "mail:t3", "via": "anchor", "reason": "ABC-1"}]), track())
+        w.run(9)
+        w.check(9, proposal_id("unlink", "iss-20261209-01", "mail:t3"))
+        w.run(9, "--refresh", hour=12)
+        daily = w.daily(9)
+        self.assertNotIn("anchor hit", daily)
+        self.assertNotIn("newly linked", daily)
+        self.assertIn("kept line", daily)
+
+    def test_daily_lists_changes_in_event_order(self):
+        w = self.w
+        w.reply("track", track([fact("m2", "later", ts="2026-12-08T10:00:00+09:00"), fact("m1", "earlier", ts="2026-12-05T10:00:00+09:00")]))
+        w.run(9)
+        self.assertLess(w.daily(9).index("earlier"), w.daily(9).index("later"))
+
     def test_both_boxes_checked_is_ignored_with_a_warning(self):
         w = self.w
         w.reply("track", track(links=[{"unit": "mail:t2", "via": "judgment"}]))
@@ -275,9 +293,9 @@ class ProposalFlowTest(unittest.TestCase):
 
     def test_idle_issue_gets_a_close_proposal(self):
         w = self.w
-        w.reply("track", track([fact("m1", ts="2026-11-20T10:00:00+09:00")]))
+        w.reply("track", track([fact("m1", ts="2026-11-25T10:00:00+09:00")]))
         w.run(9)
-        self.assertIn("quiet for 19 days", w.daily(9))
+        self.assertIn("quiet for 14 days", w.daily(9))
 
 
 class DiscoveryTest(unittest.TestCase):
@@ -378,7 +396,7 @@ class ResilienceTest(unittest.TestCase):
         self.assertIn("tracking failed", w.daily(9))
         w.reply("track", track([fact("m1")]))
         w.run(10)
-        self.assertEqual(w.calls("track")[-1]["args"]["providers"][0]["since"], "2026-11-19T06:30:00+09:00")
+        self.assertEqual(w.calls("track")[-1]["args"]["providers"][0]["since"], "2026-11-26T06:30:00+09:00")
         self.assertIn("m1#status", w.note("Issues/SMMU.md"))
 
     def test_uncovered_provider_does_not_advance(self):

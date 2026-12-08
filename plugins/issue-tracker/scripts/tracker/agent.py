@@ -18,9 +18,16 @@ def builtin_tools(rules):
 
 
 class Claude:
-    def __init__(self, cfg, cwd, log):
-        self.cfg, self.cwd, self.log = cfg, cwd, log
+    def __init__(self, cfg, cwd, log, trace=None):
+        self.cfg, self.cwd, self.log, self.trace = cfg, cwd, log, trace
         self.calls = []
+
+    def _trace(self, task, args, result):
+        """Append the call to the trace file - the only record of why a note changed."""
+        if self.trace:
+            slim = json.loads(json.dumps(args), object_hook=lambda d: {k: v for k, v in d.items() if k != "guide"})
+            with open(self.trace, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"task": task, "args": slim, "result": result}, ensure_ascii=False) + "\n")
 
     def command(self, schema, tools):
         c, lim = self.cfg["claude"], self.cfg["limits"]
@@ -45,11 +52,13 @@ class Claude:
             try:
                 out = self._once(prompt, schema, list(tools))
                 self.calls.append((task, time.monotonic() - start, ""))
+                self._trace(task, args, out)
                 return out
             except AgentError as e:
                 err = e
                 self.calls.append((task, time.monotonic() - start, str(e)))
                 self.log(f"{task} failed: {e}")
+                self._trace(task, args, {"error": str(e)})
         raise err
 
     def _once(self, prompt, schema, tools):

@@ -221,6 +221,9 @@ class Runner:
         note.remove_unit_lines(self.L, unit)
         note.set_list("threads", [u for u in note.get_list("threads") if u != unit])
         note.set_list("rejected", sorted(set(note.get_list("rejected")) | {unit}))
+        entry = self.state.day(self.today).get(issue.id, {})
+        entry["lines"] = [l for l in entry.get("lines", []) if f"<!--ref:{unit}/" not in l]
+        entry["links"] = [u for u in entry.get("links", []) if u != unit]
         self.state.issue(issue.id)["force"] = True
         self.targets.add(issue.id)
 
@@ -523,7 +526,7 @@ class Runner:
         if note.add_timeline(self.L, items):
             for day, line, ref in items:
                 if ref not in before:
-                    self.state.log_change(self.today, issue.id, "lines", f"{line.split(' <!--ref:')[0]} ({day})")
+                    self.state.log_change(self.today, issue.id, "lines", f"{day} {line}")
             note.set("last_event", max([note.get("last_event")] + dates))
         state_text = sanitize_block(out["current_state"])
         if state_text:

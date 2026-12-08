@@ -2,6 +2,7 @@
 import argparse
 import fcntl
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,8 @@ def make_vault(cfg, home, claude):
 
 def make_logger(home, now):
     (home / "log").mkdir(exist_ok=True)
+    for old in sorted((home / "log").glob("*.log"))[:-14] + sorted((home / "log").glob("*.calls.jsonl"))[:-14]:
+        old.unlink()
     path = home / "log" / f"{now:%Y-%m-%d}.log"
 
     def log(msg):
@@ -39,7 +42,11 @@ def make_logger(home, now):
 
 
 def cmd_run(home, a):
-    cfg = config.load(home / "config.toml")
+    try:
+        cfg = config.load(home / "config.toml")
+    except (OSError, ValueError) as e:
+        print(f"config: {e}\nrun /issue-tracker:setup or fix {home / 'config.toml'}", file=sys.stderr)
+        return 2
     now = datetime.fromisoformat(a.now) if a.now else datetime.now(ZoneInfo(cfg["timezone"]))
     now = now.astimezone(ZoneInfo(cfg["timezone"])).replace(microsecond=0)
     log = make_logger(home, now)
@@ -49,7 +56,7 @@ def cmd_run(home, a):
         except BlockingIOError:
             print("another run is in progress", file=sys.stderr)
             return 75
-        claude = Claude(cfg, home, log)
+        claude = Claude(cfg, home, log, home / "log" / f"{now:%Y-%m-%d}.calls.jsonl")
         runner = Runner(cfg, home, make_vault(cfg, home, claude), claude, State(home / "state.json"), now, log, a.dry_run)
         log(f"run start refresh={a.refresh} dry_run={a.dry_run}")
         try:
@@ -84,14 +91,17 @@ def cmd_install(home, a):
 
 
 def unit_files(home, cfg):
+    """systemd units. PATH is captured now - a user service does not see the login shell's PATH, where claude lives."""
     days = ",".join(_DAYS[d] for d in cfg["schedule"]["days"])
     service = (
         "[Unit]\nDescription=Issue tracker daily run\n\n[Service]\nType=oneshot\n"
+        f'Environment="PATH={os.environ.get("PATH", "")}"\n'
         f"ExecStart={sys.executable} {home / 'issue_tracker.py'} --home {home} run\n"
     )
     timer = (
         "[Unit]\nDescription=Issue tracker daily run\n\n[Timer]\n"
-        f"OnCalendar={days} *-*-* {cfg['schedule']['time']}:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
+        f"OnCalendar={days} *-*-* {cfg['schedule']['time']}:00 {cfg['timezone']}\n"
+        "Persistent=true\n\n[Install]\nWantedBy=timers.target\n"
     )
     return {f"{UNIT}.service": service, f"{UNIT}.timer": timer}
 
@@ -137,7 +147,9 @@ def cmd_probe(home, a):
             text = f"---\nprobe: {now.isoformat()}\n---\nissue-tracker probe 한글 ✓\n"
             vault.write(path, text)
             ok = vault.read([path]).get(path, "").strip() == text.strip() and path in vault.list()
-            print("vault: ok (wrote, listed and read back Daily/.probe.md - you can delete it)" if ok
+            if isinstance(vault, DirVault):
+                (vault.root / path).unlink()
+            print("vault: ok (wrote, listed and read back a probe note)" if ok
                   else "vault: FAILED, the note read back differs from what was written")
             return 0 if ok else 1
         runner = Runner(cfg, home, None, claude, State(home / "state.json"), now, lambda m: None, dry_run=True)

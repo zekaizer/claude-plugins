@@ -52,7 +52,8 @@ def build(L, today, issues, state, ops, summary, preview):
     changed = [i for i in sorted(day) if not i.startswith("_") and i in by_id]
     for iid in changed:
         entry = day[iid]
-        out += [f"### [[{by_id[iid].stem}]]"] + entry.get("transitions", []) + entry.get("lines", [])
+        out += [f"### [[{by_id[iid].stem}]]"] + entry.get("transitions", [])
+        out += [f"{l[11:].split(' <!--ref:')[0]} ({l[:10]})" for l in sorted(entry.get("lines", []))]
         out += [f"- {L['new_link']}: `{u}`" for u in entry.get("links", [])]
         out += proposals(lambda p: p["issue"] == iid and p["type"] in _ISSUE_TYPES and p["created"] == today.isoformat())
         out += [""]
