@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Stand-in for the claude CLI: replies from $FAKE_CLAUDE_DIR/<task>.json, logs calls to calls.jsonl."""
+import json
+import os
+import sys
+from pathlib import Path
+
+d = Path(os.environ["FAKE_CLAUDE_DIR"])
+prompt = sys.stdin.read()
+task = prompt.split("\n", 1)[0].removeprefix("task: ").strip()
+args = json.loads(prompt.split("\nINPUT:\n", 1)[1])
+with open(d / "calls.jsonl", "a") as f:
+    f.write(json.dumps({"task": task, "argv": sys.argv[1:], "args": args}) + "\n")
+if task == "vault" and (d / "vault_root").exists():
+    root = Path((d / "vault_root").read_text().strip())
+    if args["op"] == "list":
+        out = {"paths": sorted(p.relative_to(root).as_posix() for p in root.rglob("*.md"))}
+    elif args["op"] == "read":
+        out = {"notes": [{"path": p, "content": (root / p).read_text()} for p in args["paths"] if (root / p).is_file()]}
+    else:
+        (root / args["path"]).parent.mkdir(parents=True, exist_ok=True)
+        (root / args["path"]).write_text(args["content"])
+        out = {"content_after": args["content"]}
+else:
+    queue = json.loads((d / f"{task}.json").read_text())
+    out = queue.pop(0) if len(queue) > 1 else queue[0]
+    (d / f"{task}.json").write_text(json.dumps(queue))
+if out == "FAIL":
+    print(json.dumps({"is_error": True, "subtype": "error_max_turns", "permission_denials": [{"tool_name": "Bash"}]}))
+else:
+    print(json.dumps({"is_error": False, "subtype": "success", "structured_output": out}))

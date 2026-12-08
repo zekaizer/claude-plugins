@@ -1,0 +1,128 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from tracker.agent import AgentError, Claude, builtin_tools
+from tracker.config import DEFAULTS, load
+from tracker.vault import AgentVault, DirVault, VaultError
+
+FAKE = str(Path(__file__).parent / "fake" / "claude")
+
+
+def make_cfg(**over):
+    cfg = json.loads(json.dumps(DEFAULTS))
+    cfg["claude"]["bin"] = FAKE
+    cfg.update(over)
+    return cfg
+
+
+class FakeDir:
+    def __init__(self):
+        self.dir = Path(tempfile.mkdtemp())
+        os.environ["FAKE_CLAUDE_DIR"] = str(self.dir)
+
+    def reply(self, task, *responses):
+        (self.dir / f"{task}.json").write_text(json.dumps(list(responses)))
+
+    def calls(self):
+        f = self.dir / "calls.jsonl"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+
+class ClaudeTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeDir()
+        self.claude = Claude(make_cfg(), self.fake.dir, lambda m: None)
+
+    def test_builtin_tools_come_from_allow_rules(self):
+        self.assertEqual(builtin_tools(["Bash(jira issue view:*)", "mcp__a__b", "Skill(x)", "Read(//v/**)"]), ["Bash", "Read", "Skill"])
+        self.assertEqual(builtin_tools(["mcp__a__b"]), [])
+
+    def test_call_pins_permissions_and_returns_structured_output(self):
+        self.fake.reply("check", {"ok": 1})
+        out = self.claude.call("check", {"a": "한글"}, {"type": "object"}, ["Bash(mail:*)", "mcp__m__search"])
+        self.assertEqual(out, {"ok": 1})
+        call = self.fake.calls()[0]
+        argv = call["argv"]
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual(argv[argv.index("--tools") + 1], "Bash")
+        self.assertIn("mcp__m__search", argv)
+        self.assertEqual(call["args"], {"a": "한글"})
+
+    def test_no_tools_means_empty_tool_set(self):
+        self.fake.reply("summary", {"ok": 1})
+        self.claude.call("summary", {}, {"type": "object"})
+        argv = self.fake.calls()[0]["argv"]
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        self.assertNotIn("--allowedTools", argv)
+
+    def test_failure_retries_once_then_succeeds(self):
+        self.fake.reply("check", "FAIL", {"ok": 2})
+        self.assertEqual(self.claude.call("check", {}, {"type": "object"}), {"ok": 2})
+        self.assertEqual(len(self.fake.calls()), 2)
+
+    def test_two_failures_raise_with_denied_tools(self):
+        self.fake.reply("check", "FAIL")
+        with self.assertRaises(AgentError) as cm:
+            self.claude.call("check", {}, {"type": "object"})
+        self.assertIn("Bash", str(cm.exception))
+
+
+class VaultContract:
+    def test_write_read_list_round_trip(self):
+        self.vault.write("Issues/a.md", "---\nid: 1\n---\n한글\n")
+        self.assertEqual(self.vault.list(), ["Issues/a.md"])
+        self.assertEqual(self.vault.read(["Issues/a.md", "Issues/missing.md"]), {"Issues/a.md": "---\nid: 1\n---\n한글\n"})
+
+
+class DirVaultTest(VaultContract, unittest.TestCase):
+    def setUp(self):
+        self.vault = DirVault(tempfile.mkdtemp())
+
+
+class AgentVaultTest(VaultContract, unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeDir()
+        self.root = Path(tempfile.mkdtemp())
+        (self.fake.dir / "vault_root").write_text(str(self.root))
+        cfg = make_cfg()
+        cfg["vault"]["tools"] = ["mcp__vault__write"]
+        self.vault = AgentVault(Claude(cfg, self.fake.dir, lambda m: None), cfg, "guide text")
+
+    def test_agent_gets_only_vault_tools_and_the_guide(self):
+        self.vault.list()
+        call = self.fake.calls()[0]
+        self.assertIn("mcp__vault__write", call["argv"])
+        self.assertEqual(call["args"]["guide"], "guide text")
+
+    def test_write_that_does_not_stick_is_an_error(self):
+        (self.fake.dir / "vault_root").unlink()
+        self.fake.reply("vault", {"content_after": "something else"})
+        with self.assertRaises(VaultError):
+            self.vault.write("Issues/a.md", "text")
+
+
+class ConfigTest(unittest.TestCase):
+    def load(self, text):
+        p = Path(tempfile.mkdtemp()) / "config.toml"
+        p.write_text(text)
+        return load(p)
+
+    def test_defaults_fill_in_and_labels_follow_language(self):
+        cfg = self.load('language = "en"\n[vault]\npath = "/v"\n[[providers]]\nname = "mail"\nguide = "g.md"\ntools = ["mcp__m__s"]\n')
+        self.assertEqual(cfg["limits"]["candidate_cap"], 3)
+        self.assertEqual(cfg["labels"]["memo"], "Memo")
+        self.assertIn("list_active", cfg["providers"][0]["capabilities"])
+
+    def test_errors_name_the_key(self):
+        for text, key in [("", "vault.path"), ('[vault]\nmode = "agent"\n', "vault.tools"),
+                          ('[vault]\npath = "/v"\n[[providers]]\nname = "a:b"\nguide = "g"\ntools = ["x"]\n', "provider name")]:
+            with self.assertRaises(ValueError) as cm:
+                self.load(text)
+            self.assertIn(key, str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
