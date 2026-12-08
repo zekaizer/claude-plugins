@@ -13,7 +13,7 @@ DEFAULTS = {
     "schedule": {"days": ["mon", "tue", "wed", "thu", "fri"], "time": "06:30"},
     "limits": {
         "candidate_cap": 3, "candidate_ttl_days": 7, "proposal_ttl_days": 10, "overlap_hours": 6,
-        "backfill_days": 21, "window_chunk_hours": 48, "close_idle_days": 14, "stale_hours": 12,
+        "backfill_days": 21, "window_chunk_hours": 168, "close_idle_days": 14, "stale_hours": 12,
         "instructions_max_chars": 2000, "max_turns": 40, "call_timeout_min": 15,
     },
     "providers": [],

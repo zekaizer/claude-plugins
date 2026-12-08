@@ -3,7 +3,7 @@ import re
 
 REF_RE = re.compile(r"<!--ref:(.+?)-->")
 _DATE_BLOCK_RE = re.compile(r"^### (\d{4}-\d{2}-\d{2})\s*$")
-_PLAIN_RE = re.compile(r"^[A-Za-z0-9가-힣_./@+-][A-Za-z0-9가-힣_./@+ -]*$")
+_PLAIN_RE = re.compile(r"^[^\s\[\]{}\"'&*!|>%@`#,?-][^\n]*$")
 
 
 def sanitize_line(text):
@@ -38,7 +38,8 @@ def _unquote(v):
 
 def _quote(v):
     v = str(v)
-    if v == "" or _PLAIN_RE.match(v) and v == v.strip():
+    plain = _PLAIN_RE.match(v) and v == v.strip() and ": " not in v and " #" not in v and not v.endswith(":")
+    if v == "" or plain:
         return v
     return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -132,12 +133,16 @@ class Note:
         end = next((i for i in range(start + 1, len(self._body)) if self._body[i].startswith("## ")), len(self._body))
         return start, end
 
+    def has_section(self, heading):
+        return self._span(heading) is not None
+
     def section(self, heading):
         span = self._span(heading)
         return "\n".join(self._body[span[0] + 1:span[1]]) if span else ""
 
     def set_section(self, heading, content, before=None):
-        new = [f"## {heading}"] + content.strip("\n").split("\n") + [""]
+        text = content.strip("\n")
+        new = [f"## {heading}"] + (text.split("\n") if text else []) + [""]
         span = self._span(heading) or (before and self._span(before) and (self._span(before)[0],) * 2)
         if span:
             self._body[span[0]:span[1]] = new

@@ -101,9 +101,9 @@ class State:
     def open_proposals(self):
         return [p for p in self.proposals.values() if p["state"] == "open"]
 
-    def expire(self, today, ttl_days):
+    def expire(self, today, ttl_days, skip=()):
         for p in self.open_proposals():
-            if weekdays_between(date.fromisoformat(p["created"]), today) >= ttl_days:
+            if p["type"] not in skip and weekdays_between(date.fromisoformat(p["created"]), today) >= ttl_days:
                 p["state"] = "expired"
 
     def day(self, day):
