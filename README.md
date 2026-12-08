@@ -9,6 +9,12 @@ Claude Code plugin marketplace `lukelee`.
 /plugin install <plugin>@lukelee
 ```
 
+## Plugins
+
+| Plugin | Install | What it does |
+|---|---|---|
+| [issue-tracker](plugins/issue-tracker/README.md) | `/plugin install issue-tracker@lukelee` | Tracks issues across your message sources and writes a daily note to your vault before work. |
+
 ## Development
 
 Enable the secret-scanning pre-commit hook once per clone (requires [gitleaks](https://github.com/gitleaks/gitleaks) in `PATH`):
