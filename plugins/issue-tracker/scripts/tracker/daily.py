@@ -7,7 +7,10 @@ _ISSUE_TYPES = ("link", "unlink", "anchor", "close", "reopen")
 
 
 def _days(a, b):
-    return str((date.fromisoformat(b) - date.fromisoformat(a)).days) if a and b else ""
+    try:
+        return str((date.fromisoformat(b[:10]) - date.fromisoformat(a[:10])).days)
+    except ValueError:
+        return ""
 
 
 def metrics_rows(issues, today):
@@ -40,7 +43,8 @@ def build(L, today, issues, state, ops, summary, preview):
         out = []
         for p in sorted(state.proposals.values(), key=lambda p: (p["created"], p["id"])):
             pending = p["state"] == "accepted" and not p["applied"]
-            if (p["state"] == "open" or pending) and p["id"] not in shown and pred(p):
+            orphan = p["issue"] and p["issue"] not in by_id
+            if (p["state"] == "open" or pending) and p["id"] not in shown and not orphan and pred(p):
                 shown.add(p["id"])
                 out += render_proposal(p, L)
         return out

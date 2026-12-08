@@ -6,22 +6,34 @@ _DATE_BLOCK_RE = re.compile(r"^### (\d{4}-\d{2}-\d{2})\s*$")
 _PLAIN_RE = re.compile(r"^[^\s\[\]{}\"'&*!|>%@`#,?-][^\n]*$")
 
 
-def sanitize_line(text):
-    """Reduce untrusted text to one inert line - it lands in notes the runner later parses."""
-    s = re.sub(r"<!--.*?-->", " ", str(text), flags=re.S)
-    s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)
-    s = re.sub(r"https?://\S+", "", s)
-    s = re.sub(r"\[[ xX]\]", "", s)
+def _strip_once(s):
+    s = re.sub(r"[\x00-\x1f\x7f]", " ", s)
+    s = re.sub(r"<!--.*?-->", " ", s, flags=re.S)
+    s = s.replace("%%", "").replace("`", "'").replace("^", "")
     s = re.sub(r"<[^>]*>", "", s)
-    s = s.replace("![", "[").replace("[[", "[").replace("]]", "]")
-    s = s.replace("^", "").replace("<", "&lt;").replace("%%", "")
-    return " ".join(s.split())
+    s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)
+    s = re.sub(r"[A-Za-z][\w+.-]*://\S*", "", s)
+    s = re.sub(r"\[[ xX]\]", "", s)
+    return s.replace("![", "[").replace("[[", "[").replace("]]", "]").replace("](", "] (")
+
+
+def sanitize_line(text):
+    """Reduce untrusted text to one inert line - it lands in notes the runner later parses.
+
+    Runs to a fixed point - removing one pattern can splice the pieces of another together.
+    """
+    s = str(text)
+    while (nxt := _strip_once(s)) != s:
+        s = nxt
+    return " ".join(s.replace("<", "&lt;").split())
 
 
 def sanitize_block(text):
     lines = []
     for raw in str(text).splitlines():
-        line = sanitize_line(raw.lstrip("# \t"))
+        line = sanitize_line(raw)
+        while line != (line := sanitize_line(line.lstrip("# \t"))):
+            pass
         if line:
             lines.append(line)
     return "\n".join(lines)
@@ -76,10 +88,10 @@ class Note:
             raise ValueError("frontmatter is not closed") from None
         self._fm = []
         for line in lines[1:end]:
-            m = re.match(r"^([A-Za-z_][\w-]*):(.*)$", line)
+            m = re.match(r"^([^\s#-][^:]*):(\s.*|)$", line)
             if m:
-                self._fm.append([m.group(1), [line]])
-            elif self._fm:
+                self._fm.append([_unquote(m.group(1)), [line]])
+            elif self._fm and (not line.strip() or line[0] in " \t-#"):
                 self._fm[-1][1].append(line)
             else:
                 self._fm.append([None, [line]])
@@ -87,6 +99,9 @@ class Note:
 
     def _entry(self, key):
         return next((e for e in self._fm if e[0] == key), None)
+
+    def has(self, key):
+        return self._entry(key) is not None
 
     def get(self, key):
         e = self._entry(key)
@@ -130,7 +145,7 @@ class Note:
         start = next((i for i, l in enumerate(self._body) if l.strip() == f"## {heading}"), None)
         if start is None:
             return None
-        end = next((i for i in range(start + 1, len(self._body)) if self._body[i].startswith("## ")), len(self._body))
+        end = next((i for i in range(start + 1, len(self._body)) if re.match(r"#{1,2} ", self._body[i])), len(self._body))
         return start, end
 
     def has_section(self, heading):
@@ -192,7 +207,7 @@ class Note:
         pre, blocks = self._timeline_blocks(labels)
         removed = 0
         for date, lines in blocks.items():
-            keep = [l for l in lines if not any(r.startswith(unit + "/") for r in REF_RE.findall(l))]
+            keep = [l for l in lines if not any(r.split(" ")[0] == unit for r in REF_RE.findall(l))]
             removed += len(lines) - len(keep)
             blocks[date] = keep
         if removed:

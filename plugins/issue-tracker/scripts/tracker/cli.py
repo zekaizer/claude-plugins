@@ -47,8 +47,9 @@ def cmd_run(home, a):
     except (OSError, ValueError) as e:
         print(f"config: {e}\nrun /issue-tracker:setup or fix {home / 'config.toml'}", file=sys.stderr)
         return 2
-    now = datetime.fromisoformat(a.now) if a.now else datetime.now(ZoneInfo(cfg["timezone"]))
-    now = now.astimezone(ZoneInfo(cfg["timezone"])).replace(microsecond=0)
+    tz = ZoneInfo(cfg["timezone"])
+    now = datetime.fromisoformat(a.now) if a.now else datetime.now(tz)
+    now = (now if now.tzinfo else now.replace(tzinfo=tz)).astimezone(tz).replace(microsecond=0)
     log = make_logger(home, now)
     with open(home / "lock", "w") as lock:
         try:
