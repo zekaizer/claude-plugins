@@ -937,7 +937,59 @@ class EditCommandTest(unittest.TestCase):
         self.assertEqual(len(w.calls("track")), 1)
         self.assertIn("not re-tracked while paused", w.out)
         self.assertIn("- 2026-12-10: on hold", w.note("Issues/SMMU.md"))
-        self.assertNotIn("edited", w.state()["issues"][self.ID])
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: paused", "status: active"))
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), 2)
+        self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+    def test_edit_leaves_ticked_decisions_on_other_issues_for_the_next_run(self):
+        w = self.w
+        w.issue("Other", extra="threads:\n  - mail:o1\n")
+        w.reply("track", track(links=[{"unit": "mail:o2", "via": "judgment"}]), track())
+        w.run(10)
+        oid = "iss-20261210-01"
+        w.check(10, proposal_id("link", oid, "mail:o2"))
+        tracked = len(w.calls("track"))
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(memo_add=["x"])), 0, w.err)
+        self.assertEqual([c["args"]["issue"]["id"] for c in w.calls("track")[tracked:]], [self.ID])
+        self.assertIn("  - mail:o2", w.note("Issues/Other.md"))
+        w.run(12)
+        self.assertEqual(w.calls("track")[-1]["args"]["issue"]["id"], oid)
+        self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:o2"])
+
+    def test_edit_forces_a_reopened_issue_to_the_next_run(self):
+        w = self.w
+        w.issue("Other", extra="threads:\n  - mail:o1\n")
+        w.run(10)
+        w.write("Issues/Other.md", w.note("Issues/Other.md").replace("status: active", "status: closed"))
+        w.run(11)
+        w.write("Issues/Other.md", w.note("Issues/Other.md").replace("status: closed", "status: active"))
+        tracked = len(w.calls("track"))
+        self.assertEqual(w.cli("edit", self.ID, day=12, stdin=self.patch(memo_add=["x"])), 0, w.err)
+        self.assertEqual([c["args"]["issue"]["id"] for c in w.calls("track")[tracked:]], [self.ID])
+        w.run(14)
+        self.assertEqual(w.calls("track")[-1]["args"]["issue"]["id"], "iss-20261210-01")
+
+    def test_paused_issue_edited_by_hand_keeps_its_flag_through_an_edit(self):
+        w = self.w
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", "status: paused").replace("mine", "by hand"))
+        w.run(10)
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(memo_add=["more"])), 0, w.err)
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: paused", "status: active"))
+        w.run(12)
+        self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+    def test_editing_retires_an_open_migration_proposal(self):
+        w = self.w
+        state = w.state()
+        state["issues"][self.ID].pop("seen")
+        (w.home / "state.json").write_text(json.dumps(state))
+        (w.home / "config.toml").write_text((w.home / "config.toml").read_text().replace("migrate_cap = 5", "migrate_cap = 0"))
+        w.run(10)
+        pid = proposal_id("migrate", self.ID, "")
+        self.assertEqual(w.state()["proposals"][pid]["state"], "open")
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(memo_add=["x"])), 0, w.err)
+        self.assertEqual(w.state()["proposals"][pid]["state"], "expired")
 
     def test_thread_owned_elsewhere_is_refused_and_open_offers_retire(self):
         w = self.w

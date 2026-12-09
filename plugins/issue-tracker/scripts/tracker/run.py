@@ -246,6 +246,7 @@ class Runner:
             return
         if seen["fp"] != self._fingerprint(note):
             rec["edited"] = True
+            self._retire(issue.id, "migrate")
         added = [u for u in note.get_list("threads") if u not in seen["threads"] and self.valid_unit(u)]
         if added:
             rec["backfill"] = sorted(set(rec.get("backfill", [])) | set(added))
@@ -514,12 +515,11 @@ class Runner:
             self._apply_unlink(issue, unit, True)
         if lists["anchors_add"] or lists["anchors_remove"]:
             note.set_list("anchors", sorted((set(anchors) | set(lists["anchors_add"])) - set(lists["anchors_remove"])))
-        rec = self.state.issue(issue.id)
+        # The baseline taken after this run includes the edit, so the flag must outlive a pause until tracking resumes.
+        self.state.issue(issue.id)["edited"] = True
+        self._retire(issue.id, "migrate")
         if issue.status in ("active", "candidate"):
-            rec["edited"] = True
             self.targets.add(issue.id)
-        else:
-            rec.pop("edited", None)
 
     # ---- step 2: providers
 
@@ -693,7 +693,8 @@ class Runner:
 
     # ---- step 4: tracking
 
-    def track_targets(self, only=None):
+    def track_targets(self, only=None, exclusive=False):
+        """exclusive (an edit) tracks only the named issues; what else this run touched is forced to the next full run."""
         ids = set(self.targets)
         if only is not None:
             ids |= set(only)
@@ -702,6 +703,10 @@ class Runner:
             # Named issues bound a refresh; the user's other edits wait for a bare refresh or the next run.
             if rec.get("edited") and not only or only is None and (self.track_all or rec.get("backfill") or rec.get("force")):
                 ids.add(i.id)
+        if exclusive:
+            for iid in (ids - set(only)) & set(self.issues):
+                self.state.issue(iid)["force"] = True
+            ids = set(only)
         return [self.issues[i] for i in sorted(ids) if i in self.issues and self.issues[i].status in ("active", "candidate")]
 
     def track(self, issue):
@@ -975,7 +980,7 @@ class Runner:
             self.discover(create)
             self._checkpoint()
         if self.fresh:
-            for issue in self.track_targets(refresh):
+            for issue in self.track_targets(refresh, exclusive=edit is not None):
                 try:
                     self.track(issue)
                 except Exception as e:  # one issue's failure must not cost the user the daily note
