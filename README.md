@@ -14,6 +14,7 @@ Claude Code plugin marketplace `lukelee`.
 | Plugin | Install | What it does |
 |---|---|---|
 | [issue-tracker](plugins/issue-tracker/README.md) | `/plugin install issue-tracker@lukelee` | Tracks issues across your message sources and writes a daily note to your vault before work. |
+| [office-live](plugins/office-live/README.md) | `/plugin install office-live@lukelee` | Reads documents open in Word, Excel and PowerPoint on Windows from Claude Code in WSL2, including unsaved content. |
 
 ## Development
 

@@ -11,6 +11,11 @@
       "name": "issue-tracker",
       "source": "./plugins/issue-tracker",
       "description": "Tracks issues across your message sources and writes a daily note to your vault before work."
+    },
+    {
+      "name": "office-live",
+      "source": "./plugins/office-live",
+      "description": "Reads documents open in Word, Excel and PowerPoint on Windows from Claude Code in WSL2, including unsaved content."
     }
   ]
 }

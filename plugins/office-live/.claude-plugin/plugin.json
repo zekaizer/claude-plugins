@@ -1,0 +1,9 @@
+{
+  "name": "office-live",
+  "version": "0.1.0",
+  "description": "Reads documents open in Word, Excel and PowerPoint on Windows from Claude Code in WSL2, including unsaved content.",
+  "author": {
+    "name": "Luke Lee"
+  },
+  "license": "MIT"
+}

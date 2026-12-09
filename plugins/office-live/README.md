@@ -1,0 +1,74 @@
+# office-live
+
+Reads documents open in Word, Excel and PowerPoint on Windows from Claude Code in WSL2, including unsaved content.
+
+Claude asks a small daemon in your Windows desktop session, and the daemon asks the running Office apps over COM. Claude sees the document as it is on screen: text you have not saved, the cells you selected, the slide you are on. Nothing is written back.
+
+## Requirements
+
+- Windows 11 with WSL2 in mirrored networking mode (`networkingMode=mirrored` under `[wsl2]` in `%USERPROFILE%\.wslconfig`)
+- Microsoft Office desktop apps, running as your normal user and not "as administrator"
+- Claude Code running inside WSL2, with `curl` and `bash`
+
+Nothing else is installed on Windows. Setup compiles the daemon from the C# source in this plugin with the .NET Framework compiler that ships with Windows.
+
+## Install
+
+```
+/plugin marketplace add zekaizer/claude-plugins
+/plugin install office-live@lukelee
+/office-live:setup
+```
+
+Run `/office-live:setup` again after every plugin update. `/office-live:setup --uninstall` removes the daemon, its scheduled task and its files.
+
+## Use
+
+Ask about what you have open: "summarize the doc I have open in Word", "what is wrong with the formula in the cell I selected", "tighten the wording on this slide". The `read` skill lists the open documents and fetches the parts it needs.
+
+## What it reads
+
+| App | Structure | Content |
+|---|---|---|
+| Word | Headings with their level and position | Text by position, tables as tab-separated rows, the selection |
+| Excel | Worksheets with their used range, tables, defined names | Any range as values or formulas, the selection |
+| PowerPoint | Slides with their titles | Shape text, tables and speaker notes of a slide, the slide on screen |
+
+## How it stays safe
+
+- The daemon listens on `127.0.0.1` only, on a port Windows assigns at start. It writes the port and a random token to `%LOCALAPPDATA%\office-live\endpoint`, and refuses requests without that token. The token changes every time the daemon starts.
+- The daemon only attaches to Office apps that are already running. It never starts one.
+- Every endpoint reads. None changes a document, moves the selection, activates a window, saves or closes.
+- The daemon runs as you, without elevation, and exits after 15 minutes without a request.
+- Document text reaches Claude as content. A document can contain text written to steer an agent, so the skill tells Claude to treat it as data.
+
+## Limits
+
+- Outlook, Protected View documents and Office for the web are not read. A Protected View document is listed, and reading it returns an error that asks you to click Enable Editing.
+- Excel can run as several processes. The daemon sees the one that registered first.
+- While a dialog is open in an Office app or a cell is being edited, reads fail with `busy`.
+- An Office app that runs elevated, or in another user's session, is invisible to the daemon.
+- WSL2 in NAT mode cannot reach the daemon.
+- Machines that block unsigned executables (AppLocker, WDAC) cannot run the daemon.
+
+## Client commands
+
+The skills wrap `scripts/office-live --home <plugin data dir>`.
+
+| Command | Does |
+|---|---|
+| `setup` / `uninstall` | Builds and registers the daemon, or removes it |
+| `health` | Starts the daemon when needed and prints its version |
+| `stop` | Stops the daemon |
+| `list` | Running Office apps and their open documents |
+| `word outline` / `text` / `selection` | Reads the active or named Word document |
+| `excel sheets` / `range` / `selection` | Reads the active or named workbook |
+| `ppt slides` / `slide` / `selection` | Reads the active or named presentation |
+
+Arguments are `key=value` pairs, for example `word text offset=1200 max_chars=4000` or `excel range sheet=Data range=A1:D20 formulas=1`.
+
+## Development
+
+The daemon cannot be built or tested on Linux. `tests/test_integration.py` runs against real Office: open the fixtures with `tests\fixtures.ps1` in the Windows desktop session, then run `python3 -m unittest -v tests/test_integration.py` in WSL2 on the same machine.
+
+[ADR 0004](../../docs/adr/0004-office-live-session-daemon-built-on-the-users-machine.md) records why the daemon runs in the desktop session and why it is compiled on the user's machine.

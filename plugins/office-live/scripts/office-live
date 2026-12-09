@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# WSL-side client for the office-live daemon. Reads go over the loopback socket; only
+# setup, uninstall and starting the daemon cross into Windows through interop.
+set -euo pipefail
+
+usage() {
+	cat >&2 <<'EOF'
+usage: office-live --home DIR <command>
+
+  setup                       build the daemon on Windows and register its task
+  uninstall                   remove the daemon, its task and its files
+  stop                        stop the daemon
+  health                      daemon version and pid (starts it when needed)
+  list                        running Office apps and their open documents
+  word outline|text|selection [key=value ...]
+  excel sheets|range|selection [key=value ...]
+  ppt slides|slide|selection [key=value ...]
+
+exit: 0 ok, 1 daemon returned an error (JSON on stdout), 2 usage,
+      3 not set up or daemon version differs from the plugin, 4 daemon did not start
+EOF
+	exit 2
+}
+
+die() {
+	echo "office-live: $2" >&2
+	exit "$1"
+}
+
+win_tool() {
+	local found
+	if found=$(command -v "$1" 2>/dev/null); then
+		echo "$found"
+	elif [[ -x "/mnt/c/Windows/System32/$2" ]]; then
+		echo "/mnt/c/Windows/System32/$2"
+	else
+		die 3 "$1 not found; this plugin needs WSL2 with Windows interop"
+	fi
+}
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$root/.claude-plugin/plugin.json")
+
+[[ ${1:-} == --home && -n ${2:-} ]] || usage
+home=$2
+shift 2
+cmd=${1:-}
+[[ -n $cmd ]] || usage
+shift
+
+config=$home/config
+
+install() {
+	local ps
+	ps=$(win_tool powershell.exe WindowsPowerShell/v1.0/powershell.exe)
+	"$ps" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$root/scripts/install.ps1")" "$@" </dev/null 2>&1 | tr -d '\r'
+}
+
+case $cmd in
+setup)
+	out=$(install -Source "$(wslpath -w "$root/daemon")" -Version "$version") || die 3 "setup failed: $out"
+	line=$(tail -n 1 <<<"$out")
+	windir=$(sed -n 's/.*"dir":"\([^"]*\)".*/\1/p' <<<"$line")
+	[[ -n $windir ]] || die 3 "setup failed: $out"
+	mkdir -p "$home"
+	wslpath -u "${windir//\\\\/\\}" >"$config"
+	echo "$line"
+	exit 0
+	;;
+uninstall)
+	install -Uninstall
+	rm -f "$config"
+	exit 0
+	;;
+esac
+
+[[ -r $config ]] || die 3 "not set up; run /office-live:setup"
+dir=$(<"$config")
+[[ -d $dir ]] || die 3 "daemon files are missing at $dir; run /office-live:setup"
+
+# The daemon picks a free port and a fresh token on every start and writes both here,
+# followed by its version.
+discover() {
+	local built=
+	port=
+	token=
+	[[ -r $dir/endpoint ]] && read -r port token built <"$dir/endpoint"
+	[[ -n $port && -n $token ]] || return 1
+	[[ $built == "$version" ]] || die 3 "daemon is version $built, plugin is $version; run /office-live:setup"
+}
+
+# Sets `status` and `body`; returns curl's exit code, or 7 when no daemon has announced itself.
+call() {
+	local method=$1 path=$2 out rc=0
+	shift 2
+	discover || return 7
+	out=$(curl -sS -G -X "$method" --max-time 60 -H "X-Office-Live-Token: $token" \
+		-w '\n%{http_code}' "$@" "http://127.0.0.1:$port/$path" 2>/dev/null) || rc=$?
+	status=${out##*$'\n'}
+	body=${out%$'\n'*}
+	return "$rc"
+}
+
+start() {
+	local i
+	timeout 20 "$(win_tool schtasks.exe schtasks.exe)" /run /tn office-live >/dev/null </dev/null ||
+		die 4 "could not start the office-live task; run /office-live:setup"
+	for ((i = 0; i < 50; i++)); do
+		sleep 0.2
+		call GET health && return
+	done
+	die 4 "daemon did not start; see $dir/daemon.log"
+}
+
+case $cmd in
+stop)
+	call POST shutdown || true
+	exit 0
+	;;
+health | list)
+	path=$cmd
+	;;
+word | excel | ppt)
+	[[ -n ${1:-} ]] || usage
+	path=$cmd/$1
+	shift
+	;;
+*)
+	usage
+	;;
+esac
+
+args=()
+for kv in "$@"; do
+	[[ $kv == *=* ]] || usage
+	args+=(--data-urlencode "$kv")
+done
+# A stale endpoint file or a daemon that exited while idle both show up as a failed connection.
+if ! call GET "$path" "${args[@]}"; then
+	start
+	call GET "$path" "${args[@]}" || die 4 "request failed"
+fi
+echo "$body"
+[[ $status == 200 ]] || exit 1
