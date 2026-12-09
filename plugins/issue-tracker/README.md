@@ -36,7 +36,7 @@ Everything happens in your vault, under `Tracker/` by default.
 | Change `status` to `paused`, `closed` or `active` | Honoured; closing adds a closing summary |
 | Edit the instructions note (`지침.md` or `Instructions.md`) | Guides what counts as an issue and how the summary reads |
 
-`/issue-tracker:refresh` applies ticked boxes now instead of at the next run. `/issue-tracker:doctor` checks the installation.
+`/issue-tracker:update` records what you tell it about an issue (a correction, status, deadline, exit criteria, ticket or thread): it shows the change as a draft, applies it once you approve, and re-tracks the issue at once. `/issue-tracker:refresh` applies ticked boxes now instead of at the next run. `/issue-tracker:doctor` checks the installation.
 
 ## How it stays safe
 
@@ -52,7 +52,7 @@ Configuration and state live in the plugin data directory (`~/.claude/plugins/da
 
 ## Runner commands
 
-`setup`, `doctor` and `refresh` wrap these. `RUN` is `python3 <data dir>/issue_tracker.py`.
+`setup`, `doctor`, `refresh` and `update` wrap these. `RUN` is `python3 <data dir>/issue_tracker.py`.
 
 | Command | Does |
 |---|---|
@@ -60,6 +60,8 @@ Configuration and state live in the plugin data directory (`~/.claude/plugins/da
 | `RUN run --dry-run` | Calls the agents, writes nothing, prints what it would write |
 | `RUN run --refresh [ISSUE_ID ...]` | Applies checkboxes and tracks the affected issues only |
 | `RUN run --no-create` | Lists candidate issues without creating notes |
+| `RUN issues [ISSUE_ID]` | Lists issues as JSON, or shows one in full |
+| `RUN edit ISSUE_ID [--dry-run] < patch.json` | Applies a patch to one issue and re-tracks it; `--dry-run` prints the diff |
 | `RUN probe vault` / `RUN probe <provider>` | Tests one piece with real run flags |
 | `RUN timer install` / `remove` / `status` | Manages the systemd user timer |
 | `RUN doctor` | Checks the installation |

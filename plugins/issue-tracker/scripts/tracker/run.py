@@ -19,6 +19,8 @@ _ID_RE = re.compile(r"iss-\d{8}-\d{2}")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣_.@:+=,;~$%&/-]+")
 # No quotes, brackets, parentheses, spaces, `|` or `^`: the URL must stay inert inside a markdown link.
 _URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#@!$&*+,;=%-]+")
+_EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add", "anchors_remove")
+_USER_STATUSES = ("active", "paused", "closed")
 _FRONT_KEYS = (
     "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
     "blocked_since", "waiting_on_me", "waiting_on_others", "next_due",
@@ -42,6 +44,20 @@ class Issue:
     @property
     def status(self):
         return self.note.get("status")
+
+
+class EditError(ValueError):
+    """A patch from the update skill was refused; nothing was written."""
+
+
+def _user_line(text):
+    """The user's own text as one line. Links stay; only what could break the note's structure goes."""
+    s = re.sub(r"<!--.*?-->", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(text)), flags=re.S)
+    return " ".join(s.replace("<!--", " ").replace("-->", " ").split())
+
+
+def _is_anchor(ref):
+    return isinstance(ref, str) and 0 < len(ref) <= 40 and sanitize_line(ref) == ref
 
 
 def parse_date(value):
@@ -339,6 +355,99 @@ class Runner:
         rec["backfill"] = list(units)
         return issue
 
+    # ---- the user's own edits (update skill)
+
+    def describe(self, issue_id=None):
+        """Issue rows for the update skill, or one issue in full. Reads only; no agent besides a vault agent is called."""
+        paths = [p for p in self.vault.list() if p.startswith("Issues/")]
+        rows = []
+        for path, text in sorted(self.vault.read(paths).items()):
+            try:
+                note = Note(text)
+            except ValueError:
+                continue
+            row = {"id": note.get("id"), "title": note.get("title"), "status": note.get("status"), "path": path}
+            if issue_id is None:
+                rows.append(row)
+            elif row["id"] == issue_id:
+                return {**row, "exit_criteria": note.get("exit_criteria"), "next_due": note.get("next_due"),
+                        "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
+                        "current_state": note.section(self.L["state"]).strip(), "memo": note.section(self.L["memo"]).strip()}
+        if issue_id is not None:
+            raise EditError(f"no issue with id {issue_id}")
+        return rows
+
+    def preview_edit(self, issue_id, patch):
+        """(path, before, after) of the note the patch would change. Writes nothing."""
+        self.load()
+        issue = self.issues.get(issue_id)
+        before = issue.note.render() if issue else ""
+        self.apply_edit(issue_id, patch)
+        return issue.path, before, issue.note.render()
+
+    def apply_edit(self, issue_id, patch):
+        """Apply the user's patch to one issue note. The whole patch is checked before anything changes; raises EditError."""
+        issue = self.issues.get(issue_id)
+        if not issue:
+            raise EditError(f"no issue with id {issue_id}")
+        if not isinstance(patch, dict) or not patch or set(patch) - set(_EDIT_KEYS):
+            raise EditError(f"the patch must be an object with keys among {', '.join(_EDIT_KEYS)}")
+        note = issue.note
+        lists = {}
+        for key in ("memo_add", "threads_add", "threads_remove", "anchors_add", "anchors_remove"):
+            value = patch.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise EditError(f"{key} must be a list of strings")
+            lists[key] = value
+        memo = [_user_line(m) for m in lists["memo_add"]]
+        if not all(memo):
+            raise EditError("memo_add has an empty line")
+        fields = patch.get("set", {})
+        if not isinstance(fields, dict) or set(fields) - {"title", "status", "exit_criteria", "next_due"}:
+            raise EditError("set may change only title, status, exit_criteria and next_due")
+        fields = {k: _user_line(v) if isinstance(v, str) else None for k, v in fields.items()}
+        if None in fields.values():
+            raise EditError("set values must be strings")
+        if "title" in fields and not fields["title"]:
+            raise EditError("title cannot be empty")
+        if "status" in fields and fields["status"] not in _USER_STATUSES:
+            raise EditError(f"status must be one of {', '.join(_USER_STATUSES)}")
+        if fields.get("next_due") and not parse_date(fields["next_due"]):
+            raise EditError("next_due must be YYYY-MM-DD or empty")
+        threads, anchors = note.get_list("threads"), note.get_list("anchors")
+        if set(lists["threads_add"]) & set(lists["threads_remove"]) or set(lists["anchors_add"]) & set(lists["anchors_remove"]):
+            raise EditError("the same thread or anchor is both added and removed")
+        for unit in lists["threads_add"]:
+            if not self.valid_unit(unit) or unit in threads:
+                raise EditError(f"threads_add: {unit!r} is not a '<provider>:<unit id>' of a configured provider, or is already linked")
+        for unit in lists["threads_remove"]:
+            if unit not in threads:
+                raise EditError(f"threads_remove: {unit!r} is not linked to this issue")
+        for anchor in lists["anchors_add"]:
+            if not _is_anchor(anchor) or anchor in anchors:
+                raise EditError(f"anchors_add: {anchor!r} must be plain text up to 40 characters and not already an anchor")
+        for anchor in lists["anchors_remove"]:
+            if anchor not in anchors:
+                raise EditError(f"anchors_remove: {anchor!r} is not an anchor of this issue")
+
+        if memo:
+            old = note.section(self.L["memo"]).strip("\n")
+            new = "\n".join(f"- {self.today.isoformat()}: {m}" for m in memo)
+            note.set_section(self.L["memo"], f"{old}\n{new}" if old else new)
+        for key, value in fields.items():
+            note.set(key, value)
+        if "status" in fields:
+            self._user_status_change(issue)
+        for unit in lists["threads_add"]:
+            note.set_list("rejected", [u for u in note.get_list("rejected") if u != unit])
+            self.link(issue, unit)
+        for unit in lists["threads_remove"]:
+            self._apply_unlink(issue, unit, True)
+        if lists["anchors_add"] or lists["anchors_remove"]:
+            note.set_list("anchors", sorted((set(anchors) | set(lists["anchors_add"])) - set(lists["anchors_remove"])))
+        self.state.issue(issue.id)["edited"] = True
+        self.targets.add(issue.id)
+
     # ---- step 2: providers
 
     def provider_tools(self, names):
@@ -635,7 +744,7 @@ class Runner:
         """Keep the URL an agent saw for a unit or an anchor. It comes from tool output, so only an inert http(s) URL is kept."""
         for r in rows:
             ref, url = r.get("ref", ""), r.get("url", "")
-            if not (self.valid_unit(ref) or 0 < len(ref) <= 40 and sanitize_line(ref) == ref):
+            if not (self.valid_unit(ref) or _is_anchor(ref)):
                 continue
             if len(url) <= 500 and _URL_RE.fullmatch(url) and "%%" not in url:
                 self.state.data["urls"][ref] = url
@@ -743,9 +852,14 @@ class Runner:
 
     # ---- entry points
 
-    def run(self, refresh=None, create=True):
-        """Full run, or with refresh (a list of issue ids, possibly empty) a quick pass without discovery or summary."""
+    def run(self, refresh=None, create=True, edit=None):
+        """Full run, or with refresh (a list of issue ids, possibly empty) a quick pass without discovery or summary.
+
+        edit is (issue id, patch) from the update skill, applied right after loading so a refused patch writes nothing.
+        """
         self.load()
+        if edit:
+            self.apply_edit(*edit)
         self.read_decisions()
         self.apply_decisions()
         for issue in self.issues.values():

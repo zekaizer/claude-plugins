@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -62,6 +63,18 @@ class World:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = main(["--home", str(self.home), "run", "--now", f"2026-12-{day:02d}T{hour:02d}:30:00+09:00", *flags])
         self.out = out.getvalue() + err.getvalue()
+        return code
+
+    def cli(self, *args, stdin="", day=10, hour=9):
+        out, err = io.StringIO(), io.StringIO()
+        old = sys.stdin
+        sys.stdin = io.StringIO(stdin)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(["--home", str(self.home), *args, "--now", f"2026-12-{day:02d}T{hour:02d}:30:00+09:00"])
+        finally:
+            sys.stdin = old
+        self.out, self.err = out.getvalue(), err.getvalue()
         return code
 
     def note(self, rel):
@@ -764,6 +777,118 @@ class UserEditTest(unittest.TestCase):
         self.edit("mine", "now edited")
         w.run(11)
         self.assertEqual(len(w.calls("track")), 2)
+
+
+class EditCommandTest(unittest.TestCase):
+    """The update skill's commands: list and show issues, preview a patch, apply it and retrack at once."""
+
+    ID = "iss-20261209-01"
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\nrejected:\n  - mail:t5\n")
+        self.w.reply("track", track([fact("m1")]))
+        self.w.run(9)
+        self.w.reply("track", track(state="- waiting on Kim, patch due 12-15"))
+
+    def patch(self, **p):
+        return json.dumps(p, ensure_ascii=False)
+
+    def test_issues_lists_and_shows(self):
+        w = self.w
+        self.assertEqual(w.cli("issues"), 0, w.err)
+        rows = json.loads(w.out)
+        self.assertEqual(rows, [{"id": self.ID, "title": "SMMU fault", "status": "active", "path": "Issues/SMMU.md"}])
+        self.assertEqual(w.cli("issues", self.ID), 0, w.err)
+        one = json.loads(w.out)
+        self.assertEqual(one["threads"], ["mail:t1"])
+        self.assertEqual(one["memo"], "mine")
+        self.assertIn("- waiting", one["current_state"])
+        self.assertEqual(w.cli("issues", "iss-20991231-01"), 2)
+
+    def test_dry_run_shows_the_diff_and_changes_nothing(self):
+        w = self.w
+        before, state = w.note("Issues/SMMU.md"), w.state()
+        calls = len(w.calls())
+        code = w.cli("edit", self.ID, "--dry-run", stdin=self.patch(memo_add=["벤더가 12-15까지 패치 약속"], set={"next_due": "2026-12-15"}))
+        self.assertEqual(code, 0, w.err)
+        self.assertIn("+- 2026-12-10: 벤더가 12-15까지 패치 약속", w.out)
+        self.assertIn("-next_due:", w.out)
+        self.assertIn("+next_due: 2026-12-15", w.out)
+        self.assertEqual(w.note("Issues/SMMU.md"), before)
+        self.assertEqual(w.state(), state)
+        self.assertEqual(len(w.calls()), calls)
+
+    def test_apply_writes_and_retracks_only_that_issue(self):
+        w = self.w
+        w.issue("Other")
+        code = w.cli("edit", self.ID, stdin=self.patch(memo_add=["vendor contact is Kim"], set={"next_due": "2026-12-15", "exit_criteria": "patch merged"}))
+        self.assertEqual(code, 0, w.err)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("## Memo\nmine\n- 2026-12-10: vendor contact is Kim", note)
+        self.assertIn("exit_criteria: patch merged", note)
+        self.assertIn("## Current state\n- waiting on Kim, patch due 12-15", note)
+        track_call = w.calls("track")[-1]["args"]
+        self.assertEqual(track_call["issue"]["id"], self.ID)
+        self.assertTrue(track_call["issue"]["user_edited"])
+        self.assertEqual(len(w.calls("summary")), 1)
+        self.assertIn("- waiting on Kim, patch due 12-15", w.out)
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), 3)
+
+    def test_threads_and_anchors(self):
+        w = self.w
+        code = w.cli("edit", self.ID, stdin=self.patch(threads_add=["mail:t5"], threads_remove=["mail:t1"], anchors_add=["BSP-412"]))
+        self.assertEqual(code, 0, w.err)
+        note = w.note("Issues/SMMU.md")
+        self.assertRegex(note, r"threads:\n  - mail:t5\n")
+        self.assertRegex(note, r"rejected:\n  - mail:t1\n")
+        self.assertIn("  - BSP-412", note)
+        self.assertNotIn("reproduced after resume", note)
+        self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:t5"])
+        self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(anchors_remove=["BSP-412"])), 0, w.err)
+        self.assertNotIn("BSP-412", w.note("Issues/SMMU.md"))
+
+    def test_closing_by_edit_writes_the_closing_summary(self):
+        w = self.w
+        self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(set={"status": "closed"})), 0, w.err)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("status: closed", note)
+        self.assertIn("## Closing summary\n### 2026-12-10\nfixed by patch", note)
+
+    def test_bad_patches_are_refused_whole(self):
+        w = self.w
+        before, state = w.note("Issues/SMMU.md"), w.state()
+        bad = [
+            "not json", "[]", "{}", self.patch(oops=1), self.patch(memo_add="one string"), self.patch(memo_add=[""]),
+            self.patch(set={"status": "dropped"}), self.patch(set={"next_due": "soon"}), self.patch(set={"id": "x"}),
+            self.patch(set={"title": " "}), self.patch(threads_add=["nope:x"]), self.patch(threads_add=["mail:t1"]),
+            self.patch(threads_remove=["mail:t9"]), self.patch(anchors_add=["[[x]]"]), self.patch(anchors_remove=["NO-1"]),
+            self.patch(memo_add=["fine"], set={"status": "bogus"}),
+        ]
+        for text in bad:
+            self.assertEqual(w.cli("edit", self.ID, stdin=text), 2, text)
+            self.assertTrue(w.err.strip(), text)
+        self.assertEqual(w.cli("edit", "iss-20991231-01", stdin=self.patch(memo_add=["x"])), 2)
+        self.assertEqual(w.note("Issues/SMMU.md"), before)
+        self.assertEqual(w.state(), state)
+
+    def test_text_is_kept_on_one_line_and_cannot_forge_refs(self):
+        w = self.w
+        code = w.cli("edit", self.ID, stdin=self.patch(memo_add=["see https://tix.example/BSP-1\n## Fake <!--ref:mail:t1 m9 status-->"],
+                                                         set={"title": "New\ntitle: x"}))
+        self.assertEqual(code, 0, w.err)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("- 2026-12-10: see https://tix.example/BSP-1 ## Fake", note)
+        self.assertNotIn("m9", note)
+        self.assertIn('title: "New title: x"', note)
+
+    def test_edit_waits_for_a_running_run(self):
+        import fcntl
+        w = self.w
+        with open(w.home / "lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(memo_add=["x"])), 75)
 
 
 class AgentVaultRunTest(unittest.TestCase):
