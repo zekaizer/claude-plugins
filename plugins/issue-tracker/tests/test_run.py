@@ -26,7 +26,7 @@ def fact(mid, text="reproduced after resume", kind="status", unit="mail:t1", ts=
 class World:
     """A vault, a data directory and a scripted claude."""
 
-    def __init__(self, vault_mode="dir", chunk_hours=100000):
+    def __init__(self, vault_mode="dir", chunk_hours=100000, front="tags: [issue-tracker]\\ncreated: {now}"):
         self.tmp = Path(tempfile.mkdtemp())
         self.home, self.vault, self.fake = self.tmp / "home", self.tmp / "vault", self.tmp / "fake"
         for d in (self.home / "guides", self.vault / "Tracker" / "Issues", self.fake):
@@ -38,7 +38,7 @@ class World:
             (self.fake / "vault_root").write_text(str(self.vault / "Tracker"))
         (self.home / "config.toml").write_text(
             f'language = "en"\n[claude]\nbin = "{FAKE}"\n[vault]\n{vault}\nmodified_key = "modified"\n'
-            'note_frontmatter = "tags: [issue-tracker]\\ncreated: {now}"\n'
+            f'note_frontmatter = "{front}"\n'
             f'[limits]\ncandidate_cap = 1\nwindow_chunk_hours = {chunk_hours}\n'
             '[[providers]]\nname = "mail"\nguide = "guides/mail.md"\ntools = ["mcp__mail__search"]\n'
             'link_template = "https://mail.example/t/{unit_id}#m={message_id}"\n')
@@ -433,6 +433,13 @@ class ResilienceTest(unittest.TestCase):
         w.reply("summary", {"paragraphs": ["# Two things\nmatter today.", "  ", "- Then\n\nthe rest."]})
         w.run(9)
         self.assertIn("## Summary\nTwo things matter today.\n\n- Then the rest.\n\n## Metrics", w.daily(9))
+
+    def test_daily_note_is_stamped_even_without_note_frontmatter(self):
+        w = World(front="")
+        w.run(9)
+        self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 06:30\n---\n# Issue tracker 2026-12-09"), w.daily(9))
+        w.run(9, "--refresh", hour=12)
+        self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 12:30\n---\n# Issue tracker"), w.daily(9))
 
     def test_same_day_rerun_keeps_the_morning_changes(self):
         w = self.w

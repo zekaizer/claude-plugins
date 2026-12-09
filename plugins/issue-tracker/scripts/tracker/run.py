@@ -668,12 +668,14 @@ class Runner:
                           + "".join(f"; {t} {s:.0f}s" for t, s, _ in slow)]
         body = daily.build(self.L, self.today, list(self.issues.values()), self.state, ops, summary, self.preview)
         old = self.dailies.get(path, "")
+        key = self.cfg["vault"]["modified_key"]
+        new_front = self.front() or (key and f"{key}:")
         front = old.split("\n---\n", 1)[0] + "\n---\n" if old.startswith("---\n") and "\n---\n" in old else (
-            f"---\n{self.front()}\n---\n" if self.front() else "")
+            f"---\n{new_front}\n---\n" if new_front else "")
         text = front + body
-        if front and self.cfg["vault"]["modified_key"]:
+        if front and key:
             note = Note(text)
-            note.set(self.cfg["vault"]["modified_key"], self.now.strftime(self.cfg["vault"]["modified_format"]))
+            note.set(key, self.now.strftime(self.cfg["vault"]["modified_format"]))
             text = note.render()
         self.put(path, text)
 
