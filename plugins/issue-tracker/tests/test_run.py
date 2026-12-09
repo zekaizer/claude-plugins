@@ -1069,6 +1069,19 @@ class EditCommandTest(unittest.TestCase):
             self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(memo_add=["x"])), 75)
 
 
+class FallbackRunTest(unittest.TestCase):
+    def test_the_daily_note_says_when_the_run_moved_to_a_fallback(self):
+        w = World()
+        (w.home / "config.toml").write_text((w.home / "config.toml").read_text().replace(
+            "[claude]\n", '[claude]\nmodel = "opus"\nfallback_models = ["sonnet"]\n', 1))
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("check", {**CHECK_OK, "_models": ["claude-sonnet-5-5"]})
+        w.run(9)
+        argv = w.calls("summary")[0]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
+        self.assertIn("model opus -> sonnet for the rest of this run", w.daily(9))
+
+
 class GuideNoteTest(unittest.TestCase):
     """The usage guide in the vault is the runner's note, rewritten when the plugin version changes."""
 

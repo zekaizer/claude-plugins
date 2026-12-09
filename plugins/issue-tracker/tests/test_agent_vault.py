@@ -61,6 +61,61 @@ class ClaudeTest(unittest.TestCase):
         argv = self.fake.calls()[1]["argv"]
         self.assertEqual(argv[argv.index("--fallback-model") + 1], "sonnet,haiku")
 
+    def chain(self, model="opus", fallbacks=("sonnet", "haiku")):
+        cfg = make_cfg()
+        cfg["claude"]["model"], cfg["claude"]["fallback_models"] = model, list(fallbacks)
+        return Claude(cfg, self.fake.dir, lambda m: None)
+
+    def flags(self, n):
+        argv = self.fake.calls()[n]["argv"]
+        get = lambda f: argv[argv.index(f) + 1] if f in argv else None
+        return get("--model"), get("--fallback-model")
+
+    def test_a_fallback_that_answered_holds_for_the_rest_of_the_run(self):
+        claude = self.chain()
+        self.fake.reply("summary", {"ok": 1, "_models": ["claude-opus-5-5", "claude-sonnet-5-5"]}, {"ok": 2})
+        self.assertEqual(claude.call("summary", {}, {"type": "object"}), {"ok": 1})
+        claude.call("summary", {}, {"type": "object"})
+        self.assertEqual(self.flags(0), ("opus", "sonnet,haiku"))
+        self.assertEqual(self.flags(1), ("sonnet", "haiku"))
+        self.assertEqual(claude.switched, ["opus -> sonnet"])
+
+    def test_the_main_model_answering_changes_nothing(self):
+        claude = self.chain()
+        self.fake.reply("summary", {"ok": 1, "_models": ["claude-opus-5-5"]})
+        claude.call("summary", {}, {"type": "object"})
+        claude.call("summary", {}, {"type": "object"})
+        self.assertEqual(self.flags(1), ("opus", "sonnet,haiku"))
+        self.assertEqual(claude.switched, [])
+
+    def test_an_overloaded_model_moves_the_run_to_the_next_one(self):
+        claude = self.chain()
+        self.fake.reply("summary", "API529", {"ok": 1, "_models": ["claude-sonnet-5-5"]})
+        self.assertEqual(claude.call("summary", {}, {"type": "object"}), {"ok": 1})
+        self.assertEqual(self.flags(1), ("sonnet", "haiku"))
+        self.fake.reply("summary", "API529", {"ok": 2, "_models": ["claude-haiku-5-5"]})
+        self.assertEqual(claude.call("summary", {}, {"type": "object"}), {"ok": 2})
+        self.assertEqual(self.flags(3), ("haiku", None))
+        self.assertEqual(claude.switched, ["opus -> sonnet", "sonnet -> haiku"])
+
+    def test_other_errors_and_an_empty_chain_do_not_switch(self):
+        claude = self.chain()
+        self.fake.reply("summary", "API400", {"ok": 1})
+        claude.call("summary", {}, {"type": "object"})
+        self.assertEqual(self.flags(1), ("opus", "sonnet,haiku"))
+        plain = self.chain(fallbacks=())
+        self.fake.reply("summary", "API529", "API529")
+        with self.assertRaises(AgentError):
+            plain.call("summary", {}, {"type": "object"})
+        self.assertEqual(plain.switched, [])
+
+    def test_a_fallback_of_the_main_models_family_is_not_taken_for_a_switch(self):
+        claude = self.chain(model="claude-sonnet-5-5", fallbacks=("sonnet", "haiku"))
+        self.fake.reply("summary", {"ok": 1, "_models": ["claude-sonnet-5-5"]})
+        claude.call("summary", {}, {"type": "object"})
+        claude.call("summary", {}, {"type": "object"})
+        self.assertEqual(self.flags(1), ("claude-sonnet-5-5", "sonnet,haiku"))
+
     def test_no_tools_means_empty_tool_set(self):
         self.fake.reply("summary", {"ok": 1})
         self.claude.call("summary", {}, {"type": "object"})

@@ -944,7 +944,7 @@ class Runner:
         path = f"Daily/{self.today.isoformat()}.md"
         summary = self.state.day(self.today).get("_summary") or (self.L["summary_failed"] if "_summary" in self.state.day(self.today) else "")
         slow = sorted(self.claude.calls, key=lambda c: -c[1])[:3]
-        ops = [sanitize_line(o) for o in self.ops] + [f"{len(self.claude.calls)} agent calls, {sum(c[1] for c in self.claude.calls):.0f}s total"
+        ops = [sanitize_line(o) for o in self.ops] + [f"model {s} for the rest of this run" for s in self.claude.switched] + [f"{len(self.claude.calls)} agent calls, {sum(c[1] for c in self.claude.calls):.0f}s total"
                           + "".join(f"; {t} {s:.0f}s" for t, s, _ in slow)]
         body = daily.build(self.L, self.today, list(self.issues.values()), self.state, ops, summary, self.preview, self.ref_md)
         old = self.dailies.get(path, "")

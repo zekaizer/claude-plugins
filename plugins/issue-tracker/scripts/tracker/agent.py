@@ -6,10 +6,18 @@ import time
 from pathlib import Path
 
 PROMPTS = Path(__file__).parent / "prompts"
+_BUSY = (429, 503, 529)  # api_error_status values a fallback model can get past
 
 
 class AgentError(Exception):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+def _names(name, model_id):
+    """Whether a configured model name (an alias like "sonnet" or a full id) names the model id the CLI reports."""
+    return model_id == name or f"-{name}-" in f"-{model_id}-"
 
 
 def builtin_tools(rules):
@@ -21,6 +29,11 @@ class Claude:
     def __init__(self, cfg, cwd, log, trace=None):
         self.cfg, self.cwd, self.log, self.trace = cfg, cwd, log, trace
         self.calls = []
+        # The run's model chain. Once a fallback answers or the current model is busy, the rest of the run starts
+        # further down it - the CLI alone would retry the busier model at every turn of every call.
+        self.chain = [cfg["claude"]["model"], *cfg["claude"]["fallback_models"]]
+        self.at = 0
+        self.switched = []
 
     def _trace(self, task, args, result):
         """Append the call to the trace file - the only record of why a note changed."""
@@ -38,30 +51,52 @@ class Claude:
         ]
         if tools:
             cmd += ["--allowedTools", *tools]
-        if c["model"]:
-            cmd += ["--model", c["model"]]
-        if c["fallback_models"]:
-            cmd += ["--fallback-model", ",".join(c["fallback_models"])]
+        model, rest = self.chain[self.at], self.chain[self.at + 1:]
+        if model:
+            cmd += ["--model", model]
+        if rest:
+            cmd += ["--fallback-model", ",".join(rest)]
         return cmd + list(c["args"])
 
     def call(self, task, args, schema, tools=()):
         """Run one task prompt and return its structured output. Retries once; raises AgentError."""
         prompt = (PROMPTS / f"{task}.md").read_text(encoding="utf-8")
         prompt += "\n\nINPUT:\n" + json.dumps(args, ensure_ascii=False, indent=1)
-        err = None
-        for _ in range(2):
+        err, tries = None, 2
+        while tries:
             start = time.monotonic()
             try:
-                out = self._once(prompt, schema, list(tools))
+                out, used = self._once(prompt, schema, list(tools))
                 self.calls.append((task, time.monotonic() - start, ""))
                 self._trace(task, args, out)
+                self._follow(used)
                 return out
             except AgentError as e:
                 err = e
                 self.calls.append((task, time.monotonic() - start, str(e)))
                 self.log(f"{task} failed: {e}")
                 self._trace(task, args, {"error": str(e)})
+                if e.status in _BUSY and self.at + 1 < len(self.chain):
+                    self._move(self.at + 1)
+                else:
+                    tries -= 1
         raise err
+
+    def _move(self, to):
+        self.switched.append(f"{self.chain[self.at] or 'default'} -> {self.chain[to]}")
+        self.log(f"model {self.switched[-1]} for the rest of this run")
+        self.at = to
+
+    def _follow(self, used):
+        """Move to the furthest fallback that answered. One named like the current model cannot be told apart from it."""
+        current = self.chain[self.at]
+        for i in range(len(self.chain) - 1, self.at, -1):
+            name = self.chain[i]
+            if current and (_names(name, current) or _names(current, name)):
+                continue
+            if any(_names(name, m) for m in used):
+                self._move(i)
+                return
 
     def _once(self, prompt, schema, tools):
         timeout = self.cfg["limits"]["call_timeout_min"] * 60
@@ -82,5 +117,6 @@ class Claude:
         if res.get("is_error") or not isinstance(out, dict):
             denied = sorted({d.get("tool_name", "?") for d in res.get("permission_denials", [])})
             detail = f"; denied tools: {', '.join(denied)}" if denied else ""
-            raise AgentError(f"{res.get('subtype', 'no structured output')}{detail}")
-        return out
+            raise AgentError(f"{res.get('subtype', 'no structured output')}{detail}", res.get("api_error_status"))
+        used = [u.get("canonicalModel") or m for m, u in (res.get("modelUsage") or {}).items()]
+        return out, used

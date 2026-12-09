@@ -27,5 +27,10 @@ else:
     (d / f"{task}.json").write_text(json.dumps(queue))
 if out == "FAIL":
     print(json.dumps({"is_error": True, "subtype": "error_max_turns", "permission_denials": [{"tool_name": "Bash"}]}))
+elif isinstance(out, str) and out.startswith("API"):
+    print(json.dumps({"is_error": True, "subtype": "error_during_execution", "api_error_status": int(out[3:])}))
 else:
-    print(json.dumps({"is_error": False, "subtype": "success", "structured_output": out}))
+    # A reply may name the models that answered, as the real CLI reports them in modelUsage.
+    used = out.pop("_models", ["claude-opus-5-5"]) if isinstance(out, dict) else ["claude-opus-5-5"]
+    usage = {m: {"canonicalModel": m, "outputTokens": 1} for m in used}
+    print(json.dumps({"is_error": False, "subtype": "success", "structured_output": out, "modelUsage": usage}))
