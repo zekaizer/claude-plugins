@@ -816,6 +816,27 @@ class UserEditTest(unittest.TestCase):
         w.run(11)
         self.assertEqual(len(w.calls("track")), tracked + 1)
 
+    def test_tildes_in_ids_or_urls_are_not_struck_lines(self):
+        w = World(link="https://mail.example/t/{unit_id}#m={message_id}~~x")
+        w.write("Issues/Q.md", "---\ntitle: q\nstatus: active\nthreads:\n  - mail:q1\n---\n\n## Memo\n")
+        w.reply("track", track([fact("m~~1", unit="mail:q1"), fact("m2", unit="mail:q1")],
+                               urls=[{"ref": "mail:q1", "url": "https://e.example/a~~b"}]))
+        w.run(9)
+        note = w.note("Issues/Q.md")
+        self.assertNotIn("m~~1", note)
+        self.assertNotIn("e.example", note)
+        self.drop_baseline_of(w)
+        w.reply("discover", NO_DISCOVERY)
+        w.run(10)
+        self.assertEqual(len(w.calls("track")), 1)
+        self.assertNotIn("before the update", w.daily(10))
+
+    def drop_baseline_of(self, w):
+        state = w.state()
+        for rec in state["issues"].values():
+            rec.pop("seen", None)
+        (w.home / "state.json").write_text(json.dumps(state))
+
     def test_first_run_after_upgrade_counts_struck_lines(self):
         w = self.w
         w.reply("track", track([fact("m1")]))

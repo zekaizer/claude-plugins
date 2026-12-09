@@ -56,6 +56,11 @@ def _user_line(text):
     return " ".join(s.replace("<!--", " ").replace("-->", " ").split())
 
 
+def _struck(note, labels):
+    """Timeline lines the user struck through. Only the text before the source link and ref counts - ids live there."""
+    return [l for l in note.section(labels["timeline"]).split("\n") if "~~" in l.split(" <!--ref:")[0].split(" ([")[0]]
+
+
 def _is_anchor(ref):
     return isinstance(ref, str) and 0 < len(ref) <= 40 and sanitize_line(ref) == ref
 
@@ -221,7 +226,7 @@ class Runner:
 
     def _fingerprint(self, note):
         """What the user may change that the tracking agent must see: memo, struck lines, exit criteria, anchors, threads."""
-        struck = [l for l in note.section(self.L["timeline"]).split("\n") if "~~" in l]
+        struck = _struck(note, self.L)
         parts = [note.section(self.L["memo"]).strip(), struck, note.get("exit_criteria"), note.get_list("anchors"), note.get_list("threads")]
         return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:16]
 
@@ -235,8 +240,7 @@ class Runner:
         rec, note = self.state.issue(issue.id), issue.note
         seen = rec.get("seen")
         if not seen:
-            struck = any("~~" in l for l in note.section(self.L["timeline"]).split("\n"))
-            touched = note.section(self.L["memo"]).strip() or struck
+            touched = note.section(self.L["memo"]).strip() or _struck(note, self.L)
             if issue.id not in self.registered and touched and issue.status in ("active", "candidate"):
                 self.migrating.append(issue)
             return
@@ -277,7 +281,7 @@ class Runner:
         """Issues waiting for the user's migration choice, as load() found them."""
         return [{"id": i.id, "title": i.note.get("title"), "status": i.status,
                  "memo": i.note.section(self.L["memo"]).strip()[:300],
-                 "struck_lines": sum("~~" in l for l in i.note.section(self.L["timeline"]).split("\n"))}
+                 "struck_lines": len(_struck(i.note, self.L))}
                 for i in self.migrating]
 
     def migrate(self, chosen):
@@ -564,7 +568,7 @@ class Runner:
     def valid_unit(self, unit):
         return (
             bool(_TOKEN_RE.fullmatch(unit)) and unit.split(":", 1)[0] in self.providers
-            and ":" in unit and unit not in self.cfg["exclude"]["units"]
+            and ":" in unit and "~~" not in unit and unit not in self.cfg["exclude"]["units"]
         )
 
     def common_args(self):
@@ -757,7 +761,7 @@ class Runner:
         items, dates = [], []
         for f in out["facts"]:
             mid = f["message_id"]
-            if f["unit"] not in threads or not _TOKEN_RE.fullmatch(mid) or "--" in mid or f["kind"] not in schemas.KINDS:
+            if f["unit"] not in threads or not _TOKEN_RE.fullmatch(mid) or "--" in mid or "~~" in mid or f["kind"] not in schemas.KINDS:
                 self.ops.append(f"{issue.stem}: dropped a fact from an unlinked unit or with a malformed id")
                 continue
             try:
@@ -816,7 +820,7 @@ class Runner:
             ref, url = r.get("ref", ""), r.get("url", "")
             if not (self.valid_unit(ref) or _is_anchor(ref)):
                 continue
-            if len(url) <= 500 and _URL_RE.fullmatch(url) and "%%" not in url:
+            if len(url) <= 500 and _URL_RE.fullmatch(url) and "%%" not in url and "~~" not in url:
                 self.state.data["urls"][ref] = url
 
     def ref_md(self, ref):
