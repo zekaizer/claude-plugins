@@ -23,18 +23,7 @@ Each morning a scheduled runner asks Claude to read what changed in your mail, c
 
 ## Daily use
 
-Everything happens in your vault, under `Tracker/` by default.
-
-| You do | Result |
-|---|---|
-| Read `Daily/YYYY-MM-DD.md` | Summary, metrics, what changed per issue, proposals |
-| Tick `Approve` or `Reject` under a proposal | Applied on the next run |
-| Create a note in `Issues/` with `title` and `status: active` | Tracked from the next run, with recent history backfilled |
-| Add `threads` or `anchors` to an issue's frontmatter | Those threads, with their recent history, and anything mentioning those keys are followed from the next run |
-| Strike through a wrong timeline line with `~~` | Kept, ignored, never added again; the next run rewrites the current state without it |
-| Write in an issue's memo section | The next run rewrites the current state with it, even without new messages; it overrides what messages say |
-| Change `status` to `paused`, `closed` or `active` | Honoured; closing adds a closing summary |
-| Edit the instructions note (`지침.md` or `Instructions.md`) | Guides what counts as an issue and how the summary reads |
+Everything happens in your vault, under `Tracker/` by default. The tracker keeps a usage guide there, `사용법.md` or `Guide.md` (the English text is [guide.en.md](scripts/tracker/templates/guide.en.md)): how to read the daily note, answer proposals, correct an issue and what the tracker never touches. It is rewritten when the plugin is updated.
 
 `/issue-tracker:update` records what you tell it about an issue (a correction, status, deadline, exit criteria, ticket or thread): it shows the change as a draft, applies it once you approve, and re-tracks the issue at once. `/issue-tracker:refresh` applies ticked boxes now instead of at the next run. `/issue-tracker:doctor` checks the installation.
 

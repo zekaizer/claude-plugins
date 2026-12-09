@@ -7,7 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tracker import __version__
 from tracker.cli import main
+from tracker.config import LABELS
 from tracker.state import proposal_id
 
 FAKE = str(Path(__file__).parent / "fake" / "claude")
@@ -477,6 +479,7 @@ class ResilienceTest(unittest.TestCase):
         self.assertEqual(w.note("Issues/SMMU.md"), before)
         self.assertFalse((w.vault / "Tracker" / "Daily").exists())
         self.assertFalse((w.home / "state.json").exists())
+        self.assertFalse((w.vault / "Tracker" / "Guide.md").exists())
         self.assertIn("Daily/2026-12-09.md", w.out)
 
     def test_broken_note_is_skipped_and_reported(self):
@@ -889,6 +892,45 @@ class EditCommandTest(unittest.TestCase):
         with open(w.home / "lock", "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(memo_add=["x"])), 75)
+
+
+class GuideNoteTest(unittest.TestCase):
+    """The usage guide in the vault is the runner's note, rewritten when the plugin version changes."""
+
+    def test_written_once_per_version(self):
+        w = World()
+        w.run(9)
+        guide = w.note("Guide.md")
+        self.assertTrue(guide.startswith("---\ntags: [issue-tracker]\ncreated: 2026-12-09 06:30\n"), guide)
+        self.assertIn(f"guide_version: {__version__}", guide)
+        self.assertIn("modified: 2026-12-09 06:30", guide)
+        self.assertIn("/issue-tracker:update", guide)
+        self.assertIn(f"Guide.md: written for version {__version__}", w.daily(9))
+        w.write("Guide.md", guide + "\nmy own line\n")
+        w.run(10)
+        self.assertIn("my own line", w.note("Guide.md"))
+        self.assertNotIn("Guide.md", w.daily(10))
+
+    def test_rewritten_when_outdated_or_broken(self):
+        w = World()
+        w.run(9)
+        w.write("Guide.md", w.note("Guide.md").replace(f"guide_version: {__version__}", "guide_version: 0.0.1") + "\nold text\n")
+        w.run(10)
+        self.assertIn(f"guide_version: {__version__}", w.note("Guide.md"))
+        self.assertNotIn("old text", w.note("Guide.md"))
+        w.write("Guide.md", "no frontmatter")
+        w.run(11)
+        self.assertIn(f"guide_version: {__version__}", w.note("Guide.md"))
+
+    def test_guides_name_every_section_the_user_sees(self):
+        keys = ("state", "timeline", "closing", "memo", "approve", "reject", "summary", "metrics", "changes",
+                "candidates", "unfiled", "carried", "ops", "instructions")
+        for lang, labels in LABELS.items():
+            text = (Path(__file__).parent.parent / "scripts" / "tracker" / "templates" / f"guide.{lang}.md").read_text()
+            for key in keys:
+                self.assertIn(labels[key], text, f"{lang}: {key}")
+            for skill in ("/issue-tracker:update", "/issue-tracker:refresh", "/issue-tracker:doctor"):
+                self.assertIn(skill, text, f"{lang}: {skill}")
 
 
 class AgentVaultRunTest(unittest.TestCase):

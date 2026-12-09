@@ -51,4 +51,4 @@ Create the instructions note at `<tracker_dir>/지침.md` (`Instructions.md` whe
 2. Run `RUN doctor` and fix anything marked `FAIL`.
 3. Run `RUN run`. It takes a few minutes. It creates at most `limits.candidate_cap` candidate issue notes and writes today's daily note with a box to tick for each. Show the user where the daily note is and how to answer: tick a box under a proposal, or create a note in `<tracker_dir>/Issues/` with just `title` and `status: active` to track something by hand.
 
-Finish with three lines: where the daily note appears, when the next run is, and that `/issue-tracker:refresh` applies ticked boxes right away.
+Finish with four lines: where the daily note appears, when the next run is, that `<tracker_dir>/사용법.md` (`Guide.md` in English) explains day-to-day use, and that `/issue-tracker:update` records what they know about an issue while `/issue-tracker:refresh` applies ticked boxes right away.

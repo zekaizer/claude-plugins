@@ -5,10 +5,10 @@ import re
 import traceback
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from . import daily, schemas
+from . import __version__, daily, schemas
 from .agent import AgentError
 from .config import STATUSES
 from .notes import Note, sanitize_block, sanitize_line
@@ -133,8 +133,9 @@ class Runner:
         paths = self.vault.list()
         issue_paths = [p for p in paths if p.startswith("Issues/")]
         daily_paths = sorted(p for p in paths if p.startswith("Daily/"))[-14:]
-        instr = [self.L["instructions"]] if self.L["instructions"] in paths else []
-        texts = self.vault.read(issue_paths + daily_paths + instr)
+        extra = [p for p in (self.L["instructions"], self.L["guide_note"]) if p in paths]
+        texts = self.vault.read(issue_paths + daily_paths + extra)
+        self.guide_note = texts.get(self.L["guide_note"], "")
         cap = self.lim["instructions_max_chars"]
         self.instructions = texts.get(self.L["instructions"], "")
         if len(self.instructions) > cap:
@@ -831,6 +832,26 @@ class Runner:
             return f"[[{self.issues[m.group()].stem}]]" if m.group() in self.issues else m.group()
         day["_summary"] = re.sub(pattern, link, text)
 
+    def write_guide_note(self):
+        """The usage guide in the vault. It is the runner's note: rewritten whenever its version is not this plugin's."""
+        try:
+            if Note(self.guide_note).get("guide_version") == __version__:
+                return
+        except ValueError:
+            pass
+        body = (Path(__file__).parent / "templates" / f"guide.{self.cfg['language']}.md").read_text(encoding="utf-8")
+        front = self.front()
+        note = Note(f"---\n{front}\n---\n{body}" if front else f"---\n---\n{body}")
+        note.set("guide_version", __version__)
+        if self.cfg["vault"]["modified_key"]:
+            note.set(self.cfg["vault"]["modified_key"], self.now.strftime(self.cfg["vault"]["modified_format"]))
+        try:
+            self.put(self.L["guide_note"], note.render())
+        except VaultError as e:
+            self.ops.append(f"{self.L['guide_note']}: {e}")
+            return
+        self.ops.append(f"{self.L['guide_note']}: written for version {__version__}")
+
     def write_daily(self):
         path = f"Daily/{self.today.isoformat()}.md"
         summary = self.state.day(self.today).get("_summary") or (self.L["summary_failed"] if "_summary" in self.state.day(self.today) else "")
@@ -882,6 +903,7 @@ class Runner:
         self.judge()
         if refresh is None:
             self.summarize()
+        self.write_guide_note()
         self.write_daily()
         self.remember()
         self.state.prune_days(30)

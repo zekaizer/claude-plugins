@@ -1,0 +1,73 @@
+# How to use the issue tracker
+
+> The tracker maintains this note and replaces it when the plugin is updated. Keep your own notes in `Instructions.md` or in an issue's memo.
+
+At a set time (weekday mornings by default) the tracker reads your mail, chat and tickets and updates the issue notes (`Issues/`) and that day's daily note (`Daily/YYYY-MM-DD.md`). Your part is to read the daily note, answer its proposals, and tell it what you know.
+
+## Morning: read the daily note
+
+| Section | What it holds | What to do |
+|---|---|---|
+| Summary | What matters today and why, and what to do first | Read it first |
+| Metrics | Per issue: quiet days, blocked days, requests waiting on you and on others, days until due | Look at issues that are long quiet or close to due |
+| Changes by issue | Facts recorded since yesterday, status changes, proposals per issue | Correct anything wrong in the issue note |
+| New candidates | Issues the tracker found | Approve or reject |
+| Unfiled requests | Unanswered requests to you that are not issues | Decide whether to make them issues |
+| Open proposals | Earlier proposals you have not answered | Answer them |
+| Operations | Failures, delays and anything skipped | Run `/issue-tracker:doctor` if a problem repeats |
+
+Tickets and threads are shown as links when the tracker knows their address.
+
+## Answering proposals
+
+Every proposal has an `Approve` and a `Reject` checkbox. Tick one and it is applied on the next run; run `/issue-tracker:refresh` to apply it now.
+
+- Ticking both is ignored, with a warning under Operations.
+- An unanswered proposal moves to Open proposals and expires after a while. An unanswered candidate becomes `expired`.
+- A rejected link is never proposed again.
+
+## An issue note
+
+| Part | Written by | What it is |
+|---|---|---|
+| Frontmatter | Both | `status`, `exit_criteria`, `anchors`, `threads` and more; see "What you can change" below |
+| Current state | Tracker | Rewritten on every tracking pass. Edits here are overwritten; put corrections in the memo |
+| Timeline | Tracker | Facts from messages, by date. Lines are only ever added |
+| Closing summary | Tracker | Outcome, decisions and loose ends, written when the issue is closed |
+| Memo | You | Never changed by the tracker. What you write here overrides what messages say |
+
+## Telling the tracker what you know
+
+The easiest way is `/issue-tracker:update` in Claude Code, for example: "SMMU issue: the vendor will send a patch by next Tuesday, set the due date to that day." It shows the change as a draft, applies it once you approve, re-tracks the issue at once and shows its new current state.
+
+You can also edit the note yourself. The next run picks it up and rewrites the current state even when no new message arrived.
+
+| You do | Result |
+|---|---|
+| Write a correction or context in the memo | The current state is rewritten to agree with it |
+| Strike a wrong timeline line with `~~` | The line stays but is ignored, and state that rested on it goes |
+| Fill in `exit_criteria` | A close proposal appears once it is met |
+| Add `<provider>:<id>` to `threads` | That thread is followed, starting with its recent history |
+| Add a ticket key to `anchors` | Threads mentioning the key are found and linked |
+| Set `status` to `paused`, `closed` or `active` | Tracking stops, the issue closes with a closing summary, or tracking resumes |
+| Create a note in `Issues/` with only `title` and `status: active` | Tracked by hand from the next run |
+
+## Changing how the tracker judges
+
+Write in `Instructions.md` what counts as an issue, whose requests come first and how the summary should read. The next run follows it.
+
+## Skills
+
+| Skill | When |
+|---|---|
+| `/issue-tracker:update` | Record something you learned about an issue, after a draft |
+| `/issue-tracker:refresh` | Apply ticked proposals now instead of at the next run |
+| `/issue-tracker:doctor` | The daily note did not appear or a run failed |
+| `/issue-tracker:setup` | Change message sources, the vault or the schedule |
+
+## What the tracker never touches
+
+- An issue's memo
+- Frontmatter keys and sections you added to an issue note
+- `Instructions.md`
+- Your message sources: it only reads them, and never sends, edits or deletes anything

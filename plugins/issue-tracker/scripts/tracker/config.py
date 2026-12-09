@@ -23,7 +23,7 @@ DEFAULTS = {
 LABELS = {
     "ko": {
         "state": "현재 상태", "timeline": "타임라인", "closing": "종료 요약", "memo": "메모",
-        "approve": "승인", "reject": "거절", "pending": "반영 대기", "instructions": "지침.md",
+        "approve": "승인", "reject": "거절", "pending": "반영 대기", "instructions": "지침.md", "guide_note": "사용법.md",
         "source": "원문", "none": "없음", "daily_title": "이슈 트래커", "summary": "핵심 요약",
         "metrics": "지표", "changes": "이슈별 변화", "candidates": "새 이슈 후보",
         "unfiled": "미분류 요청", "carried": "미처리 제안", "ops": "운영",
@@ -36,7 +36,7 @@ LABELS = {
     },
     "en": {
         "state": "Current state", "timeline": "Timeline", "closing": "Closing summary", "memo": "Memo",
-        "approve": "Approve", "reject": "Reject", "pending": "pending apply", "instructions": "Instructions.md",
+        "approve": "Approve", "reject": "Reject", "pending": "pending apply", "instructions": "Instructions.md", "guide_note": "Guide.md",
         "source": "source", "none": "None", "daily_title": "Issue tracker", "summary": "Summary",
         "metrics": "Metrics", "changes": "Changes by issue", "candidates": "New candidates",
         "unfiled": "Unfiled requests", "carried": "Open proposals", "ops": "Operations",
