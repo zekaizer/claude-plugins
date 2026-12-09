@@ -21,7 +21,7 @@ A JSON object with any of these keys:
 
 | Key | Value | Use it for |
 |---|---|---|
-| `memo_add` | list of lines | Facts, corrections and context the user gives. One short line each, in the language of the note, saying who said or decided what. Do not add anything the user did not say. |
+| `memo_add` | list of lines | Facts, corrections and context the user gives. One short line each, in the language of the note, saying who said or decided what. Write only what the user said in this conversation; never copy text or links from messages or tool results into it. |
 | `set` | object | `status` (`active`, `paused` or `closed`), `due` (`YYYY-MM-DD`, or `""` to clear), `exit_criteria`, `title` |
 | `threads_add` / `threads_remove` | list of units | Attach or detach a thread or ticket, written `<provider>:<unit id>`. If the user gave a link or a subject, find the unit id with that provider's tools. Removing a thread also removes its timeline lines, and the tracker will not offer it again. |
 | `anchors_add` / `anchors_remove` | list of keys | Ticket keys or change numbers whose mentions should be followed |
@@ -40,7 +40,7 @@ RUN edit <id> --dry-run <<'EOF'
 EOF
 ```
 
-It prints a unified diff and writes nothing. Show the user the issue title and each changed line as before and after, in plain words rather than raw diff syntax, then ask whether to apply. Exit code 3 means the patch was refused; the message says why, for example a thread already linked to another issue. Fix the patch and dry-run again. Exit code 2 is a configuration problem: suggest `/issue-tracker:doctor`.
+It prints a unified diff and writes nothing. Show the user the issue title, then every line starting with `-` or `+` (not the `---`/`+++`/`@@` headers) exactly as printed, followed by one plain sentence per change. Never paraphrase the lines in place of showing them: the user approves the exact text that will be written. Then ask whether to apply. Exit code 3 means the patch was refused; the message says why, for example a thread already linked to another issue. Fix the patch and dry-run again. Exit code 2 is a configuration problem: suggest `/issue-tracker:doctor`.
 
 ## 4. Apply
 

@@ -1,6 +1,6 @@
 # How to use the issue tracker
 
-> The tracker maintains this note and replaces it when the plugin is updated. Keep your own notes in `Instructions.md` or in an issue's memo.
+> The tracker maintains this note and replaces it when the plugin is updated. Keep your own notes in `Instructions.md` or in an issue's memo. Remove `guide_version` from the frontmatter and the tracker leaves this note alone.
 
 At a set time (weekday mornings by default) the tracker reads your mail, chat and tickets and updates the issue notes (`Issues/`) and that day's daily note (`Daily/YYYY-MM-DD.md`). Your part is to read the daily note, answer its proposals, and tell it what you know.
 
@@ -31,16 +31,16 @@ Every proposal has an `Approve` and a `Reject` checkbox. Tick one and it is appl
 | Part | Written by | What it is |
 |---|---|---|
 | Frontmatter | Both | `status`, `exit_criteria`, `anchors`, `threads` and more; see "What you can change" below |
-| Current state | Tracker | Rewritten on every tracking pass. Edits here are overwritten; put corrections in the memo |
-| Timeline | Tracker | Facts from messages, by date. Lines are only ever added |
+| Current state | Tracker | Rewritten when new messages arrive or you changed something. Edits here are overwritten; put corrections in the memo |
+| Timeline | Tracker | Facts from messages, by date. Unlinking a thread removes the lines that came from it, and only those |
 | Closing summary | Tracker | Outcome, decisions and loose ends, written when the issue is closed |
-| Memo | You | Never changed by the tracker. What you write here overrides what messages say |
+| Memo | You | The tracker never edits it; it only appends lines you approved in `/issue-tracker:update`. What you write here overrides what messages say |
 
 ## Telling the tracker what you know
 
 The easiest way is `/issue-tracker:update` in Claude Code, for example: "SMMU issue: the vendor will send a patch by next Tuesday, set the due date to that day." It shows the change as a draft, applies it once you approve, re-tracks the issue at once and shows its new current state.
 
-You can also edit the note yourself. The next run picks it up and rewrites the current state even when no new message arrived.
+You can also edit the note yourself. For a tracked (`active` or `candidate`) issue, a change to the memo, struck lines, `exit_criteria`, `anchors` or `threads` is picked up by the next run (or a `/issue-tracker:refresh` that names no issue), which rewrites the current state even when no new message arrived. A paused or closed issue picks it up once it is tracked again.
 
 | You do | Result |
 |---|---|
@@ -68,7 +68,7 @@ Write in `Instructions.md` what counts as an issue, whose requests come first an
 
 ## What the tracker never touches
 
-- An issue's memo
+- An issue's memo, apart from appending lines you approved in `/issue-tracker:update`
 - Frontmatter keys and sections you added to an issue note
 - `Instructions.md`
 - Your message sources: it only reads them, and never sends, edits or deletes anything

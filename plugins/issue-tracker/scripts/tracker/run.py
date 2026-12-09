@@ -872,12 +872,20 @@ class Runner:
         day["_summary"] = re.sub(pattern, link, text)
 
     def write_guide_note(self):
-        """The usage guide in the vault. It is the runner's note: rewritten whenever its version is not this plugin's."""
-        try:
-            if Note(self.guide_note).get("guide_version") == __version__:
+        """The usage guide in the vault, rewritten whenever its version is not this plugin's.
+
+        Only a note carrying guide_version is the runner's; any other note by that name is the user's and stays.
+        """
+        if self.guide_note:
+            try:
+                note = Note(self.guide_note)
+            except ValueError:
+                note = None
+            if not note or not note.has("guide_version"):
+                self.ops.append(f"{self.L['guide_note']}: a note of yours has this name, so the usage guide was not written; rename it to get the guide")
                 return
-        except ValueError:
-            pass
+            if note.get("guide_version") == __version__:
+                return
         body = (Path(__file__).parent / "templates" / f"guide.{self.cfg['language']}.md").read_text(encoding="utf-8")
         front = self.front()
         note = Note(f"---\n{front}\n---\n{body}" if front else f"---\n---\n{body}")

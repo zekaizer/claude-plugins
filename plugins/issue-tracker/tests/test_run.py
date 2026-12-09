@@ -1005,15 +1005,23 @@ class GuideNoteTest(unittest.TestCase):
         self.assertIn("my own line", w.note("Guide.md"))
         self.assertNotIn("Guide.md", w.daily(10))
 
-    def test_rewritten_when_outdated_or_broken(self):
+    def test_rewritten_when_outdated(self):
         w = World()
         w.run(9)
         w.write("Guide.md", w.note("Guide.md").replace(f"guide_version: {__version__}", "guide_version: 0.0.1") + "\nold text\n")
         w.run(10)
         self.assertIn(f"guide_version: {__version__}", w.note("Guide.md"))
         self.assertNotIn("old text", w.note("Guide.md"))
-        w.write("Guide.md", "no frontmatter")
-        w.run(11)
+
+    def test_a_note_of_the_users_by_that_name_is_left_alone(self):
+        w = World()
+        for mine in ("no frontmatter, my team guide", "---\ntags: [mine]\n---\nmy team guide"):
+            w.write("Guide.md", mine)
+            w.run(9)
+            self.assertEqual(w.note("Guide.md"), mine)
+            self.assertIn("Guide.md: a note of yours has this name", w.daily(9))
+        (w.vault / "Tracker" / "Guide.md").unlink()
+        w.run(10)
         self.assertIn(f"guide_version: {__version__}", w.note("Guide.md"))
 
     def test_guides_name_every_section_the_user_sees(self):
