@@ -30,9 +30,9 @@ Everything happens in your vault, under `Tracker/` by default.
 | Read `Daily/YYYY-MM-DD.md` | Summary, metrics, what changed per issue, proposals |
 | Tick `Approve` or `Reject` under a proposal | Applied on the next run |
 | Create a note in `Issues/` with `title` and `status: active` | Tracked from the next run, with recent history backfilled |
-| Add `threads` or `anchors` to an issue's frontmatter | Those threads, and anything mentioning those keys, are followed |
-| Strike through a wrong timeline line with `~~` | Kept, ignored, never added again |
-| Write in an issue's memo section | Treated as a correction that overrides messages |
+| Add `threads` or `anchors` to an issue's frontmatter | Those threads, with their recent history, and anything mentioning those keys are followed from the next run |
+| Strike through a wrong timeline line with `~~` | Kept, ignored, never added again; the next run rewrites the current state without it |
+| Write in an issue's memo section | The next run rewrites the current state with it, even without new messages; it overrides what messages say |
 | Change `status` to `paused`, `closed` or `active` | Honoured; closing adds a closing summary |
 | Edit the instructions note (`지침.md` or `Instructions.md`) | Guides what counts as an issue and how the summary reads |
 

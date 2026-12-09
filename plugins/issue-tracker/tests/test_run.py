@@ -694,6 +694,78 @@ class ContextLinkTest(unittest.TestCase):
         self.assertNotIn("e.example", json.dumps(w.state()))
 
 
+class UserEditTest(unittest.TestCase):
+    """What the user changes in an issue note reaches the tracking agent on the next run, messages or not."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+        self.w.run(9)
+
+    def edit(self, old, new):
+        note = self.w.note("Issues/SMMU.md")
+        assert old in note, note
+        self.w.write("Issues/SMMU.md", note.replace(old, new))
+
+    def test_memo_edit_retracks_a_quiet_issue_and_rewrites_its_state(self):
+        w = self.w
+        self.edit("mine", "vendor contact changed to Kim")
+        w.reply("track", track(state="- waiting on Kim"))
+        w.run(10)
+        call = w.calls("track")[-1]["args"]
+        self.assertTrue(call["issue"]["user_edited"])
+        self.assertIn("vendor contact changed to Kim", call["issue"]["user_memo"])
+        self.assertIn("## Current state\n- waiting on Kim", w.note("Issues/SMMU.md"))
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), 2)
+
+    def test_unedited_issue_is_not_flagged(self):
+        w = self.w
+        w.reply("discover", {"active_units": [{"unit": "mail:t1"}], "candidates": [], "covered": ["mail"]})
+        w.run(10)
+        self.assertFalse(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+    def test_struck_line_and_exit_criteria_count_as_edits(self):
+        w = self.w
+        w.reply("track", track([fact("m1")]))
+        w.run(10, "--refresh", "iss-20261209-01")
+        self.edit("- [status] reproduced", "- ~~[status] reproduced~~")
+        w.run(11)
+        self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+        self.edit("exit_criteria:", "exit_criteria: patch merged")
+        w.run(14)
+        self.assertEqual(len(w.calls("track")), 4)
+
+    def test_hand_added_thread_is_backfilled(self):
+        w = self.w
+        self.edit("  - mail:t1\n", "  - mail:t1\n  - mail:t9\n")
+        w.run(10)
+        self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:t9"])
+
+    def test_failed_track_keeps_the_edit_for_the_next_run(self):
+        w = self.w
+        self.edit("mine", "vendor contact changed to Kim")
+        w.reply("track", "FAIL", "FAIL", track())
+        w.run(10)
+        self.assertEqual(len(w.calls("track")), 3)
+        w.run(11)
+        self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+        w.run(14)
+        self.assertEqual(len(w.calls("track")), 4)
+
+    def test_first_run_after_upgrade_only_records_a_baseline(self):
+        w = self.w
+        state = w.state()
+        for rec in state["issues"].values():
+            rec.pop("seen", None)
+        (w.home / "state.json").write_text(json.dumps(state))
+        w.run(10)
+        self.assertEqual(len(w.calls("track")), 1)
+        self.edit("mine", "now edited")
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), 2)
+
+
 class AgentVaultRunTest(unittest.TestCase):
     def test_full_run_through_a_vault_agent(self):
         w = World("agent")

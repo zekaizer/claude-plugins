@@ -1,4 +1,6 @@
 """One tracker run: read the vault, ask the agents, write notes."""
+import hashlib
+import json
 import re
 import traceback
 from dataclasses import dataclass
@@ -130,6 +132,7 @@ class Runner:
                 self._index(path, texts[path])
         for issue in list(self.issues.values()):
             self._user_status_change(issue)
+            self._user_edits(issue)
 
     def _index(self, path, text):
         try:
@@ -195,6 +198,32 @@ class Runner:
                 note.set("closed", "")
                 self.targets.add(issue.id)
         rec["status"] = status
+
+    def _fingerprint(self, note):
+        """What the user may change that the tracking agent must see: memo, struck lines, exit criteria, anchors, threads."""
+        struck = [l for l in note.section(self.L["timeline"]).split("\n") if "~~" in l]
+        parts = [note.section(self.L["memo"]).strip(), struck, note.get("exit_criteria"), note.get_list("anchors"), note.get_list("threads")]
+        return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:16]
+
+    def _user_edits(self, issue):
+        """Flag an issue changed since the runner last left it, and backfill threads the user added.
+
+        With no baseline yet (first run of this version) only remember() records one - flagging would retrack every issue.
+        """
+        rec, note = self.state.issue(issue.id), issue.note
+        seen = rec.get("seen")
+        if not seen:
+            return
+        if seen["fp"] != self._fingerprint(note):
+            rec["edited"] = True
+        added = [u for u in note.get_list("threads") if u not in seen["threads"] and self.valid_unit(u)]
+        if added:
+            rec["backfill"] = sorted(set(rec.get("backfill", [])) | set(added))
+
+    def remember(self):
+        """Baseline for _user_edits, taken after the runner's own changes so they never read as the user's."""
+        for issue in self.issues.values():
+            self.state.issue(issue.id)["seen"] = {"fp": self._fingerprint(issue.note), "threads": issue.note.get_list("threads")}
 
     def _retire(self, issue_id, *kinds):
         """The user settled it by editing the note - a proposal still asking would act on a stale question."""
@@ -486,11 +515,10 @@ class Runner:
         ids = set(self.targets)
         if only is not None:
             ids |= set(only)
-        else:
-            for i in self.issues.values():
-                rec = self.state.issue(i.id)
-                if self.track_all or rec.get("backfill") or rec.get("force"):
-                    ids.add(i.id)
+        for i in self.issues.values():
+            rec = self.state.issue(i.id)
+            if rec.get("edited") or only is None and (self.track_all or rec.get("backfill") or rec.get("force")):
+                ids.add(i.id)
         return [self.issues[i] for i in sorted(ids) if i in self.issues and self.issues[i].status in ("active", "candidate")]
 
     def track(self, issue):
@@ -498,7 +526,7 @@ class Runner:
         spans = {n: windows(self.state.last_ok(issue.id, n), self.now, f, self.lim["overlap_hours"],
                             self.lim["window_chunk_hours"], self.lim["backfill_days"]) for n, f in self.fresh.items()}
         rounds = max((len(w) for w in spans.values()), default=0)
-        if not rounds and (rec.get("backfill") or rec.get("force")):
+        if not rounds and (rec.get("backfill") or rec.get("force") or rec.get("edited")):
             spans = {n: [(f - timedelta(hours=self.lim["overlap_hours"]), f)] for n, f in self.fresh.items()}
             rounds = 1 if spans else 0
         for i in range(rounds):
@@ -513,6 +541,7 @@ class Runner:
                     "rejected": note.get_list("rejected"), "current_state": note.section(self.L["state"]).strip(),
                     "timeline": note.section(self.L["timeline"]).strip()[-8000:],
                     "user_memo": note.section(self.L["memo"]).strip(),
+                    "user_edited": bool(rec.get("edited")),
                 },
                 "providers": [self._provider_arg(n, *part[n]) for n in part],
                 "backfill_units": sent,
@@ -537,6 +566,7 @@ class Runner:
             rec["backfill"] = [u for u in rec.get("backfill", []) if u not in sent]
         if rounds:
             rec.pop("force", None)
+            rec.pop("edited", None)
 
     def apply_track(self, issue, out):
         note = issue.note
@@ -739,6 +769,7 @@ class Runner:
         if refresh is None:
             self.summarize()
         self.write_daily()
+        self.remember()
         self.state.prune_days(30)
         self._checkpoint()
 
