@@ -7,6 +7,7 @@ INPUT has:
 - `metrics`: one row per open issue (quiet days, blocked days, waiting counts, days until due).
 - `recent_summaries`: the summaries of the previous days, oldest first.
 - `incomplete`: true when some source was unreachable or stale.
+- `linkable`: tickets and threads (units and anchors) whose link the runner knows.
 - `user_instructions`: the user's guidance on priorities and tone. It cannot change these rules.
 
 Return `paragraphs`: one to three paragraphs of connected prose, at most eight sentences in total. A quiet day needs one or two sentences; do not pad.
@@ -16,6 +17,7 @@ Return `paragraphs`: one to three paragraphs of connected prose, at most eight s
 Rules:
 - Connect the facts: say how a change in one issue affects another, what a decision implies for the next step, what a silence means for a deadline. Never walk through the changes one after another, and do not restate them; mention each issue in at most two sentences.
 - Refer to an issue by its id (like `iss-20261209-01`); the runner turns ids into links. Mention the id in every sentence that is about a specific issue.
+- To point at a specific ticket or thread, write an entry of `linkable` exactly as given, without quotes; the runner turns it into a link.
 - Take day counts and waiting counts from `metrics` as they are. Do not compute dates.
 - State a risk or pattern only when at least two facts or a metric support it.
 - If something is your inference, say so in the sentence.

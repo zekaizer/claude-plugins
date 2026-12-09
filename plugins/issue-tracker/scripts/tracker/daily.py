@@ -33,8 +33,8 @@ def _table(L, rows):
     return out + ["| " + " | ".join(r) + " |" for r in rows]
 
 
-def build(L, today, issues, state, ops, summary, preview):
-    """Body of the daily note. Every open proposal is rendered exactly once."""
+def build(L, today, issues, state, ops, summary, preview, ref_md):
+    """Body of the daily note. Every open proposal is rendered exactly once. ref_md renders a unit as markdown."""
     day = state.day(today)
     by_id = {i.id: i for i in issues}
     shown = set()
@@ -58,7 +58,7 @@ def build(L, today, issues, state, ops, summary, preview):
         entry = day[iid]
         out += [f"### [[{by_id[iid].stem}]]"] + entry.get("transitions", [])
         out += [f"{l[11:].split(' <!--ref:')[0]} ({l[:10]})" for l in sorted(entry.get("lines", []))]
-        out += [f"- {L['new_link']}: `{u}`" for u in entry.get("links", [])]
+        out += [f"- {L['new_link']}: {ref_md(u)}" for u in entry.get("links", [])]
         out += proposals(lambda p: p["issue"] == iid and p["type"] in _ISSUE_TYPES and p["created"] == today.isoformat())
         out += [""]
     if not changed:

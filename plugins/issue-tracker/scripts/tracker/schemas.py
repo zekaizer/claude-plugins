@@ -15,6 +15,8 @@ B = {"type": "boolean"}
 
 KINDS = ("decision", "blocker", "status", "question", "request", "commitment")
 
+URLS = _arr(_obj(["ref", "url"], ref=S, url=S))
+
 CHECK = _obj(["providers"], providers=_arr(_obj(["name", "reachable"], name=S, reachable=B, fresh_until=S)))
 
 DISCOVER = _obj(
@@ -23,6 +25,7 @@ DISCOVER = _obj(
     link_hints=_arr(_obj(["unit", "issue", "via"], unit=S, issue=S, via={"enum": ["anchor", "judgment"]}, reason=S)),
     candidates=_arr(_obj(["title", "units"], title=S, summary=S, units=_arr(S), anchors=_arr(S))),
     unfiled=_arr(_obj(["unit", "title"], unit=S, title=S)),
+    urls=URLS,
     covered=_arr(S),
 )
 
@@ -33,6 +36,7 @@ TRACK = _obj(
     links=_arr(_obj(["unit", "via"], unit=S, via={"enum": ["anchor", "judgment"]}, reason=S)),
     anchors=_arr(_obj(["anchor"], anchor=S, reason=S)),
     close=_obj(["met"], met=B, reason=S),
+    urls=URLS,
     covered=_arr(S),
 )
 
