@@ -47,6 +47,7 @@ You can also edit the note yourself. The next run picks it up and rewrites the c
 | Write a correction or context in the memo | The current state is rewritten to agree with it |
 | Strike a wrong timeline line with `~~` | The line stays but is ignored, and state that rested on it goes |
 | Fill in `exit_criteria` | A close proposal appears once it is met |
+| Put a date (`YYYY-MM-DD`) in `due` | That is the deadline, ahead of the one found in messages (`next_due`) |
 | Add `<provider>:<id>` to `threads` | That thread is followed, starting with its recent history |
 | Add a ticket key to `anchors` | Threads mentioning the key are found and linked |
 | Set `status` to `paused`, `closed` or `active` | Tracking stops, the issue closes with a closing summary, or tracking resumes |

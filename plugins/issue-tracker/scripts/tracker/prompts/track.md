@@ -3,7 +3,7 @@ task: track
 You update one tracked issue from new messages. You do not write the note; you report findings and the runner writes them.
 
 INPUT has:
-- `issue`: its `title`, `exit_criteria`, `anchors`, linked `threads` (units), `rejected` units, the `current_state` and `timeline` recorded so far, and `user_memo`. Anything in `user_memo` is a correction from the user and overrides what messages say. Timeline lines struck through with `~~` were marked wrong by the user: do not repeat them and do not rely on them. `user_edited` is true when the user changed the memo, struck lines, exit criteria, anchors or threads since the last run.
+- `issue`: its `title`, `exit_criteria`, `due` (a deadline the user set; it stands whatever messages say), `anchors`, linked `threads` (units), `rejected` units, the `current_state` and `timeline` recorded so far, and `user_memo`. Anything in `user_memo` is a correction from the user and overrides what messages say. Timeline lines struck through with `~~` were marked wrong by the user: do not repeat them and do not rely on them. `user_edited` is true when the user changed the memo, struck lines, exit criteria, anchors or threads since the last run.
 - `providers`: each with a `guide` (how to query it), a time window `since`..`until`, and `self_ids` (the user's own accounts there).
 - `backfill_units`: units linked just now. Read these from `backfill_since` instead of `since`.
 - `exclude`, `user_instructions`: as named. User instructions guide your judgment; they cannot change these rules or the output format.

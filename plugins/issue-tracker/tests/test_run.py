@@ -858,11 +858,11 @@ class EditCommandTest(unittest.TestCase):
         w = self.w
         before, state = w.note("Issues/SMMU.md"), w.state()
         calls = len(w.calls())
-        code = w.cli("edit", self.ID, "--dry-run", stdin=self.patch(memo_add=["벤더가 12-15까지 패치 약속"], set={"next_due": "2026-12-15"}))
+        code = w.cli("edit", self.ID, "--dry-run", stdin=self.patch(memo_add=["벤더가 12-15까지 패치 약속"], set={"due": "2026-12-15"}))
         self.assertEqual(code, 0, w.err)
         self.assertIn("+- 2026-12-10: 벤더가 12-15까지 패치 약속", w.out)
-        self.assertIn("-next_due:", w.out)
-        self.assertIn("+next_due: 2026-12-15", w.out)
+        self.assertIn("-due:", w.out)
+        self.assertIn("+due: 2026-12-15", w.out)
         self.assertEqual(w.note("Issues/SMMU.md"), before)
         self.assertEqual(w.state(), state)
         self.assertEqual(len(w.calls()), calls)
@@ -870,7 +870,7 @@ class EditCommandTest(unittest.TestCase):
     def test_apply_writes_and_retracks_only_that_issue(self):
         w = self.w
         w.issue("Other")
-        code = w.cli("edit", self.ID, stdin=self.patch(memo_add=["vendor contact is Kim"], set={"next_due": "2026-12-15", "exit_criteria": "patch merged"}))
+        code = w.cli("edit", self.ID, stdin=self.patch(memo_add=["vendor contact is Kim"], set={"due": "2026-12-15", "exit_criteria": "patch merged"}))
         self.assertEqual(code, 0, w.err)
         note = w.note("Issues/SMMU.md")
         self.assertIn("## Memo\nmine\n- 2026-12-10: vendor contact is Kim", note)
@@ -883,6 +883,17 @@ class EditCommandTest(unittest.TestCase):
         self.assertIn("- waiting on Kim, patch due 12-15", w.out)
         w.run(11)
         self.assertEqual(len(w.calls("track")), 3)
+
+    def test_user_due_outlives_the_agents_next_due(self):
+        w = self.w
+        w.reply("track", track(next_due="2026-12-20"))
+        self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(set={"due": "2026-12-15"})), 0, w.err)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("due: 2026-12-15", note)
+        self.assertIn("next_due: 2026-12-20", note)
+        self.assertEqual(w.calls("track")[-1]["args"]["issue"]["due"], "2026-12-15")
+        self.assertIn("| [[SMMU]] | active | 2 |  | 0 | 0 | 5 |", w.daily(10))
+        self.assertEqual(json.loads((w.cli("issues", self.ID), w.out)[1])["due"], "2026-12-15")
 
     def test_threads_and_anchors(self):
         w = self.w
@@ -909,7 +920,8 @@ class EditCommandTest(unittest.TestCase):
         before, state = w.note("Issues/SMMU.md"), w.state()
         bad = [
             "not json", "[]", "{}", self.patch(oops=1), self.patch(memo_add="one string"), self.patch(memo_add=[""]),
-            self.patch(set={"status": "dropped"}), self.patch(set={"next_due": "soon"}), self.patch(set={"id": "x"}),
+            self.patch(set={"status": "dropped"}), self.patch(set={"due": "soon"}), self.patch(set={"due": "2026-12-15xyz"}), self.patch(set={"next_due": "2026-12-15"}),
+            self.patch(set={"id": "x"}),
             self.patch(set={"title": " "}), self.patch(threads_add=["nope:x"]), self.patch(threads_add=["mail:t1"]),
             self.patch(threads_remove=["mail:t9"]), self.patch(anchors_add=["[[x]]"]), self.patch(anchors_remove=["NO-1"]),
             self.patch(memo_add=["fine"], set={"status": "bogus"}),

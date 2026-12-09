@@ -23,7 +23,7 @@ _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add",
 _USER_STATUSES = ("active", "paused", "closed")
 _FRONT_KEYS = (
     "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
-    "blocked_since", "waiting_on_me", "waiting_on_others", "next_due",
+    "blocked_since", "waiting_on_me", "waiting_on_others", "due", "next_due",
 )
 
 
@@ -399,7 +399,7 @@ class Runner:
             if issue_id is None:
                 rows.append(row)
             elif row["id"] == issue_id:
-                return {**row, "exit_criteria": note.get("exit_criteria"), "next_due": note.get("next_due"),
+                return {**row, "exit_criteria": note.get("exit_criteria"), "due": note.get("due"), "next_due": note.get("next_due"),
                         "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
                         "current_state": note.section(self.L["state"]).strip(), "memo": note.section(self.L["memo"]).strip()}
         if issue_id is not None:
@@ -432,8 +432,8 @@ class Runner:
         if not all(memo):
             raise EditError("memo_add has an empty line")
         fields = patch.get("set", {})
-        if not isinstance(fields, dict) or set(fields) - {"title", "status", "exit_criteria", "next_due"}:
-            raise EditError("set may change only title, status, exit_criteria and next_due")
+        if not isinstance(fields, dict) or set(fields) - {"title", "status", "exit_criteria", "due"}:
+            raise EditError("set may change only title, status, exit_criteria and due")
         fields = {k: _user_line(v) if isinstance(v, str) else None for k, v in fields.items()}
         if None in fields.values():
             raise EditError("set values must be strings")
@@ -441,8 +441,8 @@ class Runner:
             raise EditError("title cannot be empty")
         if "status" in fields and fields["status"] not in _USER_STATUSES:
             raise EditError(f"status must be one of {', '.join(_USER_STATUSES)}")
-        if fields.get("next_due") and not parse_date(fields["next_due"]):
-            raise EditError("next_due must be YYYY-MM-DD or empty")
+        if fields.get("due") and not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", fields["due"]) and parse_date(fields["due"])):
+            raise EditError("due must be YYYY-MM-DD or empty")
         threads, anchors = note.get_list("threads"), note.get_list("anchors")
         if set(lists["threads_add"]) & set(lists["threads_remove"]) or set(lists["anchors_add"]) & set(lists["anchors_remove"]):
             raise EditError("the same thread or anchor is both added and removed")
@@ -674,7 +674,7 @@ class Runner:
             args = {
                 **self.common_args(),
                 "issue": {
-                    "id": issue.id, "title": note.get("title"), "exit_criteria": note.get("exit_criteria"),
+                    "id": issue.id, "title": note.get("title"), "exit_criteria": note.get("exit_criteria"), "due": note.get("due"),
                     "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
                     "rejected": note.get_list("rejected"), "current_state": note.section(self.L["state"]).strip(),
                     "timeline": note.section(self.L["timeline"]).strip()[-8000:],
