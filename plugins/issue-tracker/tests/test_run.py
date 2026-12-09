@@ -640,6 +640,20 @@ class ContextLinkTest(unittest.TestCase):
         self.assertIn("[[SMMU]] waits on [`mail:t1`](https://tix.example/t1) and mail:t10, not on mail:t1x.", daily)
         self.assertIn("mail:t1", w.calls("summary")[0]["args"]["linkable"])
 
+    def test_proposal_opened_before_its_url_was_known_is_linked_later(self):
+        w = self.w
+        w.reply("track", track(links=[{"unit": "mail:t2", "via": "judgment", "reason": "same symptom"}],
+                               anchors=[{"anchor": "ABC-9", "reason": "ticket"}]),
+                track(urls=[{"ref": "mail:t2", "url": "https://tix.example/t2"},
+                            {"ref": "ABC-9", "url": "https://tix.example/browse/ABC-9"}]))
+        w.run(9)
+        self.assertIn("Link: `mail:t2` → [[SMMU]]", w.daily(9))
+        w.run(10, "--refresh", "iss-20261209-01")
+        carried = w.daily(10).split("## Open proposals")[1]
+        self.assertIn("Link: [`mail:t2`](https://tix.example/t2) → [[SMMU]] (same symptom)", carried)
+        self.assertIn("Add anchor: [`ABC-9`](https://tix.example/browse/ABC-9) → [[SMMU]]", carried)
+        self.assertNotIn("](https", json.dumps(w.state()["proposals"]))
+
     def test_preview_links_the_first_unit(self):
         w = self.w
         w.reply("discover", {"active_units": [], "covered": ["mail"], "candidates": [{"title": "Boot", "units": ["mail:c1"]}],

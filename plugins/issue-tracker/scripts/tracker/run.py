@@ -422,7 +422,7 @@ class Runner:
         for row in out.get("unfiled", [])[:10]:
             if self.valid_unit(row["unit"]) and row["unit"] not in taken:
                 title = sanitize_line(row["title"])
-                self.state.propose("file", "", row["unit"], f"{self.L['p_file']}: {title} ({self.ref_md(row['unit'])})",
+                self.state.propose("file", "", row["unit"], f"{self.L['p_file']}: {title} (`{row['unit']}`)",
                                    self.today, {"title": title})
         saved &= self._candidates(out["candidates"], taken, create)
         for name in out["covered"]:
@@ -443,9 +443,9 @@ class Runner:
         reason = sanitize_line(reason)
         if via == "anchor":
             self.link(issue, unit)
-            self.state.propose("unlink", issue.id, unit, f"{self.L['p_unlink']}: {self.ref_md(unit)} ({reason})", self.today)
+            self.state.propose("unlink", issue.id, unit, f"{self.L['p_unlink']}: `{unit}` ({reason})", self.today)
         else:
-            self.state.propose("link", issue.id, unit, f"{self.L['p_link']}: {self.ref_md(unit)} → [[{issue.stem}]] ({reason})", self.today)
+            self.state.propose("link", issue.id, unit, f"{self.L['p_link']}: `{unit}` → [[{issue.stem}]] ({reason})", self.today)
 
     def _propose_candidate(self, issue):
         self.state.propose("candidate", issue.id, "", f"{self.L['p_candidate']}: [[{issue.stem}]]", self.today)
@@ -586,7 +586,7 @@ class Runner:
             anchor = sanitize_line(a["anchor"])[:40]
             if anchor and anchor not in note.get_list("anchors"):
                 self.state.propose("anchor", issue.id, anchor,
-                                   f"{self.L['p_anchor']}: {self.ref_md(anchor)} → [[{issue.stem}]] ({sanitize_line(a.get('reason', ''))})", self.today)
+                                   f"{self.L['p_anchor']}: `{anchor}` → [[{issue.stem}]] ({sanitize_line(a.get('reason', ''))})", self.today)
         close = out.get("close") or {}
         if close.get("met") and issue.status == "active":
             self.state.propose("close", issue.id, "", f"{self.L['p_close']}: [[{issue.stem}]] ({sanitize_line(close.get('reason', ''))})", self.today)

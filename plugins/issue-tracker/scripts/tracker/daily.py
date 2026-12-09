@@ -46,7 +46,9 @@ def build(L, today, issues, state, ops, summary, preview, ref_md):
             orphan = p["issue"] and p["issue"] not in by_id
             if (p["state"] == "open" or pending) and p["id"] not in shown and not orphan and pred(p):
                 shown.add(p["id"])
-                out += render_proposal(p, L)
+                # Linked at render time - the target's URL may become known after the proposal opened.
+                text = p["text"].replace(f"`{p['target']}`", ref_md(p["target"]), 1) if p["target"] else p["text"]
+                out += render_proposal({**p, "text": text}, L)
         return out
 
     out = [f"# {L['daily_title']} {today.isoformat()}", "", f"## {L['summary']}", summary or L["none"], ""]
