@@ -650,11 +650,14 @@ class Runner:
             "incomplete": self.incomplete, "incomplete_label": self.L["incomplete"],
         }
         try:
-            text = sanitize_block(self.claude.call("summary", args, schemas.SUMMARY)["summary_md"])
+            out = self.claude.call("summary", args, schemas.SUMMARY)
         except AgentError as e:
             self.ops.append(f"summary failed: {e}")
             day["_summary"] = ""
             return
+        # Each paragraph is flattened to one line - sanitize_block drops blank lines, so paragraphs are joined here.
+        paragraphs = [sanitize_block(" ".join(str(p).split())) for p in out["paragraphs"]]
+        text = "\n\n".join(p for p in paragraphs if p)
         day["_summary"] = _ID_RE.sub(lambda m: f"[[{self.issues[m.group()].stem}]]" if m.group() in self.issues else m.group(), text)
 
     def write_daily(self):

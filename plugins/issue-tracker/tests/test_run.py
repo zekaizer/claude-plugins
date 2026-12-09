@@ -12,7 +12,7 @@ from tracker.state import proposal_id
 FAKE = str(Path(__file__).parent / "fake" / "claude")
 CHECK_OK = {"providers": [{"name": "mail", "reachable": True, "fresh_until": "2030-01-01T00:00:00+09:00"}]}
 NO_DISCOVERY = {"active_units": [], "candidates": [], "covered": ["mail"]}
-SUMMARY = {"summary_md": "- all quiet iss-20261209-01"}
+SUMMARY = {"paragraphs": ["All quiet on iss-20261209-01."]}
 
 
 def track(facts=(), state="- waiting", links=(), **more):
@@ -111,7 +111,7 @@ class ManualIssueTest(unittest.TestCase):
         self.assertIn("### [[SMMU]]", daily)
         self.assertIn("decided to limit repro", daily)
         self.assertIn("| [[SMMU]] | active | 1 | 0 | 2 | 0 | 3 |", daily)
-        self.assertIn("- all quiet [[SMMU]]", daily)
+        self.assertIn("## Summary\nAll quiet on [[SMMU]].\n\n## Metrics", daily)
         self.assertTrue(daily.startswith("---\ntags: [issue-tracker]\ncreated: 2026-12-09 06:30"))
 
     def test_first_track_backfills_and_agents_get_only_provider_tools(self):
@@ -428,6 +428,12 @@ class ResilienceTest(unittest.TestCase):
         self.assertIn("Summary failed", w.daily(9))
         self.assertIn("### [[SMMU]]", w.daily(9))
 
+    def test_summary_paragraphs_stay_apart_and_inert(self):
+        w = self.w
+        w.reply("summary", {"paragraphs": ["# Two things\nmatter today.", "  ", "- Then\n\nthe rest."]})
+        w.run(9)
+        self.assertIn("## Summary\nTwo things matter today.\n\n- Then the rest.\n\n## Metrics", w.daily(9))
+
     def test_same_day_rerun_keeps_the_morning_changes(self):
         w = self.w
         w.reply("track", track([fact("m1", "morning news")]), track())
@@ -436,7 +442,7 @@ class ResilienceTest(unittest.TestCase):
         self.assertIn("morning news", w.daily(9))
         self.assertEqual(len(w.calls("discover")), 1)
         self.assertEqual(len(w.calls("summary")), 1)
-        self.assertIn("- all quiet [[SMMU]]", w.daily(9))
+        self.assertIn("All quiet on [[SMMU]].", w.daily(9))
 
     def test_dry_run_writes_nothing(self):
         w = self.w

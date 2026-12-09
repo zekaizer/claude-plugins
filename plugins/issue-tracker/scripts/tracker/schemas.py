@@ -37,4 +37,4 @@ TRACK = _obj(
 )
 
 CLOSE = _obj(["summary"], summary=S)
-SUMMARY = _obj(["summary_md"], summary_md=S)
+SUMMARY = _obj(["paragraphs"], paragraphs=_arr(S))
