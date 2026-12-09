@@ -37,7 +37,7 @@ A provider is any source of messages: an MCP server, a CLI, or a skill. Offer th
 4. Set `self_ids` to the user's accounts on that provider, and `link_template` if messages have URLs (`{unit_id}` and `{message_id}` are substituted).
 5. Run `RUN probe <name>`. If it fails with `denied tools`, show the user those tools and add the read-only ones they approve. If it says the provider is unreachable although it works here, the server is probably connected only to this app: headless runs see servers from `claude mcp add` or an `--mcp-config` file (set `claude.args`), not app connectors.
 
-If the timer should use a different model or endpoint than this session, set `claude.model` and `claude.env`, then rerun the probes.
+If the timer should use a different model or endpoint than this session, set `claude.model` and `claude.env`, then rerun the probes. Offer `claude.fallback_models` too: models tried in order when the main one is busy or unavailable, so an unattended run is not lost to an overload.
 
 ## 4. Exclusions and instructions
 

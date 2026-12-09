@@ -51,6 +51,16 @@ class ClaudeTest(unittest.TestCase):
         self.assertIn("mcp__m__search", argv)
         self.assertEqual(call["args"], {"a": "한글"})
 
+    def test_fallback_models_are_passed_in_order(self):
+        self.fake.reply("summary", {"ok": 1})
+        self.claude.call("summary", {}, {"type": "object"})
+        self.assertNotIn("--fallback-model", self.fake.calls()[0]["argv"])
+        cfg = make_cfg()
+        cfg["claude"]["fallback_models"] = ["sonnet", "haiku"]
+        Claude(cfg, self.fake.dir, lambda m: None).call("summary", {}, {"type": "object"})
+        argv = self.fake.calls()[1]["argv"]
+        self.assertEqual(argv[argv.index("--fallback-model") + 1], "sonnet,haiku")
+
     def test_no_tools_means_empty_tool_set(self):
         self.fake.reply("summary", {"ok": 1})
         self.claude.call("summary", {}, {"type": "object"})
@@ -118,7 +128,9 @@ class ConfigTest(unittest.TestCase):
 
     def test_errors_name_the_key(self):
         for text, key in [("", "vault.path"), ('[vault]\nmode = "agent"\n', "vault.tools"),
-                          ('[vault]\npath = "/v"\n[[providers]]\nname = "a:b"\nguide = "g"\ntools = ["x"]\n', "provider name")]:
+                          ('[vault]\npath = "/v"\n[[providers]]\nname = "a:b"\nguide = "g"\ntools = ["x"]\n', "provider name"),
+                          ('[claude]\nfallback_models = "sonnet"\n[vault]\npath = "/v"\n', "claude.fallback_models"),
+                          ('[claude]\nfallback_models = ["a,b"]\n[vault]\npath = "/v"\n', "claude.fallback_models")]:
             with self.assertRaises(ValueError) as cm:
                 self.load(text)
             self.assertIn(key, str(cm.exception))

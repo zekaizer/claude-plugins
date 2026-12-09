@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 DEFAULTS = {
     "language": "ko",
     "timezone": "Asia/Seoul",
-    "claude": {"bin": "claude", "model": "", "args": [], "env": {}},
+    "claude": {"bin": "claude", "model": "", "fallback_models": [], "args": [], "env": {}},
     "vault": {
         "mode": "dir", "path": "", "tracker_dir": "Tracker", "guide": "guides/vault.md", "tools": [],
         "modified_key": "modified", "modified_format": "%Y-%m-%d %H:%M",
@@ -67,6 +67,9 @@ def load(path):
     if cfg["language"] not in LABELS:
         raise ValueError(f"language must be one of {sorted(LABELS)}")
     ZoneInfo(cfg["timezone"])
+    fb = cfg["claude"]["fallback_models"]
+    if not isinstance(fb, list) or not all(isinstance(m, str) and m and "," not in m for m in fb):
+        raise ValueError("claude.fallback_models must be a list of model names")
     v = cfg["vault"]
     if v["mode"] not in ("dir", "agent"):
         raise ValueError('vault.mode must be "dir" or "agent"')

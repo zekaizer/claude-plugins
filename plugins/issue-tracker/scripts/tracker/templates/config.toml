@@ -6,6 +6,7 @@ timezone = "Asia/Seoul"
 [claude]
 bin = "claude"
 model = ""                      # empty = the CLI default
+fallback_models = []            # tried in order when the model is busy or unavailable, e.g. ["sonnet", "haiku"]
 args = []                       # extra arguments for every call, e.g. ["--mcp-config", "/path/mcp.json"]
 
 [claude.env]                    # extra environment for every call
