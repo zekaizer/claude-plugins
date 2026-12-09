@@ -25,6 +25,7 @@ Every proposal has an `Approve` and a `Reject` checkbox. Tick one and it is appl
 - Ticking both is ignored, with a warning under Operations.
 - An unanswered proposal moves to Open proposals and expires after a while. An unanswered candidate becomes `expired`.
 - A rejected link is never proposed again.
+- Right after an update you may see "Apply notes written before the update" proposals. Only the issues you approve are re-tracked with the memo and struck lines you wrote earlier.
 
 ## An issue note
 

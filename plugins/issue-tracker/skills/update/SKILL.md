@@ -40,10 +40,10 @@ RUN edit <id> --dry-run <<'EOF'
 EOF
 ```
 
-It prints a unified diff and writes nothing. Show the user the issue title, then every line starting with `-` or `+` (not the `---`/`+++`/`@@` headers) exactly as printed, followed by one plain sentence per change. Never paraphrase the lines in place of showing them: the user approves the exact text that will be written. Then ask whether to apply. Exit code 3 means the patch was refused; the message says why, for example a thread already linked to another issue. Fix the patch and dry-run again. Exit code 2 is a configuration problem: suggest `/issue-tracker:doctor`.
+It prints a unified diff and writes nothing. Show the user the issue title, then every line starting with `-` or `+` (not the `---`/`+++`/`@@` headers) exactly as printed, followed by one plain sentence per change. Never paraphrase the lines in place of showing them: the user approves the exact text that will be written. Then ask whether to apply. Exit code 3 means the patch was refused; the message says why, for example a thread already linked to another issue. Fix the patch and dry-run again. Exit code 2 is a configuration or usage problem: read the message, and suggest `/issue-tracker:doctor` if it names the config.
 
 ## 4. Apply
 
-Only after the user approves, run the same command without `--dry-run`. It writes the note, re-tracks only that issue right away (a minute or two) and prints its new current state, plus lines starting with `!` for anything that went wrong. Show the new state and every `!` line. A paused or closed issue is written but not re-tracked; the output says so. Exit code 1 means the note or its new state could not be saved: show the error and suggest `/issue-tracker:doctor`.
+Only after the user approves, run the same command without `--dry-run`. It writes the note, re-tracks only that issue right away (a minute or two) and prints its new current state, plus lines starting with `!` for anything that went wrong. Show the new state and every `!` line. A paused or closed issue is written but not re-tracked; the output says so. Exit code 1 means a write to the vault failed: show the error, say whether the printed state is the saved one, and suggest `/issue-tracker:doctor`.
 
 If the user asks for changes instead, revise the patch and go back to step 3. Exit code 75 means a scheduled run holds the lock: say so and offer to try again in a few minutes.
