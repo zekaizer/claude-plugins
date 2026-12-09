@@ -852,7 +852,9 @@ class EditCommandTest(unittest.TestCase):
         self.assertEqual(one["threads"], ["mail:t1"])
         self.assertEqual(one["memo"], "mine")
         self.assertIn("- waiting", one["current_state"])
-        self.assertEqual(w.cli("issues", "iss-20991231-01"), 2)
+        self.assertEqual(w.cli("issues", "iss-20991231-01"), 3)
+        (w.home / "config.toml").write_text("language = 'xx'\n")
+        self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(memo_add=["x"])), 2)
 
     def test_dry_run_shows_the_diff_and_changes_nothing(self):
         w = self.w
@@ -895,6 +897,41 @@ class EditCommandTest(unittest.TestCase):
         self.assertIn("| [[SMMU]] | active | 2 |  | 0 | 0 | 5 |", w.daily(10))
         self.assertEqual(json.loads((w.cli("issues", self.ID), w.out)[1])["due"], "2026-12-15")
 
+    def test_edit_tracks_only_its_issue_and_leaves_other_edits_for_later(self):
+        w = self.w
+        w.issue("Other", extra="threads:\n  - mail:o1\n")
+        w.run(10)
+        w.write("Issues/Other.md", w.note("Issues/Other.md").replace("mine", "hand edit"))
+        tracked = len(w.calls("track"))
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(memo_add=["x"])), 0, w.err)
+        self.assertEqual([c["args"]["issue"]["id"] for c in w.calls("track")[tracked:]], [self.ID])
+        w.run(11, "--refresh", hour=12)
+        last = w.calls("track")[-1]["args"]["issue"]
+        self.assertEqual(last["id"], "iss-20261210-01")
+        self.assertTrue(last["user_edited"])
+
+    def test_paused_issue_is_written_but_not_retracked(self):
+        w = self.w
+        self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(set={"status": "paused"}, memo_add=["on hold"])), 0, w.err)
+        self.assertEqual(len(w.calls("track")), 1)
+        self.assertIn("not re-tracked while paused", w.out)
+        self.assertIn("- 2026-12-10: on hold", w.note("Issues/SMMU.md"))
+        self.assertNotIn("edited", w.state()["issues"][self.ID])
+
+    def test_thread_owned_elsewhere_is_refused_and_open_offers_retire(self):
+        w = self.w
+        w.issue("Other", extra="threads:\n  - mail:o1\n")
+        w.reply("discover", {"active_units": [], "candidates": [], "covered": ["mail"],
+                             "unfiled": [{"unit": "mail:u1", "title": "please review"}]})
+        w.run(10)
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(threads_add=["mail:o1"])), 3)
+        self.assertIn("iss-20261210-01", w.err)
+        pid = proposal_id("file", "", "mail:u1")
+        self.assertEqual(w.state()["proposals"][pid]["state"], "open")
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(threads_add=["mail:u1"])), 0, w.err)
+        self.assertEqual(w.state()["proposals"][pid]["state"], "expired")
+        self.assertNotIn("please review", w.daily(11))
+
     def test_threads_and_anchors(self):
         w = self.w
         code = w.cli("edit", self.ID, stdin=self.patch(threads_add=["mail:t5"], threads_remove=["mail:t1"], anchors_add=["BSP-412"]))
@@ -927,9 +964,9 @@ class EditCommandTest(unittest.TestCase):
             self.patch(memo_add=["fine"], set={"status": "bogus"}),
         ]
         for text in bad:
-            self.assertEqual(w.cli("edit", self.ID, stdin=text), 2, text)
+            self.assertEqual(w.cli("edit", self.ID, stdin=text), 3, text)
             self.assertTrue(w.err.strip(), text)
-        self.assertEqual(w.cli("edit", "iss-20991231-01", stdin=self.patch(memo_add=["x"])), 2)
+        self.assertEqual(w.cli("edit", "iss-20991231-01", stdin=self.patch(memo_add=["x"])), 3)
         self.assertEqual(w.note("Issues/SMMU.md"), before)
         self.assertEqual(w.state(), state)
 

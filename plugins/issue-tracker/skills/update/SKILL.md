@@ -40,10 +40,10 @@ RUN edit <id> --dry-run <<'EOF'
 EOF
 ```
 
-It prints a unified diff and writes nothing. Show the user the issue title and each changed line as before and after, in plain words rather than raw diff syntax, then ask whether to apply. Exit code 2 means the patch was refused; the message says why. Fix the patch and dry-run again.
+It prints a unified diff and writes nothing. Show the user the issue title and each changed line as before and after, in plain words rather than raw diff syntax, then ask whether to apply. Exit code 3 means the patch was refused; the message says why, for example a thread already linked to another issue. Fix the patch and dry-run again. Exit code 2 is a configuration problem: suggest `/issue-tracker:doctor`.
 
 ## 4. Apply
 
-Only after the user approves, run the same command without `--dry-run`. It writes the note, re-tracks the issue right away (a minute or two) and prints the issue's new current state, plus lines starting with `!` for anything that went wrong. Show the new state and every `!` line.
+Only after the user approves, run the same command without `--dry-run`. It writes the note, re-tracks only that issue right away (a minute or two) and prints its new current state, plus lines starting with `!` for anything that went wrong. Show the new state and every `!` line. A paused or closed issue is written but not re-tracked; the output says so. Exit code 1 means the note or its new state could not be saved: show the error and suggest `/issue-tracker:doctor`.
 
 If the user asks for changes instead, revise the patch and go back to step 3. Exit code 75 means a scheduled run holds the lock: say so and offer to try again in a few minutes.

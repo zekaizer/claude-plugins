@@ -47,7 +47,7 @@ Configuration and state live in the plugin data directory (`~/.claude/plugins/da
 |---|---|
 | `RUN run` | The daily run |
 | `RUN run --dry-run` | Calls the agents, writes nothing, prints what it would write |
-| `RUN run --refresh [ISSUE_ID ...]` | Applies checkboxes and tracks the affected issues only |
+| `RUN run --refresh [ISSUE_ID ...]` | Applies checkboxes and tracks the issues they touch plus any named ones; without ids, also issues you edited by hand |
 | `RUN run --no-create` | Lists candidate issues without creating notes |
 | `RUN issues [ISSUE_ID]` | Lists issues as JSON, or shows one in full |
 | `RUN edit ISSUE_ID [--dry-run] < patch.json` | Applies a patch to one issue and re-tracks it; `--dry-run` prints the diff |

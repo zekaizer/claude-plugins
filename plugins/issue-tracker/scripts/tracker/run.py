@@ -449,6 +449,9 @@ class Runner:
         for unit in lists["threads_add"]:
             if not self.valid_unit(unit) or unit in threads:
                 raise EditError(f"threads_add: {unit!r} is not a '<provider>:<unit id>' of a configured provider, or is already linked")
+            owner = next((i for i in self.issues.values() if i is not issue and unit in i.note.get_list("threads")), None)
+            if owner:
+                raise EditError(f"threads_add: {unit!r} is linked to {owner.id} ({owner.note.get('title')}); remove it there first")
         for unit in lists["threads_remove"]:
             if unit not in threads:
                 raise EditError(f"threads_remove: {unit!r} is not linked to this issue")
@@ -470,12 +473,19 @@ class Runner:
         for unit in lists["threads_add"]:
             note.set_list("rejected", [u for u in note.get_list("rejected") if u != unit])
             self.link(issue, unit)
+            for p in self.state.open_proposals():
+                if p["target"] == unit and p["type"] in ("link", "file"):
+                    p["state"] = "expired"
         for unit in lists["threads_remove"]:
             self._apply_unlink(issue, unit, True)
         if lists["anchors_add"] or lists["anchors_remove"]:
             note.set_list("anchors", sorted((set(anchors) | set(lists["anchors_add"])) - set(lists["anchors_remove"])))
-        self.state.issue(issue.id)["edited"] = True
-        self.targets.add(issue.id)
+        rec = self.state.issue(issue.id)
+        if issue.status in ("active", "candidate"):
+            rec["edited"] = True
+            self.targets.add(issue.id)
+        else:
+            rec.pop("edited", None)
 
     # ---- step 2: providers
 
@@ -655,7 +665,8 @@ class Runner:
             ids |= set(only)
         for i in self.issues.values():
             rec = self.state.issue(i.id)
-            if rec.get("edited") or only is None and (self.track_all or rec.get("backfill") or rec.get("force")):
+            # Named issues bound a refresh; the user's other edits wait for a bare refresh or the next run.
+            if rec.get("edited") and not only or only is None and (self.track_all or rec.get("backfill") or rec.get("force")):
                 ids.add(i.id)
         return [self.issues[i] for i in sorted(ids) if i in self.issues and self.issues[i].status in ("active", "candidate")]
 

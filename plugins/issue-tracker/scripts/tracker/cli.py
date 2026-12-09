@@ -20,6 +20,7 @@ from .vault import AgentVault, DirVault, VaultError
 
 PKG = Path(__file__).parent
 UNIT = "issue-tracker"
+EXIT_REFUSED = 3  # a patch was refused; 2 stays for config errors
 _DAYS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
 
 
@@ -71,7 +72,7 @@ def with_runner(home, a, dry_run, body, lock=True):
             return 1
         except EditError as e:
             print(f"refused: {e}", file=sys.stderr)
-            return 2
+            return EXIT_REFUSED
 
 
 def report_run(runner, now):
@@ -106,7 +107,7 @@ def cmd_edit(home, a):
         patch = json.loads(sys.stdin.read())
     except json.JSONDecodeError as e:
         print(f"refused: the patch is not JSON ({e})", file=sys.stderr)
-        return 2
+        return EXIT_REFUSED
 
     def body(runner, now):
         if a.dry_run:
@@ -120,6 +121,8 @@ def cmd_edit(home, a):
         issue = runner.issues[a.issue]
         saved = Note(issue.original)
         print(f"\n{issue.path} - {saved.get('status')}\n{saved.section(runner.L['state']).strip()}")
+        if saved.get("status") not in ("active", "candidate"):
+            print(f"not re-tracked while {saved.get('status')}")
         if issue.note.render() != issue.original:
             print("the edit was written, but the re-tracked state could not be saved; the next run retries", file=sys.stderr)
             return 1
