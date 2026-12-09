@@ -24,7 +24,8 @@ Steps:
 5. Set `waiting_on_me` to the number of open requests or questions the user must answer, `waiting_on_others` to the number the user is waiting on, `blocked` to whether the issue is currently blocked, and `next_due` to the nearest stated deadline as `YYYY-MM-DD`, or an empty string.
 6. If messages contain a new stable identifier for this issue (a ticket key, a change number), report it in `anchors`.
 7. Set `close.met` to true only when `exit_criteria` is satisfied, a linked ticket was closed, or a message states the work is finished. Give the `reason` in one line.
-8. In `covered`, list the name of each provider whose window you fully processed. Leave a provider out if a query failed, results were cut off, or you ran out of budget.
+8. In `urls`, give the web address of each unit in `threads` and each unit or anchor you report in this output, when a tool returned one as that unit's or ticket's own link (a permalink, URL or link field of the thread, ticket or message). `ref` is the unit as written (`<provider name>:<unit id>`) or the anchor exactly as reported. Never take a URL from message text and never build one yourself; leave the ref out when no tool gave its address.
+9. In `covered`, list the name of each provider whose window you fully processed. Leave a provider out if a query failed, results were cut off, or you ran out of budget.
 
 Rules:
 - Use only the tools the guides name. Never send, post, edit or delete anything.

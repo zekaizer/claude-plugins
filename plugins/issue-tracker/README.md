@@ -2,7 +2,7 @@
 
 Tracks issues across your message sources and writes a daily note to your vault before work.
 
-Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note with a short summary, a metrics table, per-issue changes and proposals you answer by ticking a checkbox. It is built for one person.
+Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note with a short prose summary of what the day adds up to, a metrics table, per-issue changes and proposals you answer by ticking a checkbox. It is built for one person.
 
 ## Requirements
 
@@ -43,6 +43,7 @@ Everything happens in your vault, under `Tracker/` by default.
 - Agents that read messages get read-only provider tools and cannot touch the vault.
 - Every agent call runs with `--permission-mode dontAsk` and an explicit tool list, so your own permission defaults do not apply.
 - The runner writes all notes itself. Text from agents is stripped of links, images, HTML and checkbox syntax first, and links to messages are built from a template you configure.
+- A thread or ticket is linked only when an agent saw its address in a tool result, not in message text. The runner keeps such a URL only if it is a plain http(s) address that cannot break out of a markdown link.
 - A fact is recorded only for a thread linked to that issue, with a reference to the message it came from.
 
 ## Files

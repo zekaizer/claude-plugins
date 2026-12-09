@@ -12,7 +12,7 @@ from tracker.state import proposal_id
 FAKE = str(Path(__file__).parent / "fake" / "claude")
 CHECK_OK = {"providers": [{"name": "mail", "reachable": True, "fresh_until": "2030-01-01T00:00:00+09:00"}]}
 NO_DISCOVERY = {"active_units": [], "candidates": [], "covered": ["mail"]}
-SUMMARY = {"summary_md": "- all quiet iss-20261209-01"}
+SUMMARY = {"paragraphs": ["All quiet on iss-20261209-01."]}
 
 
 def track(facts=(), state="- waiting", links=(), **more):
@@ -26,7 +26,8 @@ def fact(mid, text="reproduced after resume", kind="status", unit="mail:t1", ts=
 class World:
     """A vault, a data directory and a scripted claude."""
 
-    def __init__(self, vault_mode="dir", chunk_hours=100000):
+    def __init__(self, vault_mode="dir", chunk_hours=100000, front="tags: [issue-tracker]\\ncreated: {now}",
+                 link="https://mail.example/t/{unit_id}#m={message_id}", modified_key='modified_key = "modified"\n'):
         self.tmp = Path(tempfile.mkdtemp())
         self.home, self.vault, self.fake = self.tmp / "home", self.tmp / "vault", self.tmp / "fake"
         for d in (self.home / "guides", self.vault / "Tracker" / "Issues", self.fake):
@@ -37,11 +38,11 @@ class World:
         if vault_mode == "agent":
             (self.fake / "vault_root").write_text(str(self.vault / "Tracker"))
         (self.home / "config.toml").write_text(
-            f'language = "en"\n[claude]\nbin = "{FAKE}"\n[vault]\n{vault}\nmodified_key = "modified"\n'
-            'note_frontmatter = "tags: [issue-tracker]\\ncreated: {now}"\n'
+            f'language = "en"\n[claude]\nbin = "{FAKE}"\n[vault]\n{vault}\n{modified_key}'
+            f'note_frontmatter = "{front}"\n'
             f'[limits]\ncandidate_cap = 1\nwindow_chunk_hours = {chunk_hours}\n'
             '[[providers]]\nname = "mail"\nguide = "guides/mail.md"\ntools = ["mcp__mail__search"]\n'
-            'link_template = "https://mail.example/t/{unit_id}#m={message_id}"\n')
+            f'link_template = "{link}"\n')
         self.reply("check", CHECK_OK)
         self.reply("discover", NO_DISCOVERY)
         self.reply("summary", SUMMARY)
@@ -111,7 +112,7 @@ class ManualIssueTest(unittest.TestCase):
         self.assertIn("### [[SMMU]]", daily)
         self.assertIn("decided to limit repro", daily)
         self.assertIn("| [[SMMU]] | active | 1 | 0 | 2 | 0 | 3 |", daily)
-        self.assertIn("- all quiet [[SMMU]]", daily)
+        self.assertIn("## Summary\nAll quiet on [[SMMU]].\n\n## Metrics", daily)
         self.assertTrue(daily.startswith("---\ntags: [issue-tracker]\ncreated: 2026-12-09 06:30"))
 
     def test_first_track_backfills_and_agents_get_only_provider_tools(self):
@@ -428,6 +429,24 @@ class ResilienceTest(unittest.TestCase):
         self.assertIn("Summary failed", w.daily(9))
         self.assertIn("### [[SMMU]]", w.daily(9))
 
+    def test_summary_paragraphs_stay_apart_and_inert(self):
+        w = self.w
+        w.reply("summary", {"paragraphs": ["# Two things\nmatter today.", "  ", "- Then\n\nthe rest."]})
+        w.run(9)
+        self.assertIn("## Summary\nTwo things matter today.\n\n- Then the rest.\n\n## Metrics", w.daily(9))
+
+    def test_daily_note_is_stamped_even_without_note_frontmatter(self):
+        w = World(front="")
+        w.run(9)
+        self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 06:30\n---\n# Issue tracker 2026-12-09"), w.daily(9))
+        w.run(9, "--refresh", hour=12)
+        self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 12:30\n---\n# Issue tracker"), w.daily(9))
+
+    def test_daily_note_is_stamped_by_default(self):
+        w = World(front="", modified_key="")
+        w.run(9)
+        self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 06:30\n---\n"), w.daily(9))
+
     def test_same_day_rerun_keeps_the_morning_changes(self):
         w = self.w
         w.reply("track", track([fact("m1", "morning news")]), track())
@@ -436,7 +455,7 @@ class ResilienceTest(unittest.TestCase):
         self.assertIn("morning news", w.daily(9))
         self.assertEqual(len(w.calls("discover")), 1)
         self.assertEqual(len(w.calls("summary")), 1)
-        self.assertIn("- all quiet [[SMMU]]", w.daily(9))
+        self.assertIn("All quiet on [[SMMU]].", w.daily(9))
 
     def test_dry_run_writes_nothing(self):
         w = self.w
@@ -593,6 +612,86 @@ class ReviewRegressionTest(unittest.TestCase):
         w.run(9)
         w.run(10)
         self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:t3"])
+
+
+class ContextLinkTest(unittest.TestCase):
+    """Links come only from URLs the agents saw for a unit or ticket - the runner never builds one."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+
+    def test_reported_urls_link_every_mention(self):
+        w = self.w
+        w.reply("discover", {"active_units": [], "covered": ["mail"], "candidates": [],
+                             "unfiled": [{"unit": "mail:u1", "title": "please review"}],
+                             "urls": [{"ref": "mail:u1", "url": "https://tix.example/u1"}]})
+        w.reply("track", track([fact("m7", "anchor hit", unit="mail:t3")],
+                               links=[{"unit": "mail:t3", "via": "anchor", "reason": "ABC-1"},
+                                      {"unit": "mail:t2", "via": "judgment", "reason": "same symptom"}],
+                               anchors=[{"anchor": "ABC-9", "reason": "ticket"}],
+                               urls=[{"ref": "mail:t1", "url": "https://tix.example/t1"},
+                                     {"ref": "mail:t2", "url": "https://tix.example/t2"},
+                                     {"ref": "mail:t3", "url": "https://tix.example/t3?a=1&b=%20"},
+                                     {"ref": "ABC-9", "url": "https://tix.example/browse/ABC-9"}]))
+        w.reply("summary", {"paragraphs": ["iss-20261209-01 waits on mail:t1 and mail:t10, not on mail:t1x."]})
+        w.run(9)
+        daily = w.daily(9)
+        self.assertIn("newly linked: [`mail:t3`](https://tix.example/t3?a=1&b=%20)", daily)
+        self.assertIn("Unlink: [`mail:t3`](https://tix.example/t3?a=1&b=%20) (ABC-1)", daily)
+        self.assertIn("Link: [`mail:t2`](https://tix.example/t2) → [[SMMU]] (same symptom)", daily)
+        self.assertIn("Add anchor: [`ABC-9`](https://tix.example/browse/ABC-9) → [[SMMU]] (ticket)", daily)
+        self.assertIn("Make an issue: please review ([`mail:u1`](https://tix.example/u1))", daily)
+        self.assertIn("[[SMMU]] waits on [`mail:t1`](https://tix.example/t1) and mail:t10, not on mail:t1x.", daily)
+        self.assertIn("mail:t1", w.calls("summary")[0]["args"]["linkable"])
+
+    def test_proposal_opened_before_its_url_was_known_is_linked_later(self):
+        w = self.w
+        w.reply("track", track(links=[{"unit": "mail:t2", "via": "judgment", "reason": "same symptom"}],
+                               anchors=[{"anchor": "ABC-9", "reason": "ticket"}]),
+                track(urls=[{"ref": "mail:t2", "url": "https://tix.example/t2"},
+                            {"ref": "ABC-9", "url": "https://tix.example/browse/ABC-9"}]))
+        w.run(9)
+        self.assertIn("Link: `mail:t2` → [[SMMU]]", w.daily(9))
+        w.run(10, "--refresh", "iss-20261209-01")
+        carried = w.daily(10).split("## Open proposals")[1]
+        self.assertIn("Link: [`mail:t2`](https://tix.example/t2) → [[SMMU]] (same symptom)", carried)
+        self.assertIn("Add anchor: [`ABC-9`](https://tix.example/browse/ABC-9) → [[SMMU]]", carried)
+        self.assertNotIn("](https", json.dumps(w.state()["proposals"]))
+
+    def test_preview_links_the_first_unit(self):
+        w = self.w
+        w.reply("discover", {"active_units": [], "covered": ["mail"], "candidates": [{"title": "Boot", "units": ["mail:c1"]}],
+                             "urls": [{"ref": "mail:c1", "url": "https://tix.example/c1"}]})
+        w.run(9, "--no-create")
+        self.assertIn("- Boot ([`mail:c1`](https://tix.example/c1))", w.daily(9))
+
+    def test_unit_url_stands_in_for_a_missing_message_link(self):
+        w = World(link="")
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("track", track([fact("m1")], urls=[{"ref": "mail:t1", "url": "https://tix.example/t1"}]))
+        w.run(9)
+        self.assertIn("reproduced after resume ([source](https://tix.example/t1)) <!--ref:", w.note("Issues/SMMU.md"))
+
+    def test_url_is_remembered_across_runs(self):
+        w = self.w
+        w.reply("track", track(urls=[{"ref": "mail:t1", "url": "https://tix.example/t1"}]), track())
+        w.run(9)
+        w.reply("summary", {"paragraphs": ["iss-20261209-01 waits on mail:t1."]})
+        w.run(10)
+        self.assertIn("waits on [`mail:t1`](https://tix.example/t1).", w.daily(10))
+
+    def test_unsafe_urls_and_refs_are_dropped(self):
+        w = self.w
+        bad = ["javascript:alert(1)", "https://e.example/a)b", "https://e.example/a b", "https://e.example/[x]",
+               "https://e.example/`x`", "https://e.example/" + "a" * 600, "ftp://e.example/x"]
+        w.reply("track", track(links=[{"unit": "mail:t3", "via": "anchor"}],
+                               urls=[{"ref": "mail:t3", "url": u} for u in bad]
+                               + [{"ref": "mail:t1](https://e.example)", "url": "https://e.example/ok"}]))
+        w.run(9)
+        self.assertNotIn("e.example", w.daily(9))
+        self.assertIn("newly linked: `mail:t3`", w.daily(9))
+        self.assertNotIn("e.example", json.dumps(w.state()))
 
 
 class AgentVaultRunTest(unittest.TestCase):

@@ -4,7 +4,7 @@ Date: 2026-12-09
 
 ## Status
 
-Accepted
+Accepted. Link rule amended by [ADR 0002](0002-issue-tracker-links-from-agent-reported-urls.md).
 
 ## Context
 

@@ -15,6 +15,8 @@ from .vault import VaultError
 
 _ID_RE = re.compile(r"iss-\d{8}-\d{2}")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣_.@:+=,;~$%&/-]+")
+# No quotes, brackets, parentheses, spaces, `|` or `^`: the URL must stay inert inside a markdown link.
+_URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#@!$&*+,;=%-]+")
 _FRONT_KEYS = (
     "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
     "blocked_since", "waiting_on_me", "waiting_on_others", "next_due",
@@ -393,6 +395,7 @@ class Runner:
             self.ops.append(f"discovery failed: {e}")
             self.track_all = True
             return
+        self.record_urls(out.get("urls", []))
         owner = {u: i for i in self.issues.values() for u in i.note.get_list("threads")}
         saved = True
         for row in out["active_units"]:
@@ -459,7 +462,7 @@ class Runner:
                 queue.append({"title": title, "summary": c.get("summary", ""), "units": units,
                               "anchors": [sanitize_line(a) for a in c.get("anchors", []) if sanitize_line(a)]})
         if not create:
-            self.preview = [f"{q['title']} (`{q['units'][0]}`)" for q in queue]
+            self.preview = [f"{q['title']} ({self.ref_md(q['units'][0])})" for q in queue]
             return True
         day = self.state.day(self.today)
         room = self.lim["candidate_cap"] - day.get("_created", 0)
@@ -537,6 +540,7 @@ class Runner:
 
     def apply_track(self, issue, out):
         note = issue.note
+        self.record_urls(out.get("urls", []))
         for l in out.get("links", []):
             if self._linkable(issue, l["unit"]):
                 self.offer_link(issue, l["unit"], l["via"], l.get("reason", ""))
@@ -588,12 +592,32 @@ class Runner:
             self.state.propose("close", issue.id, "", f"{self.L['p_close']}: [[{issue.stem}]] ({sanitize_line(close.get('reason', ''))})", self.today)
 
     def _link(self, unit, message_id):
+        """Source link for a timeline line: the message when the provider can address it, else the unit's known URL."""
         provider, unit_id = unit.split(":", 1)
         template = self.providers[provider]["link_template"]
-        if not template:
-            return ""
-        url = template.replace("{unit_id}", quote(unit_id, safe="")).replace("{message_id}", quote(message_id, safe=""))
-        return f" ([{self.L['source']}]({url}))"
+        if template:
+            url = template.replace("{unit_id}", quote(unit_id, safe="")).replace("{message_id}", quote(message_id, safe=""))
+        else:
+            url = self.state.data["urls"].get(unit)
+        return f" ([{self.L['source']}]({url}))" if url else ""
+
+    def record_urls(self, rows):
+        """Keep the URL an agent saw for a unit or an anchor. It comes from tool output, so only an inert http(s) URL is kept."""
+        for r in rows:
+            ref, url = r.get("ref", ""), r.get("url", "")
+            if not (self.valid_unit(ref) or 0 < len(ref) <= 40 and sanitize_line(ref) == ref):
+                continue
+            if len(url) <= 500 and _URL_RE.fullmatch(url) and "%%" not in url:
+                self.state.data["urls"][ref] = url
+
+    def ref_md(self, ref):
+        url = self.state.data["urls"].get(ref)
+        return f"[`{ref}`]({url})" if url else f"`{ref}`"
+
+    def linkable(self):
+        """Units and anchors of known issues that have a URL - the only refs the summary may turn into links."""
+        refs = {r for i in self.issues.values() for r in i.note.get_list("threads") + i.note.get_list("anchors")}
+        return sorted(refs & set(self.state.data["urls"]))
 
     def close_pending(self):
         for issue in self.issues.values():
@@ -647,15 +671,26 @@ class Runner:
             **self.common_args(), "changes": changes, "recent_summaries": recent,
             "metrics": [dict(zip(("issue", "status", "quiet_days", "blocked_days", "waiting_on_me", "waiting_on_others", "due_in_days"), r))
                         for r in daily.metrics_rows(self.issues.values(), self.today)],
-            "incomplete": self.incomplete, "incomplete_label": self.L["incomplete"],
+            "incomplete": self.incomplete, "incomplete_label": self.L["incomplete"], "linkable": self.linkable(),
         }
         try:
-            text = sanitize_block(self.claude.call("summary", args, schemas.SUMMARY)["summary_md"])
+            out = self.claude.call("summary", args, schemas.SUMMARY)
         except AgentError as e:
             self.ops.append(f"summary failed: {e}")
             day["_summary"] = ""
             return
-        day["_summary"] = _ID_RE.sub(lambda m: f"[[{self.issues[m.group()].stem}]]" if m.group() in self.issues else m.group(), text)
+        # Each paragraph is flattened to one line - sanitize_block drops blank lines, so paragraphs are joined here.
+        paragraphs = [sanitize_block(" ".join(str(p).split())) for p in out["paragraphs"]]
+        text = "\n\n".join(p for p in paragraphs if p)
+        refs = "|".join(map(re.escape, sorted(args["linkable"], key=len, reverse=True)))
+        # One pass, so nothing written is scanned again: a ref must not match inside a wikilink, nor an id inside a URL.
+        pattern = rf"(?P<id>{_ID_RE.pattern})" + (rf"|(?<![\w:/.-])(?P<ref>{refs})(?![\w:/-]|\.\w)" if refs else "")
+
+        def link(m):
+            if m.lastgroup == "ref":
+                return self.ref_md(m.group())
+            return f"[[{self.issues[m.group()].stem}]]" if m.group() in self.issues else m.group()
+        day["_summary"] = re.sub(pattern, link, text)
 
     def write_daily(self):
         path = f"Daily/{self.today.isoformat()}.md"
@@ -663,14 +698,16 @@ class Runner:
         slow = sorted(self.claude.calls, key=lambda c: -c[1])[:3]
         ops = [sanitize_line(o) for o in self.ops] + [f"{len(self.claude.calls)} agent calls, {sum(c[1] for c in self.claude.calls):.0f}s total"
                           + "".join(f"; {t} {s:.0f}s" for t, s, _ in slow)]
-        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, ops, summary, self.preview)
+        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, ops, summary, self.preview, self.ref_md)
         old = self.dailies.get(path, "")
+        key = self.cfg["vault"]["modified_key"]
+        new_front = self.front() or (key and f"{key}:")
         front = old.split("\n---\n", 1)[0] + "\n---\n" if old.startswith("---\n") and "\n---\n" in old else (
-            f"---\n{self.front()}\n---\n" if self.front() else "")
+            f"---\n{new_front}\n---\n" if new_front else "")
         text = front + body
-        if front and self.cfg["vault"]["modified_key"]:
+        if front and key:
             note = Note(text)
-            note.set(self.cfg["vault"]["modified_key"], self.now.strftime(self.cfg["vault"]["modified_format"]))
+            note.set(key, self.now.strftime(self.cfg["vault"]["modified_format"]))
             text = note.render()
         self.put(path, text)
 
