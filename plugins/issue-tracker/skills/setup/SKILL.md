@@ -16,6 +16,8 @@ If the user passed `--uninstall`, run `RUN timer remove`, say the timer is gone 
 
 Run `RUN install`. It copies the runner into the data directory and creates `config.toml` from the template when none exists. If `config.toml` already existed, read it and treat the rest as an update: keep what is there, ask only about what the user wants to change, and skip finished steps.
 
+On an update, settle the notes the user wrote before it. Run `RUN migrate`: it lists tracked issues whose memo or struck timeline lines were never applied. If the list is empty, go on. If it has at most `limits.migrate_cap` entries (default 5), run `RUN migrate --all`. Otherwise show each one (title, status, the first memo line) and ask whether to apply all of them, some, or none, then run `RUN migrate --all`, `RUN migrate --apply <id> ...` or `RUN migrate --none`. Each applied issue is re-tracked once, about a minute each: offer to do it now with `RUN run --refresh`, or leave it to the next scheduled run.
+
 ## 2. Vault
 
 Find out how the tracker reaches the user's notes.

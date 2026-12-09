@@ -12,7 +12,7 @@ from . import __version__, daily, schemas
 from .agent import AgentError
 from .config import STATUSES
 from .notes import Note, sanitize_block, sanitize_line
-from .state import parse_decisions, weekdays_between, windows
+from .state import State, parse_decisions, weekdays_between, windows
 from .vault import VaultError
 
 _ID_RE = re.compile(r"iss-\d{8}-\d{2}")
@@ -152,7 +152,6 @@ class Runner:
         for issue in list(self.issues.values()):
             self._user_status_change(issue)
             self._user_edits(issue)
-        self._migrate()
 
     def _index(self, path, text):
         try:
@@ -248,7 +247,10 @@ class Runner:
             rec["backfill"] = sorted(set(rec.get("backfill", [])) | set(added))
 
     def _migrate(self):
-        """Apply pre-baseline edits at once when few; past limits.migrate_cap let the user pick through proposals."""
+        """Apply pre-baseline edits at once when few; past limits.migrate_cap let the user pick through proposals.
+
+        setup normally settles this first through `migrate`; this covers an update that skipped that step.
+        """
         if len(self.migrating) <= self.lim["migrate_cap"]:
             for issue in self.migrating:
                 self.state.issue(issue.id)["edited"] = True
@@ -262,11 +264,39 @@ class Runner:
             self.state.issue(issue.id)["edited"] = True
             self.targets.add(issue.id)
 
+    def _baseline(self, issue):
+        """From what is on disk, so a change the runner failed to save never reads as the user's."""
+        saved = Note(issue.original) if issue.original else issue.note
+        return {"fp": self._fingerprint(saved), "threads": saved.get_list("threads")}
+
     def remember(self):
-        """Baseline for _user_edits from what is on disk, so a change the runner failed to save never reads as the user's."""
         for issue in self.issues.values():
-            saved = Note(issue.original) if issue.original else issue.note
-            self.state.issue(issue.id)["seen"] = {"fp": self._fingerprint(saved), "threads": saved.get_list("threads")}
+            self.state.issue(issue.id)["seen"] = self._baseline(issue)
+
+    def pending_migration(self):
+        """Issues waiting for the user's migration choice, as load() found them."""
+        return [{"id": i.id, "title": i.note.get("title"), "status": i.status,
+                 "memo": i.note.section(self.L["memo"]).strip()[:300],
+                 "struck_lines": sum("~~" in l for l in i.note.section(self.L["timeline"]).split("\n"))}
+                for i in self.migrating]
+
+    def migrate(self, chosen):
+        """Flag the chosen pending issues for re-tracking and baseline every pending one. Returns (chosen, pending) counts.
+
+        Writes these keys into the state on disk and nothing else: what load() did besides is left for the next run to do.
+        """
+        pending = {i.id: i for i in self.migrating}
+        unknown = sorted(set(chosen) - set(pending))
+        if unknown:
+            raise EditError(f"not waiting for migration: {', '.join(unknown)}")
+        state = State(self.state.path)
+        for iid, issue in pending.items():
+            rec = state.issue(iid)
+            rec["seen"] = self._baseline(issue)
+            if iid in chosen:
+                rec["edited"] = True
+        state.save()
+        return len(set(chosen)), len(pending)
 
     def _retire(self, issue_id, *kinds):
         """The user settled it by editing the note - a proposal still asking would act on a stale question."""
@@ -930,6 +960,7 @@ class Runner:
             self.apply_edit(*edit)
             if not self.save(self.issues[edit[0]]):
                 raise VaultError(self.ops[-1])
+        self._migrate()
         self.read_decisions()
         self.apply_decisions()
         for issue in self.issues.values():

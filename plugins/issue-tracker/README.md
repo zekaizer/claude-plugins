@@ -51,6 +51,7 @@ Configuration and state live in the plugin data directory (`~/.claude/plugins/da
 | `RUN run --no-create` | Lists candidate issues without creating notes |
 | `RUN issues [ISSUE_ID]` | Lists issues as JSON, or shows one in full |
 | `RUN edit ISSUE_ID [--dry-run] < patch.json` | Applies a patch to one issue and re-tracks it; `--dry-run` prints the diff |
+| `RUN migrate [--all \| --none \| --apply ISSUE_ID ...]` | After an update, lists issues whose earlier notes were never applied, or records which to apply |
 | `RUN probe vault` / `RUN probe <provider>` | Tests one piece with real run flags |
 | `RUN timer install` / `remove` / `status` | Manages the systemd user timer |
 | `RUN doctor` | Checks the installation |

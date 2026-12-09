@@ -1115,6 +1115,76 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(len(w.calls()), calls)
 
 
+class MigrateCommandTest(unittest.TestCase):
+    """setup asks the user which pre-update notes to apply; `migrate` lists them and records the choice."""
+
+    def setUp(self):
+        w = self.w = World()
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.issue("Boot", extra="threads:\n  - mail:t2\n")
+        w.write("Issues/Quiet.md", "---\ntitle: quiet\nstatus: active\nthreads:\n  - mail:q1\n---\n\n## Memo\n")
+        w.write("Issues/Paused.md", "---\ntitle: p\nstatus: paused\n---\n\n## Memo\nold note\n")
+        w.run(9)
+        state = w.state()
+        for rec in state["issues"].values():
+            rec.pop("seen", None)
+        (w.home / "state.json").write_text(json.dumps(state))
+        self.ids = {stem: re.search(r"^id: (iss-\S+)", w.note(f"Issues/{stem}.md"), re.M).group(1) for stem in ("SMMU", "Boot")}
+        self.tracked = len(w.calls("track"))
+
+    def test_lists_tracked_issues_holding_notes(self):
+        w = self.w
+        self.assertEqual(w.cli("migrate"), 0, w.err)
+        rows = json.loads(w.out)
+        self.assertEqual(sorted(r["id"] for r in rows), sorted(self.ids.values()))
+        self.assertEqual({r["memo"] for r in rows}, {"mine"})
+        self.assertEqual(w.cli("migrate"), 0)
+        self.assertEqual(len(json.loads(w.out)), 2)
+
+    def test_apply_some_and_baseline_the_rest(self):
+        w = self.w
+        self.assertEqual(w.cli("migrate", "--apply", self.ids["SMMU"]), 0, w.err)
+        self.assertIn("1 of 2", w.out)
+        self.assertEqual(w.cli("migrate"), 0)
+        self.assertEqual(json.loads(w.out), [])
+        w.run(10, "--refresh")
+        calls = w.calls("track")[self.tracked:]
+        self.assertEqual([c["args"]["issue"]["id"] for c in calls], [self.ids["SMMU"]])
+        self.assertTrue(calls[0]["args"]["issue"]["user_edited"])
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), self.tracked + 1)
+        self.assertNotIn("before the update", w.daily(11))
+
+    def test_none_and_all(self):
+        w = self.w
+        self.assertEqual(w.cli("migrate", "--none"), 0, w.err)
+        w.run(10)
+        self.assertEqual(len(w.calls("track")), self.tracked)
+        self.assertNotIn("before the update", w.daily(10))
+
+    def test_all_flags_every_pending_issue(self):
+        w = self.w
+        self.assertEqual(w.cli("migrate", "--all"), 0, w.err)
+        w.run(10)
+        ids = {c["args"]["issue"]["id"] for c in w.calls("track")[self.tracked:]}
+        self.assertEqual(ids, set(self.ids.values()))
+
+    def test_unknown_id_is_refused(self):
+        w = self.w
+        state = w.state()
+        self.assertEqual(w.cli("migrate", "--apply", "iss-20991231-01"), 3)
+        self.assertEqual(w.state(), state)
+
+    def test_records_only_its_own_choice(self):
+        w = self.w
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", "status: closed"))
+        self.assertEqual(w.cli("migrate", "--none"), 0, w.err)
+        w.run(10)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("closed: 2026-12-10", note)
+        self.assertIn("## Closing summary", note)
+
+
 class AgentVaultRunTest(unittest.TestCase):
     def test_full_run_through_a_vault_agent(self):
         w = World("agent")

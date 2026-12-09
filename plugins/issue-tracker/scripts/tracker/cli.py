@@ -101,6 +101,20 @@ def cmd_issues(home, a):
     return with_runner(home, a, True, body, lock=False)
 
 
+def cmd_migrate(home, a):
+    """After an update: list issues holding notes written before it, or record which of them to apply."""
+    def body(runner, _now):
+        runner.load()
+        if not (a.apply or a.all or a.none):
+            print(json.dumps(runner.pending_migration(), ensure_ascii=False, indent=1))
+            return 0
+        chosen = [i.id for i in runner.migrating] if a.all else (a.apply or [])
+        n, total = runner.migrate(chosen)
+        print(f"{n} of {total} issues will be re-tracked with their notes on the next run or a bare refresh")
+        return 0
+    return with_runner(home, a, True, body)
+
+
 def cmd_edit(home, a):
     """Apply a JSON patch from stdin to one issue and retrack it; --dry-run prints the diff instead."""
     try:
@@ -281,6 +295,12 @@ def main(argv=None):
     edit.add_argument("issue", metavar="ISSUE_ID")
     edit.add_argument("--dry-run", action="store_true", help="print the diff, write nothing")
     edit.add_argument("--now", help=argparse.SUPPRESS)
+    migrate = sub.add_parser("migrate", help="after an update, list or choose issues whose earlier notes to apply")
+    choice = migrate.add_mutually_exclusive_group()
+    choice.add_argument("--apply", nargs="+", metavar="ISSUE_ID", help="apply these; baseline the rest")
+    choice.add_argument("--all", action="store_true", help="apply every listed issue")
+    choice.add_argument("--none", action="store_true", help="apply none; baseline them all")
+    migrate.add_argument("--now", help=argparse.SUPPRESS)
     sub.add_parser("install", help="copy the runner into --home")
     timer = sub.add_parser("timer", help="manage the systemd user timer")
     timer.add_argument("action", choices=["install", "remove", "status"])
