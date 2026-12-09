@@ -27,7 +27,7 @@ class World:
     """A vault, a data directory and a scripted claude."""
 
     def __init__(self, vault_mode="dir", chunk_hours=100000, front="tags: [issue-tracker]\\ncreated: {now}",
-                 link="https://mail.example/t/{unit_id}#m={message_id}"):
+                 link="https://mail.example/t/{unit_id}#m={message_id}", modified_key='modified_key = "modified"\n'):
         self.tmp = Path(tempfile.mkdtemp())
         self.home, self.vault, self.fake = self.tmp / "home", self.tmp / "vault", self.tmp / "fake"
         for d in (self.home / "guides", self.vault / "Tracker" / "Issues", self.fake):
@@ -38,7 +38,7 @@ class World:
         if vault_mode == "agent":
             (self.fake / "vault_root").write_text(str(self.vault / "Tracker"))
         (self.home / "config.toml").write_text(
-            f'language = "en"\n[claude]\nbin = "{FAKE}"\n[vault]\n{vault}\nmodified_key = "modified"\n'
+            f'language = "en"\n[claude]\nbin = "{FAKE}"\n[vault]\n{vault}\n{modified_key}'
             f'note_frontmatter = "{front}"\n'
             f'[limits]\ncandidate_cap = 1\nwindow_chunk_hours = {chunk_hours}\n'
             '[[providers]]\nname = "mail"\nguide = "guides/mail.md"\ntools = ["mcp__mail__search"]\n'
@@ -441,6 +441,11 @@ class ResilienceTest(unittest.TestCase):
         self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 06:30\n---\n# Issue tracker 2026-12-09"), w.daily(9))
         w.run(9, "--refresh", hour=12)
         self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 12:30\n---\n# Issue tracker"), w.daily(9))
+
+    def test_daily_note_is_stamped_by_default(self):
+        w = World(front="", modified_key="")
+        w.run(9)
+        self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 06:30\n---\n"), w.daily(9))
 
     def test_same_day_rerun_keeps_the_morning_changes(self):
         w = self.w

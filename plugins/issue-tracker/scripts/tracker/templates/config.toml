@@ -17,7 +17,7 @@ path = ""                       # dir mode: the vault folder
 tracker_dir = "Tracker"         # everything the tracker writes lives under this folder
 guide = "guides/vault.md"       # agent mode: how to list, read and write notes with `tools`
 tools = []                      # agent mode: allow rules for the vault agent only
-modified_key = ""               # frontmatter key to stamp on every write, e.g. "modified"
+modified_key = "modified"       # frontmatter key to stamp on every write; "" to stamp nothing
 modified_format = "%Y-%m-%d %H:%M"
 note_frontmatter = ""           # extra frontmatter for new notes; {now} expands to the current time
 

@@ -8,7 +8,7 @@ DEFAULTS = {
     "claude": {"bin": "claude", "model": "", "args": [], "env": {}},
     "vault": {
         "mode": "dir", "path": "", "tracker_dir": "Tracker", "guide": "guides/vault.md", "tools": [],
-        "modified_key": "", "modified_format": "%Y-%m-%d %H:%M",
+        "modified_key": "modified", "modified_format": "%Y-%m-%d %H:%M",
     },
     "schedule": {"days": ["mon", "tue", "wed", "thu", "fri"], "time": "06:30"},
     "limits": {
