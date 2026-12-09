@@ -89,6 +89,8 @@ class Runner:
         self.incomplete = False
         self.preview = []
         self.plan = []
+        self.registered = set()
+        self.migrating = []
 
     # ---- vault helpers
 
@@ -150,6 +152,7 @@ class Runner:
         for issue in list(self.issues.values()):
             self._user_status_change(issue)
             self._user_edits(issue)
+        self._migrate()
 
     def _index(self, path, text):
         try:
@@ -186,6 +189,7 @@ class Runner:
         note.set("opened", self.today.isoformat())
         self._fill(note)
         self.state.issue(note.get("id"))["force"] = True
+        self.registered.add(note.get("id"))
 
     def _fill(self, note):
         for key in _FRONT_KEYS:
@@ -225,17 +229,38 @@ class Runner:
     def _user_edits(self, issue):
         """Flag an issue changed since the runner last left it, and backfill threads the user added.
 
-        With no baseline yet (first run of this version) only remember() records one - flagging would retrack every issue.
+        With no baseline yet (first run of this version) a tracked issue holding a memo or struck lines goes to _migrate -
+        those edits predate the baseline and were never applied; flagging every issue would retrack them all.
+        A note registered in this run is new, not upgraded: its first tracking already reads everything.
         """
         rec, note = self.state.issue(issue.id), issue.note
         seen = rec.get("seen")
         if not seen:
+            struck = any("~~" in l for l in note.section(self.L["timeline"]).split("\n"))
+            touched = note.section(self.L["memo"]).strip() or struck
+            if issue.id not in self.registered and touched and issue.status in ("active", "candidate"):
+                self.migrating.append(issue)
             return
         if seen["fp"] != self._fingerprint(note):
             rec["edited"] = True
         added = [u for u in note.get_list("threads") if u not in seen["threads"] and self.valid_unit(u)]
         if added:
             rec["backfill"] = sorted(set(rec.get("backfill", [])) | set(added))
+
+    def _migrate(self):
+        """Apply pre-baseline edits at once when few; past limits.migrate_cap let the user pick through proposals."""
+        if len(self.migrating) <= self.lim["migrate_cap"]:
+            for issue in self.migrating:
+                self.state.issue(issue.id)["edited"] = True
+            return
+        for issue in self.migrating:
+            self.state.propose("migrate", issue.id, "", f"{self.L['p_migrate']}: [[{issue.stem}]]", self.today)
+        self.ops.append(f"{len(self.migrating)} issues hold notes written before the update; tick the ones to apply")
+
+    def _apply_migrate(self, issue, _target, yes):
+        if yes:
+            self.state.issue(issue.id)["edited"] = True
+            self.targets.add(issue.id)
 
     def remember(self):
         """Baseline for _user_edits, taken after the runner's own changes so they never read as the user's."""

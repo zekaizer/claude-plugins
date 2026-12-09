@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -30,7 +31,7 @@ class World:
     """A vault, a data directory and a scripted claude."""
 
     def __init__(self, vault_mode="dir", chunk_hours=100000, front="tags: [issue-tracker]\\ncreated: {now}",
-                 link="https://mail.example/t/{unit_id}#m={message_id}", modified_key='modified_key = "modified"\n'):
+                 link="https://mail.example/t/{unit_id}#m={message_id}", modified_key='modified_key = "modified"\n', migrate_cap=5):
         self.tmp = Path(tempfile.mkdtemp())
         self.home, self.vault, self.fake = self.tmp / "home", self.tmp / "vault", self.tmp / "fake"
         for d in (self.home / "guides", self.vault / "Tracker" / "Issues", self.fake):
@@ -43,7 +44,7 @@ class World:
         (self.home / "config.toml").write_text(
             f'language = "en"\n[claude]\nbin = "{FAKE}"\n[vault]\n{vault}\n{modified_key}'
             f'note_frontmatter = "{front}"\n'
-            f'[limits]\ncandidate_cap = 1\nwindow_chunk_hours = {chunk_hours}\n'
+            f'[limits]\ncandidate_cap = 1\nwindow_chunk_hours = {chunk_hours}\nmigrate_cap = {migrate_cap}\n'
             '[[providers]]\nname = "mail"\nguide = "guides/mail.md"\ntools = ["mcp__mail__search"]\n'
             f'link_template = "{link}"\n')
         self.reply("check", CHECK_OK)
@@ -769,17 +770,59 @@ class UserEditTest(unittest.TestCase):
         w.run(14)
         self.assertEqual(len(w.calls("track")), 4)
 
-    def test_first_run_after_upgrade_only_records_a_baseline(self):
-        w = self.w
-        state = w.state()
+    def drop_baseline(self):
+        state = self.w.state()
         for rec in state["issues"].values():
             rec.pop("seen", None)
-        (w.home / "state.json").write_text(json.dumps(state))
+        (self.w.home / "state.json").write_text(json.dumps(state))
+
+    def test_first_run_after_upgrade_retracks_only_issues_the_user_touched(self):
+        w = self.w
+        w.write("Issues/Quiet.md", "---\ntitle: quiet\nstatus: active\nthreads:\n  - mail:q1\n---\n\n## Memo\n")
         w.run(10)
-        self.assertEqual(len(w.calls("track")), 1)
-        self.edit("mine", "now edited")
+        tracked = len(w.calls("track"))
+        self.drop_baseline()
         w.run(11)
-        self.assertEqual(len(w.calls("track")), 2)
+        upgraded = w.calls("track")[tracked:]
+        self.assertEqual([c["args"]["issue"]["id"] for c in upgraded], ["iss-20261209-01"])
+        self.assertTrue(upgraded[0]["args"]["issue"]["user_edited"])
+        w.run(14)
+        self.assertEqual(len(w.calls("track")), tracked + 1)
+
+    def test_too_many_pre_upgrade_memos_ask_which_to_apply(self):
+        w = World(migrate_cap=1)
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.issue("Boot", extra="threads:\n  - mail:t2\n")
+        w.write("Issues/Paused.md", "---\ntitle: p\nstatus: paused\n---\n\n## Memo\nold note\n")
+        w.run(9)
+        tracked = len(w.calls("track"))
+        self.w = w
+        self.drop_baseline()
+        w.run(10)
+        self.assertEqual(len(w.calls("track")), tracked)
+        daily = w.daily(10)
+        self.assertIn("Apply notes written before the update: [[Boot]]", daily)
+        self.assertIn("Apply notes written before the update: [[SMMU]]", daily)
+        self.assertNotIn("[[Paused]]", daily)
+        self.assertIn("2 issues hold notes written before the update", daily)
+        sid = re.search(r"^id: (iss-\S+)", w.note("Issues/SMMU.md"), re.M).group(1)
+        w.check(10, proposal_id("migrate", sid, ""))
+        w.run(10, "--refresh", hour=12)
+        calls = w.calls("track")[tracked:]
+        self.assertEqual([c["args"]["issue"]["id"] for c in calls], [sid])
+        self.assertTrue(calls[0]["args"]["issue"]["user_edited"])
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), tracked + 1)
+
+    def test_first_run_after_upgrade_counts_struck_lines(self):
+        w = self.w
+        w.reply("track", track([fact("m1")]))
+        w.run(10, "--refresh", "iss-20261209-01")
+        self.edit("mine", "")
+        self.edit("- [status] reproduced", "- ~~[status] reproduced~~")
+        self.drop_baseline()
+        w.run(11)
+        self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
 
 
 class EditCommandTest(unittest.TestCase):

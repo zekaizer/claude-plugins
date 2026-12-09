@@ -14,7 +14,7 @@ DEFAULTS = {
     "limits": {
         "candidate_cap": 3, "candidate_ttl_days": 7, "proposal_ttl_days": 10, "overlap_hours": 6,
         "backfill_days": 14, "window_chunk_hours": 336, "close_idle_days": 14, "stale_hours": 12,
-        "instructions_max_chars": 2000, "max_turns": 40, "call_timeout_min": 15,
+        "instructions_max_chars": 2000, "max_turns": 40, "call_timeout_min": 15, "migrate_cap": 5,
     },
     "providers": [],
     "exclude": {"units": [], "people": [], "keywords": []},
@@ -31,7 +31,7 @@ LABELS = {
         "col_me": "나를 기다림", "col_others": "남을 기다림", "col_due": "기한까지(일)",
         "incomplete": "결과 불완전", "summary_failed": "요약 생성 실패", "new_link": "새로 연결됨",
         "p_link": "연결 제안", "p_unlink": "연결 해제", "p_anchor": "앵커 제안", "p_candidate": "이슈로 승격",
-        "p_close": "종료 제안", "p_reopen": "재개 제안", "p_file": "이슈로 만들기",
+        "p_close": "종료 제안", "p_reopen": "재개 제안", "p_file": "이슈로 만들기", "p_migrate": "업데이트 전 메모 반영",
         "idle": "{days}일간 무소식", "language_name": "Korean",
     },
     "en": {
@@ -44,7 +44,7 @@ LABELS = {
         "col_me": "Waiting on me", "col_others": "Waiting on others", "col_due": "Due in (d)",
         "incomplete": "Results incomplete", "summary_failed": "Summary failed", "new_link": "newly linked",
         "p_link": "Link", "p_unlink": "Unlink", "p_anchor": "Add anchor", "p_candidate": "Promote to issue",
-        "p_close": "Close", "p_reopen": "Reopen", "p_file": "Make an issue",
+        "p_close": "Close", "p_reopen": "Reopen", "p_file": "Make an issue", "p_migrate": "Apply notes written before the update",
         "idle": "quiet for {days} days", "language_name": "English",
     },
 }
