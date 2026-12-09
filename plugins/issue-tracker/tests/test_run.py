@@ -970,6 +970,14 @@ class EditCommandTest(unittest.TestCase):
         w.run(14)
         self.assertEqual(w.calls("track")[-1]["args"]["issue"]["id"], "iss-20261210-01")
 
+    def test_unreadable_hand_written_due_falls_back_to_next_due(self):
+        w = self.w
+        w.reply("track", track(next_due="2026-12-13"))
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("due:", "due: soon", 1) if "\ndue:" in w.note("Issues/SMMU.md")
+                else w.note("Issues/SMMU.md").replace("next_due:", "due: soon\nnext_due:"))
+        w.run(10, "--refresh", self.ID)
+        self.assertIn("| [[SMMU]] | active | 2 |  | 0 | 0 | 3 |", w.daily(10))
+
     def test_paused_issue_edited_by_hand_keeps_its_flag_through_an_edit(self):
         w = self.w
         w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", "status: paused").replace("mine", "by hand"))

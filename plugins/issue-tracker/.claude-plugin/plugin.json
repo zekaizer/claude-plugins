@@ -1,6 +1,6 @@
 {
   "name": "issue-tracker",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "Tracks issues across your message sources and writes a daily note to your vault before work.",
   "author": {
     "name": "Luke Lee"
