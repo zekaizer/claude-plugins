@@ -1088,11 +1088,12 @@ class GuideNoteTest(unittest.TestCase):
 
     def test_a_note_of_the_users_by_that_name_is_left_alone(self):
         w = World()
-        for mine in ("no frontmatter, my team guide", "---\ntags: [mine]\n---\nmy team guide"):
+        for day, mine in enumerate(("", "no frontmatter, my team guide", "---\ntags: [mine]\n---\nmy team guide"), 9):
             w.write("Guide.md", mine)
-            w.run(9)
+            w.run(day)
             self.assertEqual(w.note("Guide.md"), mine)
-            self.assertIn("Guide.md: a note of yours has this name", w.daily(9))
+        self.assertIn("Guide.md: a note of yours has this name", w.daily(9))
+        self.assertNotIn("Guide.md", w.daily(10))
         (w.vault / "Tracker" / "Guide.md").unlink()
         w.run(10)
         self.assertIn(f"guide_version: {__version__}", w.note("Guide.md"))

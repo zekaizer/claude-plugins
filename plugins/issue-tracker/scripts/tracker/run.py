@@ -142,7 +142,7 @@ class Runner:
         daily_paths = sorted(p for p in paths if p.startswith("Daily/"))[-14:]
         extra = [p for p in (self.L["instructions"], self.L["guide_note"]) if p in paths]
         texts = self.vault.read(issue_paths + daily_paths + extra)
-        self.guide_note = texts.get(self.L["guide_note"], "")
+        self.guide_note = texts.get(self.L["guide_note"]) if self.L["guide_note"] in paths else None
         cap = self.lim["instructions_max_chars"]
         self.instructions = texts.get(self.L["instructions"], "")
         if len(self.instructions) > cap:
@@ -915,13 +915,15 @@ class Runner:
 
         Only a note carrying guide_version is the runner's; any other note by that name is the user's and stays.
         """
-        if self.guide_note:
+        if self.guide_note is not None:
             try:
                 note = Note(self.guide_note)
             except ValueError:
                 note = None
             if not note or not note.has("guide_version"):
-                self.ops.append(f"{self.L['guide_note']}: a note of yours has this name, so the usage guide was not written; rename it to get the guide")
+                if self.state.data.get("guide_skipped") != __version__:
+                    self.state.data["guide_skipped"] = __version__
+                    self.ops.append(f"{self.L['guide_note']}: a note of yours has this name, so the usage guide was not written; rename it to get the guide")
                 return
             if note.get("guide_version") == __version__:
                 return
