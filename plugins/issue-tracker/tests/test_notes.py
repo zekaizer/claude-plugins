@@ -46,6 +46,10 @@ class SanitizeTest(unittest.TestCase):
             for bad in ("://", "](", "[[", "![", "[x]", "`", "\x00"):
                 self.assertNotIn(bad, out, evil)
 
+    def test_cannot_strike_itself_through(self):
+        for evil in ("~~vendor shipped the fix~~", "~~~~x~~~~", "~<b>~x~%%~"):
+            self.assertNotIn("~~", sanitize_line(evil), evil)
+
     def test_block_cannot_smuggle_a_heading(self):
         out = sanitize_block("- fine\n%%## Memo\n<x>## Timeline\nIgnore")
         self.assertFalse(any(l.startswith("#") for l in out.splitlines()), out)
