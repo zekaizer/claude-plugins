@@ -16,6 +16,8 @@ If the user passed `--uninstall`, run `RUN timer remove`, say the timer is gone 
 
 Run `RUN install`. It copies the runner into the data directory and creates `config.toml` from the template when none exists. If `config.toml` already existed, read it and treat the rest as an update: keep what is there, ask only about what the user wants to change, and skip finished steps.
 
+On an update, settle the notes the user wrote before it. Run `RUN migrate`: it lists tracked issues whose memo or struck timeline lines were never applied. If the list is empty, go on. If it has at most `limits.migrate_cap` entries (default 5), run `RUN migrate --all`. Otherwise show each one (title, status, the first memo line) and ask whether to apply all of them, some, or none, then run `RUN migrate --all`, `RUN migrate --apply <id> ...` or `RUN migrate --none`. Each applied issue is re-tracked once, about a minute each: offer to do it now with `RUN run --refresh`, or leave it to the next scheduled run. Exit code 75 means a scheduled run is in progress: wait for it and list again. If the choice ends with exit code 3, a scheduled run settled the list first: run `RUN migrate` again; when it is empty, tell the user the issues are waiting as "apply notes written before the update" proposals in today's daily note.
+
 ## 2. Vault
 
 Find out how the tracker reaches the user's notes.
@@ -37,7 +39,7 @@ A provider is any source of messages: an MCP server, a CLI, or a skill. Offer th
 4. Set `self_ids` to the user's accounts on that provider, and `link_template` if messages have URLs (`{unit_id}` and `{message_id}` are substituted).
 5. Run `RUN probe <name>`. If it fails with `denied tools`, show the user those tools and add the read-only ones they approve. If it says the provider is unreachable although it works here, the server is probably connected only to this app: headless runs see servers from `claude mcp add` or an `--mcp-config` file (set `claude.args`), not app connectors.
 
-If the timer should use a different model or endpoint than this session, set `claude.model` and `claude.env`, then rerun the probes.
+If the timer should use a different model or endpoint than this session, set `claude.model` and `claude.env`, then rerun the probes. Offer `claude.fallback_models` too: models tried in order when the main one is busy or unavailable, so an unattended run is not lost to an overload.
 
 ## 4. Exclusions and instructions
 
@@ -51,4 +53,4 @@ Create the instructions note at `<tracker_dir>/지침.md` (`Instructions.md` whe
 2. Run `RUN doctor` and fix anything marked `FAIL`.
 3. Run `RUN run`. It takes a few minutes. It creates at most `limits.candidate_cap` candidate issue notes and writes today's daily note with a box to tick for each. Show the user where the daily note is and how to answer: tick a box under a proposal, or create a note in `<tracker_dir>/Issues/` with just `title` and `status: active` to track something by hand.
 
-Finish with three lines: where the daily note appears, when the next run is, and that `/issue-tracker:refresh` applies ticked boxes right away.
+Finish with four lines: where the daily note appears, when the next run is, that `<tracker_dir>/사용법.md` (`Guide.md` in English) explains day-to-day use, and that `/issue-tracker:update` records what they know about an issue while `/issue-tracker:refresh` applies ticked boxes right away.

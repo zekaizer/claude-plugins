@@ -23,20 +23,9 @@ Each morning a scheduled runner asks Claude to read what changed in your mail, c
 
 ## Daily use
 
-Everything happens in your vault, under `Tracker/` by default.
+Everything happens in your vault, under `Tracker/` by default. The tracker keeps a usage guide there, `사용법.md` or `Guide.md` (the English text is [guide.en.md](scripts/tracker/templates/guide.en.md)): how to read the daily note, answer proposals, correct an issue and what the tracker never touches. It is rewritten when the plugin is updated.
 
-| You do | Result |
-|---|---|
-| Read `Daily/YYYY-MM-DD.md` | Summary, metrics, what changed per issue, proposals |
-| Tick `Approve` or `Reject` under a proposal | Applied on the next run |
-| Create a note in `Issues/` with `title` and `status: active` | Tracked from the next run, with recent history backfilled |
-| Add `threads` or `anchors` to an issue's frontmatter | Those threads, and anything mentioning those keys, are followed |
-| Strike through a wrong timeline line with `~~` | Kept, ignored, never added again |
-| Write in an issue's memo section | Treated as a correction that overrides messages |
-| Change `status` to `paused`, `closed` or `active` | Honoured; closing adds a closing summary |
-| Edit the instructions note (`지침.md` or `Instructions.md`) | Guides what counts as an issue and how the summary reads |
-
-`/issue-tracker:refresh` applies ticked boxes now instead of at the next run. `/issue-tracker:doctor` checks the installation.
+`/issue-tracker:update` records what you tell it about an issue (a correction, status, deadline, exit criteria, ticket or thread): it shows the change as a draft, applies it once you approve, and re-tracks the issue at once. `/issue-tracker:refresh` applies ticked boxes now instead of at the next run. `/issue-tracker:doctor` checks the installation.
 
 ## How it stays safe
 
@@ -52,14 +41,17 @@ Configuration and state live in the plugin data directory (`~/.claude/plugins/da
 
 ## Runner commands
 
-`setup`, `doctor` and `refresh` wrap these. `RUN` is `python3 <data dir>/issue_tracker.py`.
+`setup`, `doctor`, `refresh` and `update` wrap these. `RUN` is `python3 <data dir>/issue_tracker.py`.
 
 | Command | Does |
 |---|---|
 | `RUN run` | The daily run |
 | `RUN run --dry-run` | Calls the agents, writes nothing, prints what it would write |
-| `RUN run --refresh [ISSUE_ID ...]` | Applies checkboxes and tracks the affected issues only |
+| `RUN run --refresh [ISSUE_ID ...]` | Applies checkboxes and tracks the issues they touch plus any named ones; without ids, also issues you edited by hand |
 | `RUN run --no-create` | Lists candidate issues without creating notes |
+| `RUN issues [ISSUE_ID]` | Lists issues as JSON, or shows one in full |
+| `RUN edit ISSUE_ID [--dry-run] < patch.json` | Applies a patch to one issue and re-tracks it; `--dry-run` prints the diff |
+| `RUN migrate [--all \| --none \| --apply ISSUE_ID ...]` | After an update, lists issues whose earlier notes were never applied, or records which to apply |
 | `RUN probe vault` / `RUN probe <provider>` | Tests one piece with real run flags |
 | `RUN timer install` / `remove` / `status` | Manages the systemd user timer |
 | `RUN doctor` | Checks the installation |

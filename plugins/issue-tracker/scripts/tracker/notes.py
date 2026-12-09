@@ -9,7 +9,7 @@ _PLAIN_RE = re.compile(r"^[^\s\[\]{}\"'&*!|>%@`#,?-][^\n]*$")
 def _strip_once(s):
     s = re.sub(r"[\x00-\x1f\x7f]", " ", s)
     s = re.sub(r"<!--.*?-->", " ", s, flags=re.S)
-    s = s.replace("%%", "").replace("`", "'").replace("^", "")
+    s = s.replace("%%", "").replace("`", "'").replace("^", "").replace("~~", "~")
     s = re.sub(r"<[^>]*>", "", s)
     s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)
     s = re.sub(r"[A-Za-z][\w+.-]*://\S*", "", s)
@@ -19,6 +19,8 @@ def _strip_once(s):
 
 def sanitize_line(text):
     """Reduce untrusted text to one inert line - it lands in notes the runner later parses.
+
+    No `~~` survives: a struck timeline line means the user marked it wrong.
 
     Runs to a fixed point - removing one pattern can splice the pieces of another together.
     """

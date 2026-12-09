@@ -1,25 +1,29 @@
 """One tracker run: read the vault, ask the agents, write notes."""
+import hashlib
+import json
 import re
 import traceback
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from . import daily, schemas
+from . import __version__, daily, schemas
 from .agent import AgentError
 from .config import STATUSES
 from .notes import Note, sanitize_block, sanitize_line
-from .state import parse_decisions, weekdays_between, windows
+from .state import State, parse_decisions, weekdays_between, windows
 from .vault import VaultError
 
 _ID_RE = re.compile(r"iss-\d{8}-\d{2}")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣_.@:+=,;~$%&/-]+")
 # No quotes, brackets, parentheses, spaces, `|` or `^`: the URL must stay inert inside a markdown link.
 _URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#@!$&*+,;=%-]+")
+_EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add", "anchors_remove")
+_USER_STATUSES = ("active", "paused", "closed")
 _FRONT_KEYS = (
     "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
-    "blocked_since", "waiting_on_me", "waiting_on_others", "next_due",
+    "blocked_since", "waiting_on_me", "waiting_on_others", "due", "next_due",
 )
 
 
@@ -40,6 +44,25 @@ class Issue:
     @property
     def status(self):
         return self.note.get("status")
+
+
+class EditError(ValueError):
+    """A patch from the update skill was refused; nothing was written."""
+
+
+def _user_line(text):
+    """The user's own text as one line. Links stay; only what could break the note's structure goes."""
+    s = re.sub(r"<!--.*?-->", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(text)), flags=re.S)
+    return " ".join(s.replace("<!--", " ").replace("-->", " ").split())
+
+
+def _struck(note, labels):
+    """Timeline lines the user struck through. Only the text before the source link and ref counts - ids live there."""
+    return [l for l in note.section(labels["timeline"]).split("\n") if "~~" in l.split(" <!--ref:")[0].split(" ([")[0]]
+
+
+def _is_anchor(ref):
+    return isinstance(ref, str) and 0 < len(ref) <= 40 and sanitize_line(ref) == ref
 
 
 def parse_date(value):
@@ -71,6 +94,8 @@ class Runner:
         self.incomplete = False
         self.preview = []
         self.plan = []
+        self.registered = set()
+        self.migrating = []
 
     # ---- vault helpers
 
@@ -115,8 +140,9 @@ class Runner:
         paths = self.vault.list()
         issue_paths = [p for p in paths if p.startswith("Issues/")]
         daily_paths = sorted(p for p in paths if p.startswith("Daily/"))[-14:]
-        instr = [self.L["instructions"]] if self.L["instructions"] in paths else []
-        texts = self.vault.read(issue_paths + daily_paths + instr)
+        extra = [p for p in (self.L["instructions"], self.L["guide_note"]) if p in paths]
+        texts = self.vault.read(issue_paths + daily_paths + extra)
+        self.guide_note = texts.get(self.L["guide_note"]) if self.L["guide_note"] in paths else None
         cap = self.lim["instructions_max_chars"]
         self.instructions = texts.get(self.L["instructions"], "")
         if len(self.instructions) > cap:
@@ -130,6 +156,7 @@ class Runner:
                 self._index(path, texts[path])
         for issue in list(self.issues.values()):
             self._user_status_change(issue)
+            self._user_edits(issue)
 
     def _index(self, path, text):
         try:
@@ -166,6 +193,7 @@ class Runner:
         note.set("opened", self.today.isoformat())
         self._fill(note)
         self.state.issue(note.get("id"))["force"] = True
+        self.registered.add(note.get("id"))
 
     def _fill(self, note):
         for key in _FRONT_KEYS:
@@ -195,6 +223,85 @@ class Runner:
                 note.set("closed", "")
                 self.targets.add(issue.id)
         rec["status"] = status
+
+    def _fingerprint(self, note):
+        """What the user may change that the tracking agent must see: memo, struck lines, exit criteria, anchors, threads."""
+        struck = _struck(note, self.L)
+        parts = [note.section(self.L["memo"]).strip(), struck, note.get("exit_criteria"), note.get_list("anchors"), note.get_list("threads")]
+        return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:16]
+
+    def _user_edits(self, issue):
+        """Flag an issue changed since the runner last left it, and backfill threads the user added.
+
+        With no baseline yet (first run of this version) a tracked issue holding a memo or struck lines goes to _migrate -
+        those edits predate the baseline and were never applied; flagging every issue would retrack them all.
+        A note registered in this run is new, not upgraded: its first tracking already reads everything.
+        """
+        rec, note = self.state.issue(issue.id), issue.note
+        seen = rec.get("seen")
+        if not seen:
+            touched = note.section(self.L["memo"]).strip() or _struck(note, self.L)
+            if issue.id not in self.registered and touched and issue.status in ("active", "candidate"):
+                self.migrating.append(issue)
+            return
+        if seen["fp"] != self._fingerprint(note):
+            rec["edited"] = True
+            self._retire(issue.id, "migrate")
+        added = [u for u in note.get_list("threads") if u not in seen["threads"] and self.valid_unit(u)]
+        if added:
+            rec["backfill"] = sorted(set(rec.get("backfill", [])) | set(added))
+
+    def _migrate(self):
+        """Apply pre-baseline edits at once when few; past limits.migrate_cap let the user pick through proposals.
+
+        setup normally settles this first through `migrate`; this covers an update that skipped that step.
+        """
+        if len(self.migrating) <= self.lim["migrate_cap"]:
+            for issue in self.migrating:
+                self.state.issue(issue.id)["edited"] = True
+            return
+        for issue in self.migrating:
+            self.state.propose("migrate", issue.id, "", f"{self.L['p_migrate']}: [[{issue.stem}]]", self.today)
+        self.ops.append(f"{len(self.migrating)} issues hold notes written before the update; tick the ones to apply")
+
+    def _apply_migrate(self, issue, _target, yes):
+        if yes:
+            self.state.issue(issue.id)["edited"] = True
+            self.targets.add(issue.id)
+
+    def _baseline(self, issue):
+        """From what is on disk, so a change the runner failed to save never reads as the user's."""
+        saved = Note(issue.original) if issue.original else issue.note
+        return {"fp": self._fingerprint(saved), "threads": saved.get_list("threads")}
+
+    def remember(self):
+        for issue in self.issues.values():
+            self.state.issue(issue.id)["seen"] = self._baseline(issue)
+
+    def pending_migration(self):
+        """Issues waiting for the user's migration choice, as load() found them."""
+        return [{"id": i.id, "title": i.note.get("title"), "status": i.status,
+                 "memo": i.note.section(self.L["memo"]).strip()[:300],
+                 "struck_lines": len(_struck(i.note, self.L))}
+                for i in self.migrating]
+
+    def migrate(self, chosen):
+        """Flag the chosen pending issues for re-tracking and baseline every pending one. Returns (chosen, pending) counts.
+
+        Writes these keys into the state on disk and nothing else: what load() did besides is left for the next run to do.
+        """
+        pending = {i.id: i for i in self.migrating}
+        unknown = sorted(set(chosen) - set(pending))
+        if unknown:
+            raise EditError(f"not waiting for migration: {', '.join(unknown)}")
+        state = State(self.state.path)
+        for iid, issue in pending.items():
+            rec = state.issue(iid)
+            rec["seen"] = self._baseline(issue)
+            if iid in chosen:
+                rec["edited"] = True
+        state.save()
+        return len(set(chosen)), len(pending)
 
     def _retire(self, issue_id, *kinds):
         """The user settled it by editing the note - a proposal still asking would act on a stale question."""
@@ -252,7 +359,9 @@ class Runner:
         entry = self.state.day(self.today).get(issue.id, {})
         entry["lines"] = [l for l in entry.get("lines", []) if f"<!--ref:{unit} " not in l]
         entry["links"] = [u for u in entry.get("links", []) if u != unit]
-        self.state.issue(issue.id)["force"] = True
+        rec = self.state.issue(issue.id)
+        rec["backfill"] = [u for u in rec.get("backfill", []) if u != unit]
+        rec["force"] = True
         self.targets.add(issue.id)
 
     def _apply_anchor(self, issue, anchor, yes):
@@ -310,6 +419,108 @@ class Runner:
         rec["backfill"] = list(units)
         return issue
 
+    # ---- the user's own edits (update skill)
+
+    def describe(self, issue_id=None):
+        """Issue rows for the update skill, or one issue in full. Reads only; no agent besides a vault agent is called."""
+        paths = [p for p in self.vault.list() if p.startswith("Issues/")]
+        rows = []
+        for path, text in sorted(self.vault.read(paths).items()):
+            try:
+                note = Note(text)
+            except ValueError:
+                continue
+            row = {"id": note.get("id"), "title": note.get("title"), "status": note.get("status"), "path": path}
+            if issue_id is None:
+                rows.append(row)
+            elif row["id"] == issue_id:
+                return {**row, "exit_criteria": note.get("exit_criteria"), "due": note.get("due"), "next_due": note.get("next_due"),
+                        "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
+                        "current_state": note.section(self.L["state"]).strip(), "memo": note.section(self.L["memo"]).strip()}
+        if issue_id is not None:
+            raise EditError(f"no issue with id {issue_id}")
+        return rows
+
+    def preview_edit(self, issue_id, patch):
+        """(path, before, after) of the note the patch would change. Writes nothing."""
+        self.load()
+        issue = self.issues.get(issue_id)
+        before = issue.note.render() if issue else ""
+        self.apply_edit(issue_id, patch)
+        return issue.path, before, issue.note.render()
+
+    def apply_edit(self, issue_id, patch):
+        """Apply the user's patch to one issue note. The whole patch is checked before anything changes; raises EditError."""
+        issue = self.issues.get(issue_id)
+        if not issue:
+            raise EditError(f"no issue with id {issue_id}")
+        if not isinstance(patch, dict) or not patch or set(patch) - set(_EDIT_KEYS):
+            raise EditError(f"the patch must be an object with keys among {', '.join(_EDIT_KEYS)}")
+        note = issue.note
+        lists = {}
+        for key in ("memo_add", "threads_add", "threads_remove", "anchors_add", "anchors_remove"):
+            value = patch.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise EditError(f"{key} must be a list of strings")
+            lists[key] = value
+        memo = [_user_line(m) for m in lists["memo_add"]]
+        if not all(memo):
+            raise EditError("memo_add has an empty line")
+        fields = patch.get("set", {})
+        if not isinstance(fields, dict) or set(fields) - {"title", "status", "exit_criteria", "due"}:
+            raise EditError("set may change only title, status, exit_criteria and due")
+        fields = {k: _user_line(v) if isinstance(v, str) else None for k, v in fields.items()}
+        if None in fields.values():
+            raise EditError("set values must be strings")
+        if "title" in fields and not fields["title"]:
+            raise EditError("title cannot be empty")
+        if "status" in fields and fields["status"] not in _USER_STATUSES:
+            raise EditError(f"status must be one of {', '.join(_USER_STATUSES)}")
+        if fields.get("due") and not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", fields["due"]) and parse_date(fields["due"])):
+            raise EditError("due must be YYYY-MM-DD or empty")
+        threads, anchors = note.get_list("threads"), note.get_list("anchors")
+        if set(lists["threads_add"]) & set(lists["threads_remove"]) or set(lists["anchors_add"]) & set(lists["anchors_remove"]):
+            raise EditError("the same thread or anchor is both added and removed")
+        for unit in lists["threads_add"]:
+            if not self.valid_unit(unit) or unit in threads:
+                raise EditError(f"threads_add: {unit!r} is not a '<provider>:<unit id>' of a configured provider, or is already linked")
+            owner = next((i for i in self.issues.values() if i is not issue and unit in i.note.get_list("threads")), None)
+            if owner:
+                raise EditError(f"threads_add: {unit!r} is linked to {owner.id} ({owner.note.get('title')}); remove it there first")
+        for unit in lists["threads_remove"]:
+            if unit not in threads:
+                raise EditError(f"threads_remove: {unit!r} is not linked to this issue")
+        for anchor in lists["anchors_add"]:
+            if not _is_anchor(anchor) or anchor in anchors:
+                raise EditError(f"anchors_add: {anchor!r} must be plain text up to 40 characters and not already an anchor")
+        for anchor in lists["anchors_remove"]:
+            if anchor not in anchors:
+                raise EditError(f"anchors_remove: {anchor!r} is not an anchor of this issue")
+
+        if memo:
+            old = note.section(self.L["memo"]).strip("\n")
+            new = "\n".join(f"- {self.today.isoformat()}: {m}" for m in memo)
+            note.set_section(self.L["memo"], f"{old}\n{new}" if old else new)
+        for key, value in fields.items():
+            note.set(key, value)
+        if "status" in fields:
+            self._user_status_change(issue)
+        for unit in lists["threads_add"]:
+            note.set_list("rejected", [u for u in note.get_list("rejected") if u != unit])
+            self.link(issue, unit)
+            for p in self.state.open_proposals():
+                if p["target"] == unit and p["type"] in ("link", "file"):
+                    p["state"] = "expired"
+        for unit in lists["threads_remove"]:
+            self._apply_unlink(issue, unit, True)
+        if lists["anchors_add"] or lists["anchors_remove"]:
+            note.set_list("anchors", sorted((set(anchors) | set(lists["anchors_add"])) - set(lists["anchors_remove"])))
+        # The baseline taken after this run includes the edit, so the flag must outlive a pause until tracking resumes.
+        self.state.issue(issue.id)["edited"] = True
+        self._retire(issue.id, "migrate")
+        if issue.status in ("active", "candidate"):
+            self.targets.add(issue.id)
+
     # ---- step 2: providers
 
     def provider_tools(self, names):
@@ -357,7 +568,7 @@ class Runner:
     def valid_unit(self, unit):
         return (
             bool(_TOKEN_RE.fullmatch(unit)) and unit.split(":", 1)[0] in self.providers
-            and ":" in unit and unit not in self.cfg["exclude"]["units"]
+            and ":" in unit and "~~" not in unit and unit not in self.cfg["exclude"]["units"]
         )
 
     def common_args(self):
@@ -482,15 +693,20 @@ class Runner:
 
     # ---- step 4: tracking
 
-    def track_targets(self, only=None):
+    def track_targets(self, only=None, exclusive=False):
+        """exclusive (an edit) tracks only the named issues; what else this run touched is forced to the next full run."""
         ids = set(self.targets)
         if only is not None:
             ids |= set(only)
-        else:
-            for i in self.issues.values():
-                rec = self.state.issue(i.id)
-                if self.track_all or rec.get("backfill") or rec.get("force"):
-                    ids.add(i.id)
+        for i in self.issues.values():
+            rec = self.state.issue(i.id)
+            # Named issues bound a refresh; the user's other edits wait for a bare refresh or the next run.
+            if rec.get("edited") and not only or only is None and (self.track_all or rec.get("backfill") or rec.get("force")):
+                ids.add(i.id)
+        if exclusive:
+            for iid in (ids - set(only)) & set(self.issues):
+                self.state.issue(iid)["force"] = True
+            ids = set(only)
         return [self.issues[i] for i in sorted(ids) if i in self.issues and self.issues[i].status in ("active", "candidate")]
 
     def track(self, issue):
@@ -498,7 +714,7 @@ class Runner:
         spans = {n: windows(self.state.last_ok(issue.id, n), self.now, f, self.lim["overlap_hours"],
                             self.lim["window_chunk_hours"], self.lim["backfill_days"]) for n, f in self.fresh.items()}
         rounds = max((len(w) for w in spans.values()), default=0)
-        if not rounds and (rec.get("backfill") or rec.get("force")):
+        if not rounds and (rec.get("backfill") or rec.get("force") or rec.get("edited")):
             spans = {n: [(f - timedelta(hours=self.lim["overlap_hours"]), f)] for n, f in self.fresh.items()}
             rounds = 1 if spans else 0
         for i in range(rounds):
@@ -508,11 +724,12 @@ class Runner:
             args = {
                 **self.common_args(),
                 "issue": {
-                    "id": issue.id, "title": note.get("title"), "exit_criteria": note.get("exit_criteria"),
+                    "id": issue.id, "title": note.get("title"), "exit_criteria": note.get("exit_criteria"), "due": note.get("due"),
                     "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
                     "rejected": note.get_list("rejected"), "current_state": note.section(self.L["state"]).strip(),
                     "timeline": note.section(self.L["timeline"]).strip()[-8000:],
                     "user_memo": note.section(self.L["memo"]).strip(),
+                    "user_edited": bool(rec.get("edited")),
                 },
                 "providers": [self._provider_arg(n, *part[n]) for n in part],
                 "backfill_units": sent,
@@ -537,6 +754,7 @@ class Runner:
             rec["backfill"] = [u for u in rec.get("backfill", []) if u not in sent]
         if rounds:
             rec.pop("force", None)
+            rec.pop("edited", None)
 
     def apply_track(self, issue, out):
         note = issue.note
@@ -548,7 +766,7 @@ class Runner:
         items, dates = [], []
         for f in out["facts"]:
             mid = f["message_id"]
-            if f["unit"] not in threads or not _TOKEN_RE.fullmatch(mid) or "--" in mid or f["kind"] not in schemas.KINDS:
+            if f["unit"] not in threads or not _TOKEN_RE.fullmatch(mid) or "--" in mid or "~~" in mid or f["kind"] not in schemas.KINDS:
                 self.ops.append(f"{issue.stem}: dropped a fact from an unlinked unit or with a malformed id")
                 continue
             try:
@@ -605,9 +823,9 @@ class Runner:
         """Keep the URL an agent saw for a unit or an anchor. It comes from tool output, so only an inert http(s) URL is kept."""
         for r in rows:
             ref, url = r.get("ref", ""), r.get("url", "")
-            if not (self.valid_unit(ref) or 0 < len(ref) <= 40 and sanitize_line(ref) == ref):
+            if not (self.valid_unit(ref) or _is_anchor(ref)):
                 continue
-            if len(url) <= 500 and _URL_RE.fullmatch(url) and "%%" not in url:
+            if len(url) <= 500 and _URL_RE.fullmatch(url) and "%%" not in url and "~~" not in url:
                 self.state.data["urls"][ref] = url
 
     def ref_md(self, ref):
@@ -692,6 +910,36 @@ class Runner:
             return f"[[{self.issues[m.group()].stem}]]" if m.group() in self.issues else m.group()
         day["_summary"] = re.sub(pattern, link, text)
 
+    def write_guide_note(self):
+        """The usage guide in the vault, rewritten whenever its version is not this plugin's.
+
+        Only a note carrying guide_version is the runner's; any other note by that name is the user's and stays.
+        """
+        if self.guide_note is not None:
+            try:
+                note = Note(self.guide_note)
+            except ValueError:
+                note = None
+            if not note or not note.has("guide_version"):
+                if self.state.data.get("guide_skipped") != __version__:
+                    self.state.data["guide_skipped"] = __version__
+                    self.ops.append(f"{self.L['guide_note']}: a note of yours has this name, so the usage guide was not written; rename it to get the guide")
+                return
+            if note.get("guide_version") == __version__:
+                return
+        body = (Path(__file__).parent / "templates" / f"guide.{self.cfg['language']}.md").read_text(encoding="utf-8")
+        front = self.front()
+        note = Note(f"---\n{front}\n---\n{body}" if front else f"---\n---\n{body}")
+        note.set("guide_version", __version__)
+        if self.cfg["vault"]["modified_key"]:
+            note.set(self.cfg["vault"]["modified_key"], self.now.strftime(self.cfg["vault"]["modified_format"]))
+        try:
+            self.put(self.L["guide_note"], note.render())
+        except VaultError as e:
+            self.ops.append(f"{self.L['guide_note']}: {e}")
+            return
+        self.ops.append(f"{self.L['guide_note']}: written for version {__version__}")
+
     def write_daily(self):
         path = f"Daily/{self.today.isoformat()}.md"
         summary = self.state.day(self.today).get("_summary") or (self.L["summary_failed"] if "_summary" in self.state.day(self.today) else "")
@@ -713,9 +961,17 @@ class Runner:
 
     # ---- entry points
 
-    def run(self, refresh=None, create=True):
-        """Full run, or with refresh (a list of issue ids, possibly empty) a quick pass without discovery or summary."""
+    def run(self, refresh=None, create=True, edit=None):
+        """Full run, or with refresh (a list of issue ids, possibly empty) a quick pass without discovery or summary.
+
+        edit is (issue id, patch) from the update skill, applied right after loading so a refused patch writes nothing.
+        """
         self.load()
+        if edit:
+            self.apply_edit(*edit)
+            if not self.save(self.issues[edit[0]]):
+                raise VaultError(self.ops[-1])
+        self._migrate()
         self.read_decisions()
         self.apply_decisions()
         for issue in self.issues.values():
@@ -726,7 +982,7 @@ class Runner:
             self.discover(create)
             self._checkpoint()
         if self.fresh:
-            for issue in self.track_targets(refresh):
+            for issue in self.track_targets(refresh, exclusive=edit is not None):
                 try:
                     self.track(issue)
                 except Exception as e:  # one issue's failure must not cost the user the daily note
@@ -738,6 +994,9 @@ class Runner:
         self.judge()
         if refresh is None:
             self.summarize()
+        self.remember()
+        self._checkpoint()
+        self.write_guide_note()
         self.write_daily()
         self.state.prune_days(30)
         self._checkpoint()

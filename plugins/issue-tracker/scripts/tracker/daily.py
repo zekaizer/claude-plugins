@@ -22,7 +22,7 @@ def metrics_rows(issues, today):
         t = today.isoformat()
         rows.append([
             f"[[{it.stem}]]", n.get("status"), _days(n.get("last_event"), t), _days(n.get("blocked_since"), t),
-            n.get("waiting_on_me") or "0", n.get("waiting_on_others") or "0", _days(t, n.get("next_due")),
+            n.get("waiting_on_me") or "0", n.get("waiting_on_others") or "0", _days(t, n.get("due")) or _days(t, n.get("next_due")),
         ])
     return rows
 

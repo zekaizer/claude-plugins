@@ -40,6 +40,8 @@ class Claude:
             cmd += ["--allowedTools", *tools]
         if c["model"]:
             cmd += ["--model", c["model"]]
+        if c["fallback_models"]:
+            cmd += ["--fallback-model", ",".join(c["fallback_models"])]
         return cmd + list(c["args"])
 
     def call(self, task, args, schema, tools=()):

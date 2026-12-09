@@ -1,5 +1,6 @@
-"""Command line: run, doctor, install, timer, probe."""
+"""Command line: run, issues, edit, doctor, install, timer, probe."""
 import argparse
+import difflib
 import fcntl
 import json
 import os
@@ -12,12 +13,14 @@ from zoneinfo import ZoneInfo
 
 from . import __version__, config
 from .agent import AgentError, Claude
-from .run import Runner
+from .notes import Note
+from .run import EditError, Runner
 from .state import State
 from .vault import AgentVault, DirVault, VaultError
 
 PKG = Path(__file__).parent
 UNIT = "issue-tracker"
+EXIT_REFUSED = 3  # a patch was refused; 2 stays for config errors
 _DAYS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
 
 
@@ -41,7 +44,8 @@ def make_logger(home, now):
     return log
 
 
-def cmd_run(home, a):
+def with_runner(home, a, dry_run, body, lock=True):
+    """Load the config, take the run lock, build a Runner and call body(runner, now). Returns the exit code."""
     try:
         cfg = config.load(home / "config.toml")
     except (OSError, ValueError) as e:
@@ -51,29 +55,93 @@ def cmd_run(home, a):
     now = datetime.fromisoformat(a.now) if a.now else datetime.now(tz)
     now = (now if now.tzinfo else now.replace(tzinfo=tz)).astimezone(tz).replace(microsecond=0)
     log = make_logger(home, now)
-    with open(home / "lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("another run is in progress", file=sys.stderr)
-            return 75
+    with open(home / "lock", "w") as held:
+        if lock:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("another run is in progress", file=sys.stderr)
+                return 75
         claude = Claude(cfg, home, log, home / "log" / f"{now:%Y-%m-%d}.calls.jsonl")
-        runner = Runner(cfg, home, make_vault(cfg, home, claude), claude, State(home / "state.json"), now, log, a.dry_run)
-        log(f"run start refresh={a.refresh} dry_run={a.dry_run}")
+        runner = Runner(cfg, home, make_vault(cfg, home, claude), claude, State(home / "state.json"), now, log, dry_run)
         try:
-            runner.run(refresh=a.refresh, create=not a.no_create)
+            return body(runner, now)
         except VaultError as e:
-            log(f"run failed: {e}")
+            log(f"{a.cmd} failed: {e}")
             print(f"vault error: {e}", file=sys.stderr)
             return 1
-    log(f"run done: {len(runner.plan)} notes written, {len(runner.ops)} notes in ops")
-    if a.dry_run:
-        print(json.dumps({"would_write": runner.plan, "ops": runner.ops}, ensure_ascii=False, indent=1))
-    else:
-        print(f"wrote {len(runner.plan)} notes; daily note: Daily/{now.date().isoformat()}.md")
-        for o in runner.ops:
-            print(f"  ! {o}")
-    return 0
+        except EditError as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return EXIT_REFUSED
+
+
+def report_run(runner, now):
+    print(f"wrote {len(runner.plan)} notes; daily note: Daily/{now.date().isoformat()}.md")
+    for o in runner.ops:
+        print(f"  ! {o}")
+
+
+def cmd_run(home, a):
+    def body(runner, now):
+        runner.log(f"run start refresh={a.refresh} dry_run={a.dry_run}")
+        runner.run(refresh=a.refresh, create=not a.no_create)
+        runner.log(f"run done: {len(runner.plan)} notes written, {len(runner.ops)} notes in ops")
+        if a.dry_run:
+            print(json.dumps({"would_write": runner.plan, "ops": runner.ops}, ensure_ascii=False, indent=1))
+        else:
+            report_run(runner, now)
+        return 0
+    return with_runner(home, a, a.dry_run, body)
+
+
+def cmd_issues(home, a):
+    def body(runner, _now):
+        print(json.dumps(runner.describe(a.issue), ensure_ascii=False, indent=1))
+        return 0
+    return with_runner(home, a, True, body, lock=False)
+
+
+def cmd_migrate(home, a):
+    """After an update: list issues holding notes written before it, or record which of them to apply."""
+    def body(runner, _now):
+        runner.load()
+        if not (a.apply or a.all or a.none):
+            print(json.dumps(runner.pending_migration(), ensure_ascii=False, indent=1))
+            return 0
+        chosen = [i.id for i in runner.migrating] if a.all else (a.apply or [])
+        n, total = runner.migrate(chosen)
+        print(f"{n} of {total} issues will be re-tracked with their notes on the next run or a bare refresh")
+        return 0
+    return with_runner(home, a, True, body)
+
+
+def cmd_edit(home, a):
+    """Apply a JSON patch from stdin to one issue and retrack it; --dry-run prints the diff instead."""
+    try:
+        patch = json.loads(sys.stdin.read())
+    except json.JSONDecodeError as e:
+        print(f"refused: the patch is not JSON ({e})", file=sys.stderr)
+        return EXIT_REFUSED
+
+    def body(runner, now):
+        if a.dry_run:
+            path, before, after = runner.preview_edit(a.issue, patch)
+            print("\n".join(difflib.unified_diff(before.split("\n"), after.split("\n"), path, path, lineterm="")))
+            return 0
+        runner.log(f"edit start {a.issue}")
+        runner.run(refresh=[a.issue], edit=(a.issue, patch))
+        runner.log(f"edit done: {len(runner.plan)} notes written")
+        report_run(runner, now)
+        issue = runner.issues[a.issue]
+        saved = Note(issue.original)
+        print(f"\n{issue.path} - {saved.get('status')}\n{saved.section(runner.L['state']).strip()}")
+        if saved.get("status") not in ("active", "candidate"):
+            print(f"not re-tracked while {saved.get('status')}")
+        if issue.note.render() != issue.original:
+            print("the edit was written, but the re-tracked state could not be saved; the next run retries", file=sys.stderr)
+            return 1
+        return 0
+    return with_runner(home, a, a.dry_run, body)
 
 
 def cmd_install(home, a):
@@ -220,6 +288,19 @@ def main(argv=None):
                      help="quick pass: apply checkboxes and track the given issues; no discovery or summary")
     run.add_argument("--no-create", action="store_true", help="list candidates in the daily note without creating notes")
     run.add_argument("--now", help=argparse.SUPPRESS)
+    issues = sub.add_parser("issues", help="list issues as JSON, or show one")
+    issues.add_argument("issue", nargs="?", metavar="ISSUE_ID")
+    issues.add_argument("--now", help=argparse.SUPPRESS)
+    edit = sub.add_parser("edit", help="apply a JSON patch from stdin to one issue and retrack it")
+    edit.add_argument("issue", metavar="ISSUE_ID")
+    edit.add_argument("--dry-run", action="store_true", help="print the diff, write nothing")
+    edit.add_argument("--now", help=argparse.SUPPRESS)
+    migrate = sub.add_parser("migrate", help="after an update, list or choose issues whose earlier notes to apply")
+    choice = migrate.add_mutually_exclusive_group()
+    choice.add_argument("--apply", nargs="+", metavar="ISSUE_ID", help="apply these; baseline the rest")
+    choice.add_argument("--all", action="store_true", help="apply every listed issue")
+    choice.add_argument("--none", action="store_true", help="apply none; baseline them all")
+    migrate.add_argument("--now", help=argparse.SUPPRESS)
     sub.add_parser("install", help="copy the runner into --home")
     timer = sub.add_parser("timer", help="manage the systemd user timer")
     timer.add_argument("action", choices=["install", "remove", "status"])

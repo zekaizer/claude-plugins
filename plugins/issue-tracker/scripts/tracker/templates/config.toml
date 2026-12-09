@@ -6,6 +6,7 @@ timezone = "Asia/Seoul"
 [claude]
 bin = "claude"
 model = ""                      # empty = the CLI default
+fallback_models = []            # tried in order when the model is busy or unavailable, e.g. ["sonnet", "haiku"]
 args = []                       # extra arguments for every call, e.g. ["--mcp-config", "/path/mcp.json"]
 
 [claude.env]                    # extra environment for every call
@@ -37,6 +38,7 @@ stale_hours = 12
 instructions_max_chars = 2000
 max_turns = 40
 call_timeout_min = 15
+migrate_cap = 5                 # after an update, issues with older memos applied at once; more become proposals
 
 # One block per message source. `tools` must list read-only allow rules only:
 #   MCP tool      "mcp__<server>__<tool>"

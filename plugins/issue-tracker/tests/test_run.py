@@ -2,12 +2,18 @@ import contextlib
 import io
 import json
 import os
+import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from tracker import __version__
 from tracker.cli import main
+from tracker.config import LABELS
 from tracker.state import proposal_id
+from tracker.vault import DirVault, VaultError
 
 FAKE = str(Path(__file__).parent / "fake" / "claude")
 CHECK_OK = {"providers": [{"name": "mail", "reachable": True, "fresh_until": "2030-01-01T00:00:00+09:00"}]}
@@ -27,7 +33,7 @@ class World:
     """A vault, a data directory and a scripted claude."""
 
     def __init__(self, vault_mode="dir", chunk_hours=100000, front="tags: [issue-tracker]\\ncreated: {now}",
-                 link="https://mail.example/t/{unit_id}#m={message_id}", modified_key='modified_key = "modified"\n'):
+                 link="https://mail.example/t/{unit_id}#m={message_id}", modified_key='modified_key = "modified"\n', migrate_cap=5):
         self.tmp = Path(tempfile.mkdtemp())
         self.home, self.vault, self.fake = self.tmp / "home", self.tmp / "vault", self.tmp / "fake"
         for d in (self.home / "guides", self.vault / "Tracker" / "Issues", self.fake):
@@ -40,7 +46,7 @@ class World:
         (self.home / "config.toml").write_text(
             f'language = "en"\n[claude]\nbin = "{FAKE}"\n[vault]\n{vault}\n{modified_key}'
             f'note_frontmatter = "{front}"\n'
-            f'[limits]\ncandidate_cap = 1\nwindow_chunk_hours = {chunk_hours}\n'
+            f'[limits]\ncandidate_cap = 1\nwindow_chunk_hours = {chunk_hours}\nmigrate_cap = {migrate_cap}\n'
             '[[providers]]\nname = "mail"\nguide = "guides/mail.md"\ntools = ["mcp__mail__search"]\n'
             f'link_template = "{link}"\n')
         self.reply("check", CHECK_OK)
@@ -62,6 +68,18 @@ class World:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = main(["--home", str(self.home), "run", "--now", f"2026-12-{day:02d}T{hour:02d}:30:00+09:00", *flags])
         self.out = out.getvalue() + err.getvalue()
+        return code
+
+    def cli(self, *args, stdin="", day=10, hour=9):
+        out, err = io.StringIO(), io.StringIO()
+        old = sys.stdin
+        sys.stdin = io.StringIO(stdin)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(["--home", str(self.home), *args, "--now", f"2026-12-{day:02d}T{hour:02d}:30:00+09:00"])
+        finally:
+            sys.stdin = old
+        self.out, self.err = out.getvalue(), err.getvalue()
         return code
 
     def note(self, rel):
@@ -464,6 +482,7 @@ class ResilienceTest(unittest.TestCase):
         self.assertEqual(w.note("Issues/SMMU.md"), before)
         self.assertFalse((w.vault / "Tracker" / "Daily").exists())
         self.assertFalse((w.home / "state.json").exists())
+        self.assertFalse((w.vault / "Tracker" / "Guide.md").exists())
         self.assertIn("Daily/2026-12-09.md", w.out)
 
     def test_broken_note_is_skipped_and_reported(self):
@@ -692,6 +711,560 @@ class ContextLinkTest(unittest.TestCase):
         self.assertNotIn("e.example", w.daily(9))
         self.assertIn("newly linked: `mail:t3`", w.daily(9))
         self.assertNotIn("e.example", json.dumps(w.state()))
+
+
+class UserEditTest(unittest.TestCase):
+    """What the user changes in an issue note reaches the tracking agent on the next run, messages or not."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+        self.w.run(9)
+
+    def edit(self, old, new):
+        note = self.w.note("Issues/SMMU.md")
+        assert old in note, note
+        self.w.write("Issues/SMMU.md", note.replace(old, new))
+
+    def test_memo_edit_retracks_a_quiet_issue_and_rewrites_its_state(self):
+        w = self.w
+        self.edit("mine", "vendor contact changed to Kim")
+        w.reply("track", track(state="- waiting on Kim"))
+        w.run(10)
+        call = w.calls("track")[-1]["args"]
+        self.assertTrue(call["issue"]["user_edited"])
+        self.assertIn("vendor contact changed to Kim", call["issue"]["user_memo"])
+        self.assertIn("## Current state\n- waiting on Kim", w.note("Issues/SMMU.md"))
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), 2)
+
+    def test_unedited_issue_is_not_flagged(self):
+        w = self.w
+        w.reply("discover", {"active_units": [{"unit": "mail:t1"}], "candidates": [], "covered": ["mail"]})
+        w.run(10)
+        self.assertFalse(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+    def test_struck_line_and_exit_criteria_count_as_edits(self):
+        w = self.w
+        w.reply("track", track([fact("m1")]))
+        w.run(10, "--refresh", "iss-20261209-01")
+        self.edit("- [status] reproduced", "- ~~[status] reproduced~~")
+        w.run(11)
+        self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+        self.edit("exit_criteria:", "exit_criteria: patch merged")
+        w.run(14)
+        self.assertEqual(len(w.calls("track")), 4)
+
+    def test_hand_added_thread_is_backfilled(self):
+        w = self.w
+        self.edit("  - mail:t1\n", "  - mail:t1\n  - mail:t9\n")
+        w.run(10)
+        self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:t9"])
+
+    def test_failed_track_keeps_the_edit_for_the_next_run(self):
+        w = self.w
+        self.edit("mine", "vendor contact changed to Kim")
+        w.reply("track", "FAIL", "FAIL", track())
+        w.run(10)
+        self.assertEqual(len(w.calls("track")), 3)
+        w.run(11)
+        self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+        w.run(14)
+        self.assertEqual(len(w.calls("track")), 4)
+
+    def drop_baseline(self):
+        state = self.w.state()
+        for rec in state["issues"].values():
+            rec.pop("seen", None)
+        (self.w.home / "state.json").write_text(json.dumps(state))
+
+    def test_first_run_after_upgrade_retracks_only_issues_the_user_touched(self):
+        w = self.w
+        w.write("Issues/Quiet.md", "---\ntitle: quiet\nstatus: active\nthreads:\n  - mail:q1\n---\n\n## Memo\n")
+        w.run(10)
+        tracked = len(w.calls("track"))
+        self.drop_baseline()
+        w.run(11)
+        upgraded = w.calls("track")[tracked:]
+        self.assertEqual([c["args"]["issue"]["id"] for c in upgraded], ["iss-20261209-01"])
+        self.assertTrue(upgraded[0]["args"]["issue"]["user_edited"])
+        w.run(14)
+        self.assertEqual(len(w.calls("track")), tracked + 1)
+
+    def test_too_many_pre_upgrade_memos_ask_which_to_apply(self):
+        w = World(migrate_cap=1)
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.issue("Boot", extra="threads:\n  - mail:t2\n")
+        w.write("Issues/Paused.md", "---\ntitle: p\nstatus: paused\n---\n\n## Memo\nold note\n")
+        w.run(9)
+        tracked = len(w.calls("track"))
+        self.w = w
+        self.drop_baseline()
+        w.run(10)
+        self.assertEqual(len(w.calls("track")), tracked)
+        daily = w.daily(10)
+        self.assertIn("Apply notes written before the update: [[Boot]]", daily)
+        self.assertIn("Apply notes written before the update: [[SMMU]]", daily)
+        self.assertNotIn("[[Paused]]", daily)
+        self.assertIn("2 issues hold notes written before the update", daily)
+        sid = re.search(r"^id: (iss-\S+)", w.note("Issues/SMMU.md"), re.M).group(1)
+        w.check(10, proposal_id("migrate", sid, ""))
+        w.run(10, "--refresh", hour=12)
+        calls = w.calls("track")[tracked:]
+        self.assertEqual([c["args"]["issue"]["id"] for c in calls], [sid])
+        self.assertTrue(calls[0]["args"]["issue"]["user_edited"])
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), tracked + 1)
+
+    def test_tildes_in_ids_or_urls_are_not_struck_lines(self):
+        w = World(link="https://mail.example/t/{unit_id}#m={message_id}~~x")
+        w.write("Issues/Q.md", "---\ntitle: q\nstatus: active\nthreads:\n  - mail:q1\n---\n\n## Memo\n")
+        w.reply("track", track([fact("m~~1", unit="mail:q1"), fact("m2", unit="mail:q1")],
+                               urls=[{"ref": "mail:q1", "url": "https://e.example/a~~b"}]))
+        w.run(9)
+        note = w.note("Issues/Q.md")
+        self.assertNotIn("m~~1", note)
+        self.assertNotIn("e.example", note)
+        self.drop_baseline_of(w)
+        w.reply("discover", NO_DISCOVERY)
+        w.run(10)
+        self.assertEqual(len(w.calls("track")), 1)
+        self.assertNotIn("before the update", w.daily(10))
+
+    def drop_baseline_of(self, w):
+        state = w.state()
+        for rec in state["issues"].values():
+            rec.pop("seen", None)
+        (w.home / "state.json").write_text(json.dumps(state))
+
+    def test_first_run_after_upgrade_counts_struck_lines(self):
+        w = self.w
+        w.reply("track", track([fact("m1")]))
+        w.run(10, "--refresh", "iss-20261209-01")
+        self.edit("mine", "")
+        self.edit("- [status] reproduced", "- ~~[status] reproduced~~")
+        self.drop_baseline()
+        w.run(11)
+        self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+
+class EditCommandTest(unittest.TestCase):
+    """The update skill's commands: list and show issues, preview a patch, apply it and retrack at once."""
+
+    ID = "iss-20261209-01"
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\nrejected:\n  - mail:t5\n")
+        self.w.reply("track", track([fact("m1")]))
+        self.w.run(9)
+        self.w.reply("track", track(state="- waiting on Kim, patch due 12-15"))
+
+    def patch(self, **p):
+        return json.dumps(p, ensure_ascii=False)
+
+    def test_issues_lists_and_shows(self):
+        w = self.w
+        self.assertEqual(w.cli("issues"), 0, w.err)
+        rows = json.loads(w.out)
+        self.assertEqual(rows, [{"id": self.ID, "title": "SMMU fault", "status": "active", "path": "Issues/SMMU.md"}])
+        self.assertEqual(w.cli("issues", self.ID), 0, w.err)
+        one = json.loads(w.out)
+        self.assertEqual(one["threads"], ["mail:t1"])
+        self.assertEqual(one["memo"], "mine")
+        self.assertIn("- waiting", one["current_state"])
+        self.assertEqual(w.cli("issues", "iss-20991231-01"), 3)
+        (w.home / "config.toml").write_text("language = 'xx'\n")
+        self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(memo_add=["x"])), 2)
+
+    def test_dry_run_shows_the_diff_and_changes_nothing(self):
+        w = self.w
+        before, state = w.note("Issues/SMMU.md"), w.state()
+        calls = len(w.calls())
+        code = w.cli("edit", self.ID, "--dry-run", stdin=self.patch(memo_add=["벤더가 12-15까지 패치 약속"], set={"due": "2026-12-15"}))
+        self.assertEqual(code, 0, w.err)
+        self.assertIn("+- 2026-12-10: 벤더가 12-15까지 패치 약속", w.out)
+        self.assertIn("-due:", w.out)
+        self.assertIn("+due: 2026-12-15", w.out)
+        self.assertEqual(w.note("Issues/SMMU.md"), before)
+        self.assertEqual(w.state(), state)
+        self.assertEqual(len(w.calls()), calls)
+
+    def test_apply_writes_and_retracks_only_that_issue(self):
+        w = self.w
+        w.issue("Other")
+        code = w.cli("edit", self.ID, stdin=self.patch(memo_add=["vendor contact is Kim"], set={"due": "2026-12-15", "exit_criteria": "patch merged"}))
+        self.assertEqual(code, 0, w.err)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("## Memo\nmine\n- 2026-12-10: vendor contact is Kim", note)
+        self.assertIn("exit_criteria: patch merged", note)
+        self.assertIn("## Current state\n- waiting on Kim, patch due 12-15", note)
+        track_call = w.calls("track")[-1]["args"]
+        self.assertEqual(track_call["issue"]["id"], self.ID)
+        self.assertTrue(track_call["issue"]["user_edited"])
+        self.assertEqual(len(w.calls("summary")), 1)
+        self.assertIn("- waiting on Kim, patch due 12-15", w.out)
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), 3)
+
+    def test_user_due_outlives_the_agents_next_due(self):
+        w = self.w
+        w.reply("track", track(next_due="2026-12-20"))
+        self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(set={"due": "2026-12-15"})), 0, w.err)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("due: 2026-12-15", note)
+        self.assertIn("next_due: 2026-12-20", note)
+        self.assertEqual(w.calls("track")[-1]["args"]["issue"]["due"], "2026-12-15")
+        self.assertIn("| [[SMMU]] | active | 2 |  | 0 | 0 | 5 |", w.daily(10))
+        self.assertEqual(json.loads((w.cli("issues", self.ID), w.out)[1])["due"], "2026-12-15")
+
+    def test_edit_tracks_only_its_issue_and_leaves_other_edits_for_later(self):
+        w = self.w
+        w.issue("Other", extra="threads:\n  - mail:o1\n")
+        w.run(10)
+        w.write("Issues/Other.md", w.note("Issues/Other.md").replace("mine", "hand edit"))
+        tracked = len(w.calls("track"))
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(memo_add=["x"])), 0, w.err)
+        self.assertEqual([c["args"]["issue"]["id"] for c in w.calls("track")[tracked:]], [self.ID])
+        w.run(11, "--refresh", hour=12)
+        last = w.calls("track")[-1]["args"]["issue"]
+        self.assertEqual(last["id"], "iss-20261210-01")
+        self.assertTrue(last["user_edited"])
+
+    def test_paused_issue_is_written_but_not_retracked(self):
+        w = self.w
+        self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(set={"status": "paused"}, memo_add=["on hold"])), 0, w.err)
+        self.assertEqual(len(w.calls("track")), 1)
+        self.assertIn("not re-tracked while paused", w.out)
+        self.assertIn("- 2026-12-10: on hold", w.note("Issues/SMMU.md"))
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: paused", "status: active"))
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), 2)
+        self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+    def test_edit_leaves_ticked_decisions_on_other_issues_for_the_next_run(self):
+        w = self.w
+        w.issue("Other", extra="threads:\n  - mail:o1\n")
+        w.reply("track", track(links=[{"unit": "mail:o2", "via": "judgment"}]), track())
+        w.run(10)
+        oid = "iss-20261210-01"
+        w.check(10, proposal_id("link", oid, "mail:o2"))
+        tracked = len(w.calls("track"))
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(memo_add=["x"])), 0, w.err)
+        self.assertEqual([c["args"]["issue"]["id"] for c in w.calls("track")[tracked:]], [self.ID])
+        self.assertIn("  - mail:o2", w.note("Issues/Other.md"))
+        w.run(12)
+        self.assertEqual(w.calls("track")[-1]["args"]["issue"]["id"], oid)
+        self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:o2"])
+
+    def test_edit_forces_a_reopened_issue_to_the_next_run(self):
+        w = self.w
+        w.issue("Other", extra="threads:\n  - mail:o1\n")
+        w.run(10)
+        w.write("Issues/Other.md", w.note("Issues/Other.md").replace("status: active", "status: closed"))
+        w.run(11)
+        w.write("Issues/Other.md", w.note("Issues/Other.md").replace("status: closed", "status: active"))
+        tracked = len(w.calls("track"))
+        self.assertEqual(w.cli("edit", self.ID, day=12, stdin=self.patch(memo_add=["x"])), 0, w.err)
+        self.assertEqual([c["args"]["issue"]["id"] for c in w.calls("track")[tracked:]], [self.ID])
+        w.run(14)
+        self.assertEqual(w.calls("track")[-1]["args"]["issue"]["id"], "iss-20261210-01")
+
+    def test_unreadable_hand_written_due_falls_back_to_next_due(self):
+        w = self.w
+        w.reply("track", track(next_due="2026-12-13"))
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("due:", "due: soon", 1) if "\ndue:" in w.note("Issues/SMMU.md")
+                else w.note("Issues/SMMU.md").replace("next_due:", "due: soon\nnext_due:"))
+        w.run(10, "--refresh", self.ID)
+        self.assertIn("| [[SMMU]] | active | 2 |  | 0 | 0 | 3 |", w.daily(10))
+
+    def test_paused_issue_edited_by_hand_keeps_its_flag_through_an_edit(self):
+        w = self.w
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", "status: paused").replace("mine", "by hand"))
+        w.run(10)
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(memo_add=["more"])), 0, w.err)
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: paused", "status: active"))
+        w.run(12)
+        self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+    def test_editing_retires_an_open_migration_proposal(self):
+        w = self.w
+        state = w.state()
+        state["issues"][self.ID].pop("seen")
+        (w.home / "state.json").write_text(json.dumps(state))
+        (w.home / "config.toml").write_text((w.home / "config.toml").read_text().replace("migrate_cap = 5", "migrate_cap = 0"))
+        w.run(10)
+        pid = proposal_id("migrate", self.ID, "")
+        self.assertEqual(w.state()["proposals"][pid]["state"], "open")
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(memo_add=["x"])), 0, w.err)
+        self.assertEqual(w.state()["proposals"][pid]["state"], "expired")
+
+    def test_thread_owned_elsewhere_is_refused_and_open_offers_retire(self):
+        w = self.w
+        w.issue("Other", extra="threads:\n  - mail:o1\n")
+        w.reply("discover", {"active_units": [], "candidates": [], "covered": ["mail"],
+                             "unfiled": [{"unit": "mail:u1", "title": "please review"}]})
+        w.run(10)
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(threads_add=["mail:o1"])), 3)
+        self.assertIn("iss-20261210-01", w.err)
+        pid = proposal_id("file", "", "mail:u1")
+        self.assertEqual(w.state()["proposals"][pid]["state"], "open")
+        self.assertEqual(w.cli("edit", self.ID, day=11, stdin=self.patch(threads_add=["mail:u1"])), 0, w.err)
+        self.assertEqual(w.state()["proposals"][pid]["state"], "expired")
+        self.assertNotIn("please review", w.daily(11))
+
+    def test_threads_and_anchors(self):
+        w = self.w
+        code = w.cli("edit", self.ID, stdin=self.patch(threads_add=["mail:t5"], threads_remove=["mail:t1"], anchors_add=["BSP-412"]))
+        self.assertEqual(code, 0, w.err)
+        note = w.note("Issues/SMMU.md")
+        self.assertRegex(note, r"threads:\n  - mail:t5\n")
+        self.assertRegex(note, r"rejected:\n  - mail:t1\n")
+        self.assertIn("  - BSP-412", note)
+        self.assertNotIn("reproduced after resume", note)
+        self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:t5"])
+        self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(anchors_remove=["BSP-412"])), 0, w.err)
+        self.assertNotIn("BSP-412", w.note("Issues/SMMU.md"))
+
+    def test_closing_by_edit_writes_the_closing_summary(self):
+        w = self.w
+        self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(set={"status": "closed"})), 0, w.err)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("status: closed", note)
+        self.assertIn("## Closing summary\n### 2026-12-10\nfixed by patch", note)
+
+    def test_bad_patches_are_refused_whole(self):
+        w = self.w
+        before, state = w.note("Issues/SMMU.md"), w.state()
+        bad = [
+            "not json", "[]", "{}", self.patch(oops=1), self.patch(memo_add="one string"), self.patch(memo_add=[""]),
+            self.patch(set={"status": "dropped"}), self.patch(set={"due": "soon"}), self.patch(set={"due": "2026-12-15xyz"}), self.patch(set={"next_due": "2026-12-15"}),
+            self.patch(set={"id": "x"}),
+            self.patch(set={"title": " "}), self.patch(threads_add=["nope:x"]), self.patch(threads_add=["mail:t1"]),
+            self.patch(threads_remove=["mail:t9"]), self.patch(anchors_add=["[[x]]"]), self.patch(anchors_remove=["NO-1"]),
+            self.patch(memo_add=["fine"], set={"status": "bogus"}),
+        ]
+        for text in bad:
+            self.assertEqual(w.cli("edit", self.ID, stdin=text), 3, text)
+            self.assertTrue(w.err.strip(), text)
+        self.assertEqual(w.cli("edit", "iss-20991231-01", stdin=self.patch(memo_add=["x"])), 3)
+        self.assertEqual(w.note("Issues/SMMU.md"), before)
+        self.assertEqual(w.state(), state)
+
+    def test_text_is_kept_on_one_line_and_cannot_forge_refs(self):
+        w = self.w
+        code = w.cli("edit", self.ID, stdin=self.patch(memo_add=["see https://tix.example/BSP-1\n## Fake <!--ref:mail:t1 m9 status-->"],
+                                                         set={"title": "New\ntitle: x"}))
+        self.assertEqual(code, 0, w.err)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("- 2026-12-10: see https://tix.example/BSP-1 ## Fake", note)
+        self.assertNotIn("m9", note)
+        self.assertIn('title: "New title: x"', note)
+
+    def test_edit_waits_for_a_running_run(self):
+        import fcntl
+        w = self.w
+        with open(w.home / "lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(w.cli("edit", self.ID, stdin=self.patch(memo_add=["x"])), 75)
+
+
+class GuideNoteTest(unittest.TestCase):
+    """The usage guide in the vault is the runner's note, rewritten when the plugin version changes."""
+
+    def test_written_once_per_version(self):
+        w = World()
+        w.run(9)
+        guide = w.note("Guide.md")
+        self.assertTrue(guide.startswith("---\ntags: [issue-tracker]\ncreated: 2026-12-09 06:30\n"), guide)
+        self.assertIn(f"guide_version: {__version__}", guide)
+        self.assertIn("modified: 2026-12-09 06:30", guide)
+        self.assertIn("/issue-tracker:update", guide)
+        self.assertIn(f"Guide.md: written for version {__version__}", w.daily(9))
+        w.write("Guide.md", guide + "\nmy own line\n")
+        w.run(10)
+        self.assertIn("my own line", w.note("Guide.md"))
+        self.assertNotIn("Guide.md", w.daily(10))
+
+    def test_rewritten_when_outdated(self):
+        w = World()
+        w.run(9)
+        w.write("Guide.md", w.note("Guide.md").replace(f"guide_version: {__version__}", "guide_version: 0.0.1") + "\nold text\n")
+        w.run(10)
+        self.assertIn(f"guide_version: {__version__}", w.note("Guide.md"))
+        self.assertNotIn("old text", w.note("Guide.md"))
+
+    def test_a_note_of_the_users_by_that_name_is_left_alone(self):
+        w = World()
+        for day, mine in enumerate(("", "no frontmatter, my team guide", "---\ntags: [mine]\n---\nmy team guide"), 9):
+            w.write("Guide.md", mine)
+            w.run(day)
+            self.assertEqual(w.note("Guide.md"), mine)
+        self.assertIn("Guide.md: a note of yours has this name", w.daily(9))
+        self.assertNotIn("Guide.md", w.daily(10))
+        (w.vault / "Tracker" / "Guide.md").unlink()
+        w.run(10)
+        self.assertIn(f"guide_version: {__version__}", w.note("Guide.md"))
+
+    def test_guides_name_every_section_the_user_sees(self):
+        keys = ("state", "timeline", "closing", "memo", "approve", "reject", "summary", "metrics", "changes",
+                "candidates", "unfiled", "carried", "ops", "instructions")
+        for lang, labels in LABELS.items():
+            text = (Path(__file__).parent.parent / "scripts" / "tracker" / "templates" / f"guide.{lang}.md").read_text()
+            for key in keys:
+                self.assertIn(labels[key], text, f"{lang}: {key}")
+            for skill in ("/issue-tracker:update", "/issue-tracker:refresh", "/issue-tracker:doctor"):
+                self.assertIn(skill, text, f"{lang}: {skill}")
+
+
+def refusing(prefix):
+    """DirVault.write that refuses paths starting with prefix, like a vault agent whose write did not stick."""
+    real = DirVault.write
+
+    def write(self, path, text):
+        if path.startswith(prefix):
+            raise VaultError(f"vault write: {path} differs from what was sent")
+        return real(self, path, text)
+    return mock.patch.object(DirVault, "write", write)
+
+
+class BaselineTest(unittest.TestCase):
+    """The edit baseline follows what is on disk, so the runner's own unsaved changes never read as the user's."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+        self.w.reply("track", track(links=[{"unit": "mail:t3", "via": "anchor"}], anchors=[{"anchor": "BSP-1"}]), track())
+        self.w.run(9)
+        self.active = {"active_units": [{"unit": "mail:t1"}], "candidates": [], "covered": ["mail"]}
+
+    def test_unsaved_unlink_does_not_come_back_as_a_hand_added_thread(self):
+        w = self.w
+        w.check(9, proposal_id("unlink", "iss-20261209-01", "mail:t3"))
+        with refusing("Issues/"):
+            w.run(10)
+        w.reply("discover", self.active)
+        w.run(11)
+        args = w.calls("track")[-1]["args"]
+        self.assertNotIn("mail:t3", args["backfill_units"])
+        self.assertFalse(args["issue"]["user_edited"])
+        self.assertNotIn("mail:t3", w.note("Issues/SMMU.md").split("rejected:")[0])
+
+    def test_unlinked_thread_leaves_the_backfill(self):
+        w = self.w
+        w.check(9, proposal_id("unlink", "iss-20261209-01", "mail:t3"))
+        w.run(10)
+        self.assertNotIn("mail:t3", w.calls("track")[-1]["args"]["backfill_units"])
+
+    def test_failed_daily_write_keeps_the_baseline(self):
+        w = self.w
+        w.check(9, proposal_id("anchor", "iss-20261209-01", "BSP-1"))
+        with refusing("Daily/"):
+            self.assertEqual(w.run(10), 1)
+        self.assertIn("  - BSP-1", w.note("Issues/SMMU.md"))
+        w.reply("discover", self.active)
+        w.run(11)
+        self.assertFalse(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+    def test_edit_reports_a_retracked_state_it_could_not_save(self):
+        w = self.w
+        real, seen = DirVault.write, []
+
+        def write(vault, path, text):
+            if path.startswith("Issues/"):
+                seen.append(path)
+                if len(seen) > 1:
+                    raise VaultError(f"vault write: {path} differs from what was sent")
+            return real(vault, path, text)
+        w.reply("track", track(state="- never saved"))
+        with mock.patch.object(DirVault, "write", write):
+            code = w.cli("edit", "iss-20261209-01", stdin=json.dumps({"memo_add": ["x"]}))
+        self.assertEqual(code, 1)
+        self.assertIn("- 2026-12-10: x", w.note("Issues/SMMU.md"))
+        self.assertNotIn("never saved", w.out)
+        self.assertIn("could not be saved", w.err)
+
+    def test_edit_that_cannot_be_written_stops_before_anything_else(self):
+        w = self.w
+        before, state = w.note("Issues/SMMU.md"), w.state()
+        calls = len(w.calls())
+        with refusing("Issues/"):
+            code = w.cli("edit", "iss-20261209-01", stdin=json.dumps({"memo_add": ["x"]}))
+        self.assertEqual(code, 1)
+        self.assertIn("vault", w.err)
+        self.assertEqual(w.note("Issues/SMMU.md"), before)
+        self.assertEqual(w.state(), state)
+        self.assertEqual(len(w.calls()), calls)
+
+
+class MigrateCommandTest(unittest.TestCase):
+    """setup asks the user which pre-update notes to apply; `migrate` lists them and records the choice."""
+
+    def setUp(self):
+        w = self.w = World()
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.issue("Boot", extra="threads:\n  - mail:t2\n")
+        w.write("Issues/Quiet.md", "---\ntitle: quiet\nstatus: active\nthreads:\n  - mail:q1\n---\n\n## Memo\n")
+        w.write("Issues/Paused.md", "---\ntitle: p\nstatus: paused\n---\n\n## Memo\nold note\n")
+        w.run(9)
+        state = w.state()
+        for rec in state["issues"].values():
+            rec.pop("seen", None)
+        (w.home / "state.json").write_text(json.dumps(state))
+        self.ids = {stem: re.search(r"^id: (iss-\S+)", w.note(f"Issues/{stem}.md"), re.M).group(1) for stem in ("SMMU", "Boot")}
+        self.tracked = len(w.calls("track"))
+
+    def test_lists_tracked_issues_holding_notes(self):
+        w = self.w
+        self.assertEqual(w.cli("migrate"), 0, w.err)
+        rows = json.loads(w.out)
+        self.assertEqual(sorted(r["id"] for r in rows), sorted(self.ids.values()))
+        self.assertEqual({r["memo"] for r in rows}, {"mine"})
+        self.assertEqual(w.cli("migrate"), 0)
+        self.assertEqual(len(json.loads(w.out)), 2)
+
+    def test_apply_some_and_baseline_the_rest(self):
+        w = self.w
+        self.assertEqual(w.cli("migrate", "--apply", self.ids["SMMU"]), 0, w.err)
+        self.assertIn("1 of 2", w.out)
+        self.assertEqual(w.cli("migrate"), 0)
+        self.assertEqual(json.loads(w.out), [])
+        w.run(10, "--refresh")
+        calls = w.calls("track")[self.tracked:]
+        self.assertEqual([c["args"]["issue"]["id"] for c in calls], [self.ids["SMMU"]])
+        self.assertTrue(calls[0]["args"]["issue"]["user_edited"])
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), self.tracked + 1)
+        self.assertNotIn("before the update", w.daily(11))
+
+    def test_none_and_all(self):
+        w = self.w
+        self.assertEqual(w.cli("migrate", "--none"), 0, w.err)
+        w.run(10)
+        self.assertEqual(len(w.calls("track")), self.tracked)
+        self.assertNotIn("before the update", w.daily(10))
+
+    def test_all_flags_every_pending_issue(self):
+        w = self.w
+        self.assertEqual(w.cli("migrate", "--all"), 0, w.err)
+        w.run(10)
+        ids = {c["args"]["issue"]["id"] for c in w.calls("track")[self.tracked:]}
+        self.assertEqual(ids, set(self.ids.values()))
+
+    def test_unknown_id_is_refused(self):
+        w = self.w
+        state = w.state()
+        self.assertEqual(w.cli("migrate", "--apply", "iss-20991231-01"), 3)
+        self.assertEqual(w.state(), state)
+
+    def test_records_only_its_own_choice(self):
+        w = self.w
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", "status: closed"))
+        self.assertEqual(w.cli("migrate", "--none"), 0, w.err)
+        w.run(10)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("closed: 2026-12-10", note)
+        self.assertIn("## Closing summary", note)
 
 
 class AgentVaultRunTest(unittest.TestCase):
