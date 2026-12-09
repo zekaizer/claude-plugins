@@ -7,11 +7,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tracker import __version__
 from tracker.cli import main
 from tracker.config import LABELS
 from tracker.state import proposal_id
+from tracker.vault import DirVault, VaultError
 
 FAKE = str(Path(__file__).parent / "fake" / "claude")
 CHECK_OK = {"providers": [{"name": "mail", "reachable": True, "fresh_until": "2030-01-01T00:00:00+09:00"}]}
@@ -974,6 +976,86 @@ class GuideNoteTest(unittest.TestCase):
                 self.assertIn(labels[key], text, f"{lang}: {key}")
             for skill in ("/issue-tracker:update", "/issue-tracker:refresh", "/issue-tracker:doctor"):
                 self.assertIn(skill, text, f"{lang}: {skill}")
+
+
+def refusing(prefix):
+    """DirVault.write that refuses paths starting with prefix, like a vault agent whose write did not stick."""
+    real = DirVault.write
+
+    def write(self, path, text):
+        if path.startswith(prefix):
+            raise VaultError(f"vault write: {path} differs from what was sent")
+        return real(self, path, text)
+    return mock.patch.object(DirVault, "write", write)
+
+
+class BaselineTest(unittest.TestCase):
+    """The edit baseline follows what is on disk, so the runner's own unsaved changes never read as the user's."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+        self.w.reply("track", track(links=[{"unit": "mail:t3", "via": "anchor"}], anchors=[{"anchor": "BSP-1"}]), track())
+        self.w.run(9)
+        self.active = {"active_units": [{"unit": "mail:t1"}], "candidates": [], "covered": ["mail"]}
+
+    def test_unsaved_unlink_does_not_come_back_as_a_hand_added_thread(self):
+        w = self.w
+        w.check(9, proposal_id("unlink", "iss-20261209-01", "mail:t3"))
+        with refusing("Issues/"):
+            w.run(10)
+        w.reply("discover", self.active)
+        w.run(11)
+        args = w.calls("track")[-1]["args"]
+        self.assertNotIn("mail:t3", args["backfill_units"])
+        self.assertFalse(args["issue"]["user_edited"])
+        self.assertNotIn("mail:t3", w.note("Issues/SMMU.md").split("rejected:")[0])
+
+    def test_unlinked_thread_leaves_the_backfill(self):
+        w = self.w
+        w.check(9, proposal_id("unlink", "iss-20261209-01", "mail:t3"))
+        w.run(10)
+        self.assertNotIn("mail:t3", w.calls("track")[-1]["args"]["backfill_units"])
+
+    def test_failed_daily_write_keeps_the_baseline(self):
+        w = self.w
+        w.check(9, proposal_id("anchor", "iss-20261209-01", "BSP-1"))
+        with refusing("Daily/"):
+            self.assertEqual(w.run(10), 1)
+        self.assertIn("  - BSP-1", w.note("Issues/SMMU.md"))
+        w.reply("discover", self.active)
+        w.run(11)
+        self.assertFalse(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+    def test_edit_reports_a_retracked_state_it_could_not_save(self):
+        w = self.w
+        real, seen = DirVault.write, []
+
+        def write(vault, path, text):
+            if path.startswith("Issues/"):
+                seen.append(path)
+                if len(seen) > 1:
+                    raise VaultError(f"vault write: {path} differs from what was sent")
+            return real(vault, path, text)
+        w.reply("track", track(state="- never saved"))
+        with mock.patch.object(DirVault, "write", write):
+            code = w.cli("edit", "iss-20261209-01", stdin=json.dumps({"memo_add": ["x"]}))
+        self.assertEqual(code, 1)
+        self.assertIn("- 2026-12-10: x", w.note("Issues/SMMU.md"))
+        self.assertNotIn("never saved", w.out)
+        self.assertIn("could not be saved", w.err)
+
+    def test_edit_that_cannot_be_written_stops_before_anything_else(self):
+        w = self.w
+        before, state = w.note("Issues/SMMU.md"), w.state()
+        calls = len(w.calls())
+        with refusing("Issues/"):
+            code = w.cli("edit", "iss-20261209-01", stdin=json.dumps({"memo_add": ["x"]}))
+        self.assertEqual(code, 1)
+        self.assertIn("vault", w.err)
+        self.assertEqual(w.note("Issues/SMMU.md"), before)
+        self.assertEqual(w.state(), state)
+        self.assertEqual(len(w.calls()), calls)
 
 
 class AgentVaultRunTest(unittest.TestCase):

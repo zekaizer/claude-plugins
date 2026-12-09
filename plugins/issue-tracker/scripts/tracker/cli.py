@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from . import __version__, config
 from .agent import AgentError, Claude
+from .notes import Note
 from .run import EditError, Runner
 from .state import State
 from .vault import AgentVault, DirVault, VaultError
@@ -117,7 +118,11 @@ def cmd_edit(home, a):
         runner.log(f"edit done: {len(runner.plan)} notes written")
         report_run(runner, now)
         issue = runner.issues[a.issue]
-        print(f"\n{issue.path} - {issue.status}\n{issue.note.section(runner.L['state']).strip()}")
+        saved = Note(issue.original)
+        print(f"\n{issue.path} - {saved.get('status')}\n{saved.section(runner.L['state']).strip()}")
+        if issue.note.render() != issue.original:
+            print("the edit was written, but the re-tracked state could not be saved; the next run retries", file=sys.stderr)
+            return 1
         return 0
     return with_runner(home, a, a.dry_run, body)
 

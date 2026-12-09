@@ -263,9 +263,10 @@ class Runner:
             self.targets.add(issue.id)
 
     def remember(self):
-        """Baseline for _user_edits, taken after the runner's own changes so they never read as the user's."""
+        """Baseline for _user_edits from what is on disk, so a change the runner failed to save never reads as the user's."""
         for issue in self.issues.values():
-            self.state.issue(issue.id)["seen"] = {"fp": self._fingerprint(issue.note), "threads": issue.note.get_list("threads")}
+            saved = Note(issue.original) if issue.original else issue.note
+            self.state.issue(issue.id)["seen"] = {"fp": self._fingerprint(saved), "threads": saved.get_list("threads")}
 
     def _retire(self, issue_id, *kinds):
         """The user settled it by editing the note - a proposal still asking would act on a stale question."""
@@ -323,7 +324,9 @@ class Runner:
         entry = self.state.day(self.today).get(issue.id, {})
         entry["lines"] = [l for l in entry.get("lines", []) if f"<!--ref:{unit} " not in l]
         entry["links"] = [u for u in entry.get("links", []) if u != unit]
-        self.state.issue(issue.id)["force"] = True
+        rec = self.state.issue(issue.id)
+        rec["backfill"] = [u for u in rec.get("backfill", []) if u != unit]
+        rec["force"] = True
         self.targets.add(issue.id)
 
     def _apply_anchor(self, issue, anchor, yes):
@@ -906,6 +909,8 @@ class Runner:
         self.load()
         if edit:
             self.apply_edit(*edit)
+            if not self.save(self.issues[edit[0]]):
+                raise VaultError(self.ops[-1])
         self.read_decisions()
         self.apply_decisions()
         for issue in self.issues.values():
@@ -928,9 +933,10 @@ class Runner:
         self.judge()
         if refresh is None:
             self.summarize()
+        self.remember()
+        self._checkpoint()
         self.write_guide_note()
         self.write_daily()
-        self.remember()
         self.state.prune_days(30)
         self._checkpoint()
 
