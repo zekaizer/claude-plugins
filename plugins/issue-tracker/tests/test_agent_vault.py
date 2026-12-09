@@ -130,7 +130,9 @@ class ConfigTest(unittest.TestCase):
         for text, key in [("", "vault.path"), ('[vault]\nmode = "agent"\n', "vault.tools"),
                           ('[vault]\npath = "/v"\n[[providers]]\nname = "a:b"\nguide = "g"\ntools = ["x"]\n', "provider name"),
                           ('[claude]\nfallback_models = "sonnet"\n[vault]\npath = "/v"\n', "claude.fallback_models"),
-                          ('[claude]\nfallback_models = ["a,b"]\n[vault]\npath = "/v"\n', "claude.fallback_models")]:
+                          ('[claude]\nfallback_models = ["a,b"]\n[vault]\npath = "/v"\n', "claude.fallback_models"),
+                          ('[vault]\npath = "/v"\n[limits]\nmigrate_cap = "5"\n', "limits.migrate_cap"),
+                          ('[vault]\npath = "/v"\n[limits]\nmax_turns = true\n', "limits.max_turns")]:
             with self.assertRaises(ValueError) as cm:
                 self.load(text)
             self.assertIn(key, str(cm.exception))

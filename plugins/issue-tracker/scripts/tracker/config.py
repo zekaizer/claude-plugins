@@ -67,6 +67,9 @@ def load(path):
     if cfg["language"] not in LABELS:
         raise ValueError(f"language must be one of {sorted(LABELS)}")
     ZoneInfo(cfg["timezone"])
+    for key, value in cfg["limits"].items():
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(f"limits.{key} must be an integer")
     fb = cfg["claude"]["fallback_models"]
     if not isinstance(fb, list) or not all(isinstance(m, str) and m and "," not in m for m in fb):
         raise ValueError("claude.fallback_models must be a list of model names")
