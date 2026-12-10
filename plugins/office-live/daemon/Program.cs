@@ -43,6 +43,7 @@ namespace OfficeLive
             {
                 if (!first) return;
 
+                Picture.Init(dir);
                 Routes["health"] = Health;
                 Routes["shutdown"] = Shutdown;
                 Routes["list"] = Listing.List;
@@ -128,7 +129,9 @@ namespace OfficeLive
 
             try
             {
-                Response.Write(stream, status, Json.Serialize(body));
+                Picture picture = body as Picture;
+                if (picture != null) Response.Write(stream, status, "image/png", picture.Png);
+                else Response.Write(stream, status, Json.Serialize(body));
             }
             catch (IOException)
             {

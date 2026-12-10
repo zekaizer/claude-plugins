@@ -15,6 +15,12 @@ namespace OfficeLive
         const int XlCellTypeVisible = 12;
         const int MaxMergeProbes = 1000;
         const int NoCellsFound = unchecked((int)0x800A03EC);
+        const int MsoAutoShape = 1;
+        const int MsoChart = 3;
+        const int MsoComment = 4;
+        const int MsoLinkedPicture = 11;
+        const int MsoPicture = 13;
+        const int MsoTextBox = 17;
 
         public static void Register(Dictionary<string, Handler> routes)
         {
@@ -23,6 +29,9 @@ namespace OfficeLive
             routes["excel/selection"] = Selection;
             routes["excel/comments"] = Comments;
             routes["excel/find"] = Find;
+            routes["excel/charts"] = ChartList;
+            routes["excel/shapes"] = Shapes;
+            routes["excel/image"] = Image;
         }
 
         static string Address(object range)
@@ -124,10 +133,9 @@ namespace OfficeLive
             string q = req.Need("q");
             int max = req.Int("max", 50, 1, Limit.Items);
             StringComparison how = req.Flag("match_case") ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-            string only = req.Get("sheet");
             List<object> matches = new List<object>();
             bool truncated = false;
-            foreach (object ws in only == null ? Com.Each(Com.Get(book, "Worksheets")) : new[] { Sheet(book, only) })
+            foreach (object ws in Worksheets(book, req))
             {
                 object used = Com.Get(ws, "UsedRange");
                 int top = Com.Int(used, "Row");
@@ -154,6 +162,75 @@ namespace OfficeLive
                 if (truncated) break;
             }
             return Json.Obj("doc", Com.Str(book, "Name"), "matches", matches, "truncated", truncated);
+        }
+
+        static IEnumerable Worksheets(object book, Request req)
+        {
+            string only = req.Get("sheet");
+            return only == null ? Com.Each(Com.Get(book, "Worksheets")) : new[] { Sheet(book, only) };
+        }
+
+        static object ChartList(Request req)
+        {
+            object book = App.Open(App.Attach(), req);
+            List<object> charts = new List<object>();
+            foreach (object ws in Worksheets(book, req))
+            {
+                object objects = Com.Get(ws, "ChartObjects");
+                int count = Com.Int(objects, "Count");
+                for (int i = 1; i <= count; i++)
+                {
+                    object holder = Com.Get(objects, "Item", i);
+                    Dictionary<string, object> chart = Charts.Describe(Com.Get(holder, "Chart"));
+                    chart["sheet"] = Com.Str(ws, "Name");
+                    chart["name"] = Com.Str(holder, "Name");
+                    chart["anchor"] = Address(Com.Get(holder, "TopLeftCell")) + ":" + Address(Com.Get(holder, "BottomRightCell"));
+                    charts.Add(chart);
+                }
+            }
+            return Json.Obj("doc", Com.Str(book, "Name"), "charts", charts);
+        }
+
+        // Pictures, text boxes and drawing shapes. Charts and comment boxes have their own readers.
+        static object Shapes(Request req)
+        {
+            object book = App.Open(App.Attach(), req);
+            List<object> shapes = new List<object>();
+            foreach (object ws in Worksheets(book, req))
+            {
+                foreach (object s in Com.Each(Com.Get(ws, "Shapes")))
+                {
+                    int type = Com.Int(s, "Type");
+                    if (type == MsoChart || type == MsoComment) continue;
+                    bool picture = type == MsoPicture || type == MsoLinkedPicture;
+                    string text = (type == MsoAutoShape || type == MsoTextBox) && Com.Bool(s, "TextFrame2", "HasText")
+                        ? Com.Str(s, "TextFrame2", "TextRange", "Text").Replace('\r', '\n') : null;
+                    shapes.Add(Json.Obj("sheet", Com.Str(ws, "Name"), "name", Com.Str(s, "Name"), "kind", picture ? "picture" : "shape",
+                                        "alt", Com.Str(s, "AlternativeText"), "cell", Address(Com.Get(s, "TopLeftCell")), "text", text));
+                }
+            }
+            bool truncated = shapes.Count > Limit.Items;
+            if (truncated) shapes.RemoveRange(Limit.Items, shapes.Count - Limit.Items);
+            return Json.Obj("doc", Com.Str(book, "Name"), "shapes", shapes, "truncated", truncated);
+        }
+
+        static object Image(Request req)
+        {
+            object book = App.Open(App.Attach(), req);
+            string name = req.Need("chart");
+            foreach (object ws in Worksheets(book, req))
+            {
+                object objects = Com.Get(ws, "ChartObjects");
+                int count = Com.Int(objects, "Count");
+                for (int i = 1; i <= count; i++)
+                {
+                    object holder = Com.Get(objects, "Item", i);
+                    if (!OfficeApp.Same(name, Com.Str(holder, "Name"))) continue;
+                    object chart = Com.Get(holder, "Chart");
+                    return Picture.Exported(delegate(string path) { Com.Get(chart, "Export", path); });
+                }
+            }
+            throw new OfficeError(409, "chart_not_found", "No chart named " + name + ". List them with excel charts.");
         }
 
         static object Sheet(object book, string name)

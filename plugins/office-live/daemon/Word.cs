@@ -19,6 +19,10 @@ namespace OfficeLive
         const int WdListBullet = 2;
         const int WdListPictureBullet = 6;
         const int WdFindStop = 0;
+        const int MsoAutoShape = 1;
+        const int MsoCallout = 2;
+        const int MsoFreeform = 5;
+        const int MsoTextBox = 17;
         const int MaxFindText = 255;
 
         // Replaces the document positions [At, Resume) with Insert.
@@ -47,6 +51,8 @@ namespace OfficeLive
             routes["word/comments"] = Comments;
             routes["word/revisions"] = Revisions;
             routes["word/find"] = Find;
+            routes["word/shapes"] = Shapes;
+            routes["word/image"] = Image;
         }
 
         static object Outline(Request req)
@@ -254,6 +260,40 @@ namespace OfficeLive
                 pos = stop;
             }
             return Json.Obj("doc", Com.Str(doc, "Name"), "matches", matches, "truncated", truncated);
+        }
+
+        // Pictures and drawing shapes. `offset` is where an inline one sits or a floating one is anchored.
+        static object Shapes(Request req)
+        {
+            object doc = App.Open(App.Attach(), req);
+            List<object> shapes = new List<object>();
+            foreach (object s in Com.Each(Com.Get(doc, "InlineShapes")))
+                shapes.Add(Json.Obj("kind", "inline", "offset", Com.Int(s, "Range", "Start"), "name", null, "alt", Com.Str(s, "AlternativeText"), "text", null));
+            foreach (object s in Com.Each(Com.Get(doc, "Shapes")))
+            {
+                // Asking a line or a picture for its text frame fails.
+                int type = Com.Int(s, "Type");
+                bool canHoldText = type == MsoAutoShape || type == MsoCallout || type == MsoFreeform || type == MsoTextBox;
+                string text = canHoldText && Com.Bool(s, "TextFrame", "HasText") ? Clean(Com.Str(s, "TextFrame", "TextRange", "Text")).Trim() : null;
+                shapes.Add(Json.Obj("kind", "floating", "offset", Com.Int(s, "Anchor", "Start"), "name", Com.Str(s, "Name"),
+                                    "alt", Com.Str(s, "AlternativeText"), "text", text));
+            }
+            bool truncated = shapes.Count > Limit.Items;
+            if (truncated) shapes.RemoveRange(Limit.Items, shapes.Count - Limit.Items);
+            return Json.Obj("doc", Com.Str(doc, "Name"), "shapes", shapes, "truncated", truncated);
+        }
+
+        // Renders [offset, end) the way Word lays it out. Word hands the rendering over in memory.
+        static object Image(Request req)
+        {
+            object doc = App.Open(App.Attach(), req);
+            int limit = Com.Int(doc, "Content", "End");
+            req.Need("offset");
+            int from = req.Int("offset", 0, 0, int.MaxValue);
+            int to = req.Int("end", from + 1, 0, int.MaxValue);
+            if (from >= to || to > limit) throw new OfficeError(400, "bad_request", "Give offset < end <= " + limit + ".");
+            byte[] emf = (byte[])Com.Get(Com.Get(doc, "Range", from, to), "EnhMetaFileBits");
+            return Picture.FromMetafile(emf, req.Int("width", 1200, 100, 4000));
         }
 
         static string StoryKind(int storyType)

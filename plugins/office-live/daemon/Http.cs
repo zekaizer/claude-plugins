@@ -105,9 +105,13 @@ namespace OfficeLive
     {
         public static void Write(NetworkStream stream, int status, string json)
         {
-            byte[] body = Encoding.UTF8.GetBytes(json);
+            Write(stream, status, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+        }
+
+        public static void Write(NetworkStream stream, int status, string contentType, byte[] body)
+        {
             string head = "HTTP/1.1 " + status + " " + (status == 200 ? "OK" : "Error") + "\r\n" +
-                          "Content-Type: application/json; charset=utf-8\r\n" +
+                          "Content-Type: " + contentType + "\r\n" +
                           "Content-Length: " + body.Length + "\r\n" +
                           "Connection: close\r\n\r\n";
             byte[] headBytes = Encoding.ASCII.GetBytes(head);

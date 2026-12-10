@@ -14,6 +14,9 @@ namespace OfficeLive
         const int PpSelectionText = 3;
         const int NotesBodyPlaceholder = 2;
         const int MsoPlaceholder = 14;
+        const int MsoLinkedPicture = 11;
+        const int MsoPicture = 13;
+        const int PpShapeFormatPng = 2;
 
         public static void Register(Dictionary<string, Handler> routes)
         {
@@ -22,6 +25,7 @@ namespace OfficeLive
             routes["ppt/selection"] = Selection;
             routes["ppt/comments"] = Comments;
             routes["ppt/find"] = Find;
+            routes["ppt/image"] = Image;
         }
 
         static string Clean(string raw)
@@ -104,16 +108,22 @@ namespace OfficeLive
             return Com.Int(window, "View", "Slide", "SlideIndex");
         }
 
-        static object Slide(Request req)
+        // The slide named by `index`, or the one on screen.
+        static object Pick(object pres, Request req)
         {
-            object pres = App.Open(App.Attach(), req);
             int count = Com.Int(pres, "Slides", "Count");
             int index = req.Int("index", 0, 0, int.MaxValue);
             if (index == 0) index = OnScreen(pres);
             if (index < 1 || index > count)
                 throw new OfficeError(409, "slide_not_found", "The presentation has " + count + " slides; give index=1.." + count + ".");
+            return Com.Get(Com.Get(pres, "Slides"), "Item", index);
+        }
 
-            object slide = Com.Get(Com.Get(pres, "Slides"), "Item", index);
+        static object Slide(Request req)
+        {
+            object pres = App.Open(App.Attach(), req);
+            object slide = Pick(pres, req);
+            int index = Com.Int(slide, "SlideIndex");
             List<object> shapes = new List<object>();
             foreach (object shape in Com.Each(Com.Get(slide, "Shapes"))) Collect(shape, shapes);
 
@@ -169,7 +179,7 @@ namespace OfficeLive
                 shapes.Add(Json.Obj("name", "notes", "text", Notes(slide)));
                 foreach (Dictionary<string, object> shape in shapes)
                 {
-                    foreach (string line in ((string)shape["text"]).Split('\n'))
+                    foreach (string line in ((string)shape["text"] ?? "").Split('\n'))
                     {
                         if (line.IndexOf(q, how) < 0) continue;
                         if (matches.Count == max)
@@ -209,7 +219,77 @@ namespace OfficeLive
             {
                 text = FrameText(shape);
             }
-            if (text != null) into.Add(Json.Obj("name", Com.Str(shape, "Name"), "placeholder", Placeholder(shape), "text", text));
+            int type = Com.Int(shape, "Type");
+            string alt = Com.Str(shape, "AlternativeText");
+            Dictionary<string, object> entry = Json.Obj("name", Com.Str(shape, "Name"), "kind", "shape", "placeholder", Placeholder(shape),
+                                                        "alt", string.IsNullOrEmpty(alt) ? null : alt, "text", text);
+            if (Com.Bool(shape, "HasTable"))
+            {
+                entry["kind"] = "table";
+            }
+            else if (Com.Bool(shape, "HasChart"))
+            {
+                entry["kind"] = "chart";
+                entry["chart"] = Charts.Describe(Com.Get(shape, "Chart"));
+            }
+            else if (Com.Bool(shape, "HasSmartArt"))
+            {
+                List<object> nodes = new List<object>();
+                object all = Com.Walk(shape, "SmartArt", "AllNodes");
+                int count = Com.Int(all, "Count");
+                for (int i = 1; i <= count; i++)
+                {
+                    object node = Com.Get(all, "Item", i);
+                    nodes.Add(Json.Obj("level", Com.Int(node, "Level"), "text", Clean(Com.Str(node, "TextFrame2", "TextRange", "Text"))));
+                }
+                entry["kind"] = "smartart";
+                entry["nodes"] = nodes;
+            }
+            else if (Com.Bool(shape, "Connector"))
+            {
+                object ends = Com.Get(shape, "ConnectorFormat");
+                entry["kind"] = "connector";
+                entry["from"] = Com.Bool(ends, "BeginConnected") ? Com.Str(ends, "BeginConnectedShape", "Name") : null;
+                entry["to"] = Com.Bool(ends, "EndConnected") ? Com.Str(ends, "EndConnectedShape", "Name") : null;
+            }
+            else if (type == MsoPicture || type == MsoLinkedPicture)
+            {
+                entry["kind"] = "picture";
+            }
+            else if (text != null)
+            {
+                entry["kind"] = "text";
+            }
+            into.Add(entry);
+        }
+
+        // A slide, or one of its shapes when `shape` names it, as PowerPoint draws it.
+        static object Image(Request req)
+        {
+            object pres = App.Open(App.Attach(), req);
+            object slide = Pick(pres, req);
+            string name = req.Get("shape");
+            if (name == null)
+            {
+                int width = req.Int("width", 1280, 100, 4000);
+                object page = Com.Get(pres, "PageSetup");
+                int height = (int)Math.Round(width * Convert.ToDouble(Com.Get(page, "SlideHeight")) / Convert.ToDouble(Com.Get(page, "SlideWidth")));
+                return Picture.Exported(delegate(string path) { Com.Get(slide, "Export", path, "PNG", width, height); });
+            }
+            object shape = Named(Com.Get(slide, "Shapes"), name);
+            if (shape == null) throw new OfficeError(409, "shape_not_found", "The slide has no shape named " + name + ". List them with ppt slide.");
+            return Picture.Exported(delegate(string path) { Com.Get(shape, "Export", path, PpShapeFormatPng); });
+        }
+
+        static object Named(object shapes, string name)
+        {
+            foreach (object shape in Com.Each(shapes))
+            {
+                if (OfficeApp.Same(name, Com.Str(shape, "Name"))) return shape;
+                object inner = Com.Int(shape, "Type") == MsoGroup ? Named(Com.Get(shape, "GroupItems"), name) : null;
+                if (inner != null) return inner;
+            }
+            return null;
         }
 
         static object Selection(Request req)

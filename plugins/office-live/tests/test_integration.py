@@ -9,6 +9,7 @@ It runs `setup` itself, into a temporary home.
 import functools
 import json
 import re
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -49,6 +50,15 @@ def rich(app):
     return "doc=" + next(d["name"] for d in docs if not d["active"])
 
 
+def png(*args):
+    """Runs an image command and returns the (width, height) of the PNG it saved."""
+    got = ok(*args)
+    data = Path(got["path"]).read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or len(data) != got["bytes"]:
+        raise AssertionError(f"{args} did not save a PNG of {got['bytes']} bytes at {got['path']}")
+    return struct.unpack(">II", data[16:24])
+
+
 def setUpModule():
     global HOME
     HOME = tempfile.TemporaryDirectory()
@@ -83,6 +93,11 @@ class Daemon(unittest.TestCase):
 
     def test_unknown_endpoint(self):
         self.assertEqual(fail("word", "nope"), "unknown_endpoint")
+
+    def test_exports_leave_no_file_on_the_windows_side(self):
+        png("ppt", "image", "index=1")
+        scratch = Path(Path(HOME.name, "config").read_text().strip(), "tmp")
+        self.assertEqual(list(scratch.iterdir()), [])
 
     def test_starts_on_demand_after_stop_with_a_new_token(self):
         first = ok("health")["pid"]
@@ -209,6 +224,22 @@ class Word(unittest.TestCase):
     def test_find_needs_a_query(self):
         self.assertEqual(fail("word", "find"), "bad_request")
 
+    def test_shapes(self):
+        shapes = ok("word", "shapes", rich("word"))["shapes"]
+        marker = re.search(r"\[image@(\d+):", ok("word", "text", rich("word"))["text"])
+        self.assertEqual([(s["offset"], s["alt"]) for s in shapes if s["kind"] == "inline"], [(int(marker.group(1)), "Architecture diagram alt")])
+        self.assertEqual([s["text"] for s in shapes if s["kind"] == "floating"], ["Text box content"])
+
+    def test_image_of_a_range(self):
+        two = ok("word", "outline", rich("word"))["headings"][2]
+        width, height = png("word", "image", rich("word"), "offset=0", f"end={two['offset']}", "width=600")
+        self.assertEqual(width, 600)
+        self.assertGreater(height, 100)
+
+    def test_image_needs_a_range_inside_the_document(self):
+        self.assertEqual(fail("word", "image", rich("word")), "bad_request")
+        self.assertEqual(fail("word", "image", rich("word"), "offset=5", "end=5"), "bad_request")
+
 
 class Excel(unittest.TestCase):
     def test_sheets(self):
@@ -276,6 +307,20 @@ class Excel(unittest.TestCase):
         self.assertEqual([m["cell"] for m in ok("excel", "find", "q=2", "sheet=Data")["matches"]], ["B2", "C2", "C3"])
         self.assertEqual(ok("excel", "find", "q=widget", "match_case=1")["matches"], [])
 
+    def test_charts_carry_their_data(self):
+        (chart,) = ok("excel", "charts", rich("excel"))["charts"]
+        self.assertEqual((chart["sheet"], chart["type"], chart["title"]), ("Report", "column", "Share by name"))
+        self.assertEqual(chart["series"], [{"name": "Share", "values": [0.153, 0.25, 0.4], "categories": ["Alice", "Bob", "Dave"]}])
+        width, height = png("excel", "image", rich("excel"), f"chart={chart['name']}")
+        self.assertGreater(min(width, height), 100)
+
+    def test_image_of_an_unknown_chart(self):
+        self.assertEqual(fail("excel", "image", rich("excel"), "chart=Nope"), "chart_not_found")
+
+    def test_shapes_list_pictures(self):
+        shapes = ok("excel", "shapes", rich("excel"))["shapes"]
+        self.assertEqual([(s["kind"], s["alt"], s["sheet"]) for s in shapes], [("picture", "Sheet picture alt", "Report")])
+
 
 class PowerPoint(unittest.TestCase):
     def test_slides(self):
@@ -296,7 +341,25 @@ class PowerPoint(unittest.TestCase):
 
     def test_outline_levels_and_placeholders(self):
         shapes = ok("ppt", "slide", rich("powerpoint"), "index=1")["shapes"]
-        self.assertEqual([(s["placeholder"], s["text"]) for s in shapes], [("title", "Rich title"), ("body", "Top A\n\tChild A1\nTop B")])
+        self.assertEqual([(s["placeholder"], s["text"]) for s in shapes[:2]], [("title", "Rich title"), ("body", "Top A\n\tChild A1\nTop B")])
+        self.assertEqual([(s["kind"], s["alt"]) for s in shapes[2:]], [("picture", "Slide picture alt")])
+
+    def test_connectors_and_smartart(self):
+        shapes = ok("ppt", "slide", rich("powerpoint"), "index=2")["shapes"]
+        by_text = {s["text"]: s["name"] for s in shapes if s["text"]}
+        (link,) = [s for s in shapes if s["kind"] == "connector"]
+        self.assertEqual((link["from"], link["to"]), (by_text["Box A"], by_text["Box B"]))
+        (diagram,) = [s for s in shapes if s["kind"] == "smartart"]
+        self.assertEqual(diagram["nodes"], [{"level": 1, "text": f"Node {n}"} for n in range(1, 6)])
+
+    def test_image_of_a_slide_and_of_a_shape(self):
+        self.assertEqual(png("ppt", "image", rich("powerpoint"), "index=2", "width=640"), (640, 360))
+        picture = ok("ppt", "slide", rich("powerpoint"), "index=1")["shapes"][2]["name"]
+        self.assertGreater(min(png("ppt", "image", rich("powerpoint"), "index=1", f"shape={picture}")), 10)
+
+    def test_image_errors_come_as_json(self):
+        self.assertEqual(fail("ppt", "image", rich("powerpoint"), "index=9"), "slide_not_found")
+        self.assertEqual(fail("ppt", "image", rich("powerpoint"), "index=1", "shape=Nope"), "shape_not_found")
 
     def test_sections(self):
         slides = ok("ppt", "slides", rich("powerpoint"))["slides"]
