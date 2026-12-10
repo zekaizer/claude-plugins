@@ -1,5 +1,7 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace OfficeLive
@@ -19,6 +21,8 @@ namespace OfficeLive
             routes["excel/sheets"] = Sheets;
             routes["excel/range"] = Range;
             routes["excel/selection"] = Selection;
+            routes["excel/comments"] = Comments;
+            routes["excel/find"] = Find;
         }
 
         static string Address(object range)
@@ -84,6 +88,72 @@ namespace OfficeLive
             result["doc"] = Com.Str(book, "Name");
             result["sheet"] = Com.Str(ws, "Name");
             return result;
+        }
+
+        // Notes (the yellow boxes) and threaded comments of every worksheet.
+        static object Comments(Request req)
+        {
+            object book = App.Open(App.Attach(), req);
+            List<object> comments = new List<object>();
+            foreach (object ws in Com.Each(Com.Get(book, "Worksheets")))
+            {
+                string sheet = Com.Str(ws, "Name");
+                foreach (object note in Com.Each(Com.Get(ws, "Comments")))
+                    comments.Add(Json.Obj("sheet", sheet, "cell", Address(Com.Get(note, "Parent")), "kind", "note",
+                                          "author", Com.Str(note, "Author"), "text", (string)Com.Get(note, "Text")));
+                foreach (object thread in Com.Each(Com.Get(ws, "CommentsThreaded")))
+                {
+                    List<object> replies = new List<object>();
+                    foreach (object r in Com.Each(Com.Get(thread, "Replies")))
+                        replies.Add(Json.Obj("author", Com.Str(r, "Author", "Name"), "text", (string)Com.Get(r, "Text")));
+                    comments.Add(Json.Obj("sheet", sheet, "cell", Address(Com.Get(thread, "Parent")), "kind", "thread",
+                                          "author", Com.Str(thread, "Author", "Name"), "text", (string)Com.Get(thread, "Text"),
+                                          "resolved", Com.Bool(thread, "Resolved"), "replies", replies));
+                }
+            }
+            bool truncated = comments.Count > Limit.Items;
+            if (truncated) comments.RemoveRange(Limit.Items, comments.Count - Limit.Items);
+            return Json.Obj("doc", Com.Str(book, "Name"), "comments", comments, "truncated", truncated);
+        }
+
+        // Scans cell values here instead of calling Range.Find, which would overwrite the options
+        // of the user's Find dialog.
+        static object Find(Request req)
+        {
+            object book = App.Open(App.Attach(), req);
+            string q = req.Need("q");
+            int max = req.Int("max", 50, 1, Limit.Items);
+            StringComparison how = req.Flag("match_case") ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            string only = req.Get("sheet");
+            List<object> matches = new List<object>();
+            bool truncated = false;
+            foreach (object ws in only == null ? Com.Each(Com.Get(book, "Worksheets")) : new[] { Sheet(book, only) })
+            {
+                object used = Com.Get(ws, "UsedRange");
+                int top = Com.Int(used, "Row");
+                int left = Com.Int(used, "Column");
+                object raw = Com.Get(used, "Value");
+                object[,] grid = raw as object[,] ?? new object[,] { { raw } };
+                // Arrays from COM are 1-based, the one built here is 0-based.
+                int r0 = grid.GetLowerBound(0);
+                int c0 = grid.GetLowerBound(1);
+                for (int r = r0; r <= grid.GetUpperBound(0) && !truncated; r++)
+                {
+                    for (int c = c0; c <= grid.GetUpperBound(1); c++)
+                    {
+                        object value = Cell(grid[r, c]);
+                        if (value == null || Convert.ToString(value, CultureInfo.InvariantCulture).IndexOf(q, how) < 0) continue;
+                        if (matches.Count == max)
+                        {
+                            truncated = true;
+                            break;
+                        }
+                        matches.Add(Json.Obj("sheet", Com.Str(ws, "Name"), "cell", ColumnName(left + c - c0) + (top + r - r0), "value", value));
+                    }
+                }
+                if (truncated) break;
+            }
+            return Json.Obj("doc", Com.Str(book, "Name"), "matches", matches, "truncated", truncated);
         }
 
         static object Sheet(object book, string name)

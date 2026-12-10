@@ -12,9 +12,9 @@ usage: office-live --home DIR <command>
   stop                        stop the daemon
   health                      daemon version and pid (starts it when needed)
   list                        running Office apps and their open documents
-  word outline|text|selection|stories [key=value ...]
-  excel sheets|range|selection [key=value ...]
-  ppt slides|slide|selection [key=value ...]
+  word outline|text|selection|stories|comments|revisions|find [key=value ...]
+  excel sheets|range|selection|comments|find [key=value ...]
+  ppt slides|slide|selection|comments|find [key=value ...]
 
 exit: 0 ok, 1 daemon returned an error (JSON on stdout), 2 usage,
       3 not set up or daemon version differs from the plugin, 4 daemon did not start

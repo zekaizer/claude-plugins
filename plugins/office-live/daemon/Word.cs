@@ -18,6 +18,8 @@ namespace OfficeLive
         const int WdRevisionMovedFrom = 14;
         const int WdListBullet = 2;
         const int WdListPictureBullet = 6;
+        const int WdFindStop = 0;
+        const int MaxFindText = 255;
 
         // Replaces the document positions [At, Resume) with Insert.
         sealed class Edit
@@ -42,6 +44,9 @@ namespace OfficeLive
             routes["word/text"] = Text;
             routes["word/selection"] = Selection;
             routes["word/stories"] = Stories;
+            routes["word/comments"] = Comments;
+            routes["word/revisions"] = Revisions;
+            routes["word/find"] = Find;
         }
 
         static object Outline(Request req)
@@ -83,7 +88,8 @@ namespace OfficeLive
                 while (j < headings.Count && (int)headings[j]["level"] > (int)headings[i]["level"]) j++;
                 headings[i]["end"] = j < headings.Count ? headings[j]["offset"] : end;
             }
-            return Json.Obj("doc", Com.Str(doc, "Name"), "end", end, "headings", headings, "truncated", truncated);
+            return Json.Obj("doc", Com.Str(doc, "Name"), "end", end, "headings", headings, "truncated", truncated,
+                            "comments", Com.Int(doc, "Comments", "Count"), "revisions", Com.Int(doc, "Revisions", "Count"));
         }
 
         static Dictionary<string, object> Heading(object para, int offset)
@@ -149,6 +155,105 @@ namespace OfficeLive
                 }
             }
             return Json.Obj("doc", Com.Str(doc, "Name"), "stories", stories);
+        }
+
+        static object Comments(Request req)
+        {
+            object doc = App.Open(App.Attach(), req);
+            List<object> comments = new List<object>();
+            bool truncated = false;
+            foreach (object c in Com.Each(Com.Get(doc, "Comments")))
+            {
+                if (Com.Get(c, "Ancestor") != null) continue; // a reply, reported under its parent
+                if (comments.Count == Limit.Items)
+                {
+                    truncated = true;
+                    break;
+                }
+                // Enumerating Replies of a comment without any yields the comment itself; indexing does not.
+                List<object> replies = new List<object>();
+                object thread = Com.Get(c, "Replies");
+                int count = Com.Int(thread, "Count");
+                for (int i = 1; i <= count; i++) replies.Add(Said(Com.Get(thread, "Item", i)));
+                Dictionary<string, object> comment = Said(c);
+                comment["offset"] = Com.Int(c, "Scope", "Start");
+                comment["anchor"] = Limit.Chars(Clean(Com.Str(c, "Scope", "Text")).Trim(), Limit.Snippet);
+                comment["resolved"] = Com.Bool(c, "Done");
+                comment["replies"] = replies;
+                comments.Add(comment);
+            }
+            return Json.Obj("doc", Com.Str(doc, "Name"), "comments", comments, "truncated", truncated);
+        }
+
+        static Dictionary<string, object> Said(object comment)
+        {
+            return Json.Obj("author", Com.Str(comment, "Author"), "date", ((DateTime)Com.Get(comment, "Date")).ToString("s"),
+                            "text", Clean(Com.Str(comment, "Range", "Text")).Trim());
+        }
+
+        static object Revisions(Request req)
+        {
+            object doc = App.Open(App.Attach(), req);
+            List<object> revisions = new List<object>();
+            bool truncated = false;
+            foreach (object rev in Com.Each(Com.Get(doc, "Revisions")))
+            {
+                if (revisions.Count == Limit.Items)
+                {
+                    truncated = true;
+                    break;
+                }
+                object span = Com.Get(rev, "Range");
+                revisions.Add(Json.Obj("type", RevisionKind(Com.Int(rev, "Type")), "author", Com.Str(rev, "Author"),
+                                       "date", ((DateTime)Com.Get(rev, "Date")).ToString("s"), "offset", Com.Int(span, "Start"),
+                                       "text", Limit.Chars(Clean(Com.Str(span, "Text")), Limit.Snippet)));
+            }
+            return Json.Obj("doc", Com.Str(doc, "Name"), "tracking", Com.Bool(doc, "TrackRevisions"), "revisions", revisions, "truncated", truncated);
+        }
+
+        static string RevisionKind(int type)
+        {
+            switch (type)
+            {
+                case 1: return "inserted";
+                case WdRevisionDelete: return "deleted";
+                case WdRevisionMovedFrom: return "moved_from";
+                case 15: return "moved_to";
+                default: return "other"; // formatting, style and table-structure changes
+            }
+        }
+
+        // Searches the main text. Find runs on a Range, so the user's selection and Find dialog stay as they are.
+        static object Find(Request req)
+        {
+            object doc = App.Open(App.Attach(), req);
+            string q = req.Need("q");
+            if (q.Length > MaxFindText) throw new OfficeError(400, "bad_request", "q must be at most " + MaxFindText + " characters.");
+            int max = req.Int("max", 20, 1, Limit.Items);
+            bool matchCase = req.Flag("match_case");
+            int end = Com.Int(doc, "Content", "End");
+            List<object> matches = new List<object>();
+            bool truncated = false;
+            int pos = 0;
+            while (pos < end)
+            {
+                // Execute narrows the range to the match. "^" starts a special code in Word's find text.
+                object range = Com.Get(doc, "Range", pos, end);
+                bool found = (bool)Com.Get(Com.Get(range, "Find"), "Execute", q.Replace("^", "^^"), matchCase, false, false, false, false, true, WdFindStop);
+                if (!found) break;
+                int start = Com.Int(range, "Start");
+                int stop = Com.Int(range, "End");
+                if (stop <= pos) break;
+                if (matches.Count == max)
+                {
+                    truncated = true;
+                    break;
+                }
+                string context = Clean(Com.Str(Com.Get(Com.Get(range, "Paragraphs"), "Item", 1), "Range", "Text")).Trim();
+                matches.Add(Json.Obj("offset", start, "end", stop, "context", Limit.Chars(context, Limit.Snippet)));
+                pos = stop;
+            }
+            return Json.Obj("doc", Com.Str(doc, "Name"), "matches", matches, "truncated", truncated);
         }
 
         static string StoryKind(int storyType)

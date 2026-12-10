@@ -20,6 +20,8 @@ namespace OfficeLive
             routes["ppt/slides"] = Slides;
             routes["ppt/slide"] = Slide;
             routes["ppt/selection"] = Selection;
+            routes["ppt/comments"] = Comments;
+            routes["ppt/find"] = Find;
         }
 
         static string Clean(string raw)
@@ -115,12 +117,72 @@ namespace OfficeLive
             List<object> shapes = new List<object>();
             foreach (object shape in Com.Each(Com.Get(slide, "Shapes"))) Collect(shape, shapes);
 
-            string notes = "";
-            object placeholders = Com.Walk(slide, "NotesPage", "Shapes", "Placeholders");
-            if (Com.Int(placeholders, "Count") >= NotesBodyPlaceholder)
-                notes = FrameText(Com.Get(placeholders, "Item", NotesBodyPlaceholder));
+            return Json.Obj("doc", Com.Str(pres, "Name"), "index", index, "title", Title(slide), "shapes", shapes, "notes", Notes(slide));
+        }
 
-            return Json.Obj("doc", Com.Str(pres, "Name"), "index", index, "title", Title(slide), "shapes", shapes, "notes", notes);
+        static string Notes(object slide)
+        {
+            object placeholders = Com.Walk(slide, "NotesPage", "Shapes", "Placeholders");
+            return Com.Int(placeholders, "Count") >= NotesBodyPlaceholder ? FrameText(Com.Get(placeholders, "Item", NotesBodyPlaceholder)) : "";
+        }
+
+        static object Comments(Request req)
+        {
+            object pres = App.Open(App.Attach(), req);
+            List<object> comments = new List<object>();
+            foreach (object slide in Com.Each(Com.Get(pres, "Slides")))
+            {
+                foreach (object c in Com.Each(Com.Get(slide, "Comments")))
+                {
+                    List<object> replies = new List<object>();
+                    foreach (object r in Com.Each(Com.Get(c, "Replies"))) replies.Add(Said(r));
+                    Dictionary<string, object> comment = Said(c);
+                    comment["slide"] = Com.Int(slide, "SlideIndex");
+                    comment["replies"] = replies;
+                    comments.Add(comment);
+                }
+            }
+            bool truncated = comments.Count > Limit.Items;
+            if (truncated) comments.RemoveRange(Limit.Items, comments.Count - Limit.Items);
+            return Json.Obj("doc", Com.Str(pres, "Name"), "comments", comments, "truncated", truncated);
+        }
+
+        static Dictionary<string, object> Said(object comment)
+        {
+            return Json.Obj("author", Com.Str(comment, "Author"), "date", ((DateTime)Com.Get(comment, "DateTime")).ToString("s"),
+                            "text", Clean(Com.Str(comment, "Text")));
+        }
+
+        // Searches shape text and speaker notes of every slide, one line at a time.
+        static object Find(Request req)
+        {
+            object pres = App.Open(App.Attach(), req);
+            string q = req.Need("q");
+            int max = req.Int("max", 20, 1, Limit.Items);
+            StringComparison how = req.Flag("match_case") ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            List<object> matches = new List<object>();
+            bool truncated = false;
+            foreach (object slide in Com.Each(Com.Get(pres, "Slides")))
+            {
+                List<object> shapes = new List<object>();
+                foreach (object shape in Com.Each(Com.Get(slide, "Shapes"))) Collect(shape, shapes);
+                shapes.Add(Json.Obj("name", "notes", "text", Notes(slide)));
+                foreach (Dictionary<string, object> shape in shapes)
+                {
+                    foreach (string line in ((string)shape["text"]).Split('\n'))
+                    {
+                        if (line.IndexOf(q, how) < 0) continue;
+                        if (matches.Count == max)
+                        {
+                            truncated = true;
+                            break;
+                        }
+                        matches.Add(Json.Obj("slide", Com.Int(slide, "SlideIndex"), "shape", shape["name"], "context", Limit.Chars(line.Trim(), Limit.Snippet)));
+                    }
+                }
+                if (truncated) break;
+            }
+            return Json.Obj("doc", Com.Str(pres, "Name"), "matches", matches, "truncated", truncated);
         }
 
         static void Collect(object shape, List<object> into)

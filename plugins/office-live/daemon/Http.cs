@@ -77,6 +77,13 @@ namespace OfficeLive
             return query.TryGetValue(name, out value) && value.Length > 0 ? value : null;
         }
 
+        public string Need(string name)
+        {
+            string value = Get(name);
+            if (value == null) throw new OfficeError(400, "bad_request", name + " is required.");
+            return value;
+        }
+
         public bool Flag(string name)
         {
             string value = Get(name);
@@ -128,6 +135,17 @@ namespace OfficeLive
             JavaScriptSerializer s = new JavaScriptSerializer();
             s.MaxJsonLength = int.MaxValue;
             return s.Serialize(value);
+        }
+    }
+
+    static class Limit
+    {
+        public const int Items = 500;
+        public const int Snippet = 200;
+
+        public static string Chars(string s, int max)
+        {
+            return s.Length > max ? s.Substring(0, max) : s;
         }
     }
 

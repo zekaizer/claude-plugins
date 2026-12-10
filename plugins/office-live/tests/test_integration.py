@@ -184,6 +184,31 @@ class Word(unittest.TestCase):
         self.assertIn(("header", "Header text"), stories)
         self.assertIn(("text_box", "Text box content"), stories)
 
+    def test_comments(self):
+        (comment,) = ok("word", "comments", rich("word"))["comments"]
+        self.assertEqual((comment["anchor"], comment["text"], comment["resolved"], comment["replies"]), ("Sentence with footnote.", "Comment body", False, []))
+        outline = ok("word", "outline", rich("word"))
+        self.assertEqual((outline["comments"], outline["revisions"]), (1, 2))
+
+    def test_revisions(self):
+        got = ok("word", "revisions", rich("word"))
+        self.assertEqual([(r["type"], r["text"]) for r in got["revisions"]], [("deleted", "WORD "), ("inserted", "ADDED ")])
+        self.assertFalse(got["tracking"])
+
+    def test_find_gives_offsets_that_text_accepts(self):
+        (match,) = ok("word", "find", rich("word"), "q=FOOTNOTE")["matches"]
+        self.assertEqual(match["context"], "Sentence with footnote.")
+        at = ok("word", "text", rich("word"), f"offset={match['offset']}", f"end={match['end']}")
+        self.assertEqual(at["text"], "footnote")
+        self.assertEqual(ok("word", "find", rich("word"), "q=FOOTNOTE", "match_case=1")["matches"], [])
+
+    def test_find_stops_at_max(self):
+        got = ok("word", "find", "q=Line", "max=5")
+        self.assertEqual(([m["context"] for m in got["matches"]], got["truncated"]), ([f"Line {n}" for n in range(1, 6)], True))
+
+    def test_find_needs_a_query(self):
+        self.assertEqual(fail("word", "find"), "bad_request")
+
 
 class Excel(unittest.TestCase):
     def test_sheets(self):
@@ -241,6 +266,16 @@ class Excel(unittest.TestCase):
         self.assertEqual(ok("excel", "sheets", rich("excel"))["sheets"][0]["filter"], {"range": "A1:D5", "active": True})
         self.assertIsNone(ok("excel", "sheets")["sheets"][0]["filter"])
 
+    def test_comments(self):
+        note, thread = ok("excel", "comments", rich("excel"))["comments"]
+        self.assertEqual((note["sheet"], note["cell"], note["kind"], note["text"]), ("Report", "A2", "note", "Legacy note"))
+        self.assertEqual((thread["cell"], thread["kind"], thread["text"], thread["replies"]), ("A3", "thread", "Threaded comment", []))
+
+    def test_find(self):
+        self.assertEqual(ok("excel", "find", "q=widget")["matches"], [{"sheet": "Data", "cell": "A2", "value": "Widget"}])
+        self.assertEqual([m["cell"] for m in ok("excel", "find", "q=2", "sheet=Data")["matches"]], ["B2", "C2", "C3"])
+        self.assertEqual(ok("excel", "find", "q=widget", "match_case=1")["matches"], [])
+
 
 class PowerPoint(unittest.TestCase):
     def test_slides(self):
@@ -267,6 +302,16 @@ class PowerPoint(unittest.TestCase):
         slides = ok("ppt", "slides", rich("powerpoint"))["slides"]
         self.assertEqual([(s["index"], s["section"]) for s in slides], [(1, "Intro"), (2, "Body")])
         self.assertEqual([s["section"] for s in ok("ppt", "slides")["slides"]], [None, None])
+
+    def test_comments(self):
+        (comment,) = ok("ppt", "comments", rich("powerpoint"))["comments"]
+        self.assertEqual((comment["slide"], comment["text"], comment["replies"]), (1, "Comment text", []))
+
+    def test_find(self):
+        (match,) = ok("ppt", "find", rich("powerpoint"), "q=child")["matches"]
+        self.assertEqual((match["slide"], match["context"]), (1, "Child A1"))
+        (note,) = ok("ppt", "find", "q=speaker")["matches"]
+        self.assertEqual((note["slide"], note["shape"]), (2, "notes"))
 
 
 if __name__ == "__main__":
