@@ -52,6 +52,7 @@ Ask about what you have open: "summarize the doc I have open in Word", "what is 
 - Excel comments need a version with threaded comments (Microsoft 365, Excel 2021 or later).
 - Excel can run as several processes. The daemon sees the one that registered first.
 - While a dialog is open in an Office app or a cell is being edited, reads fail with `busy`.
+- The daemon reads one request at a time. While an Office app does not answer for over 20 seconds, every other request fails with `not_responding` until it does.
 - An Office app that runs elevated, or in another user's session, is invisible to the daemon.
 - WSL2 in NAT mode cannot reach the daemon.
 - Machines that block unsigned executables (AppLocker, WDAC) cannot run the daemon.

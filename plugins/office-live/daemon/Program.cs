@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -18,6 +19,10 @@ namespace OfficeLive
         static readonly BlockingCollection<TcpClient> Pending = new BlockingCollection<TcpClient>();
         static readonly Dictionary<string, Handler> Routes = new Dictionary<string, Handler>();
         static bool stopping;
+
+        const int StuckAfterMs = 20000;
+        // Stopwatch timestamp taken when the request now being served started, 0 between requests.
+        static long servingSince;
 
         // Runs in a GUI-subsystem process: there is no console, so a startup failure is only visible in daemon.log.
         [STAThread]
@@ -58,7 +63,17 @@ namespace OfficeLive
                 string token = NewToken();
                 string endpoint = Path.Combine(dir, "endpoint");
                 File.WriteAllText(endpoint, ((IPEndPoint)listener.LocalEndpoint).Port + " " + token + " " + BuildInfo.Version);
-                Thread accept = new Thread(delegate() { while (true) Pending.Add(listener.AcceptTcpClient()); });
+                // While the STA thread waits on an Office app that does not answer, nothing it is asked
+                // can be served. Callers are told so here instead of queueing until they time out.
+                Thread accept = new Thread(delegate()
+                {
+                    while (true)
+                    {
+                        TcpClient next = listener.AcceptTcpClient();
+                        if (Stuck()) Refuse(next);
+                        else Pending.Add(next);
+                    }
+                });
                 accept.IsBackground = true;
                 accept.Start();
 
@@ -69,11 +84,41 @@ namespace OfficeLive
                 TcpClient client;
                 while (!stopping && Pending.TryTake(out client, IdleLimit))
                 {
+                    Interlocked.Exchange(ref servingSince, Stopwatch.GetTimestamp());
                     using (client) Serve(client, token);
                     Com.ReleaseAll();
+                    Interlocked.Exchange(ref servingSince, 0);
                 }
                 // The listener is left to process exit: stopping it would throw on the accept thread.
                 File.Delete(endpoint);
+            }
+        }
+
+        static bool Stuck()
+        {
+            long since = Interlocked.Read(ref servingSince);
+            return since != 0 && (Stopwatch.GetTimestamp() - since) * 1000 / Stopwatch.Frequency > StuckAfterMs;
+        }
+
+        // Runs on the accept thread.
+        static void Refuse(TcpClient client)
+        {
+            using (client)
+            {
+                try
+                {
+                    client.ReceiveTimeout = 5000;
+                    client.SendTimeout = 5000;
+                    NetworkStream stream = client.GetStream();
+                    Request.Read(stream); // closing with the request unread would reset the connection under the response
+                    Response.Write(stream, 503, Json.Serialize(Json.Error("not_responding",
+                        "An Office application has not answered the previous request for over " + StuckAfterMs / 1000 +
+                        " seconds. It may be hung or working on something long. Ask the user to check it, then retry.")));
+                }
+                catch (IOException)
+                {
+                    // The client went away.
+                }
             }
         }
 
@@ -109,6 +154,7 @@ namespace OfficeLive
                 if (!Routes.TryGetValue(req.Path, out handler))
                     throw new OfficeError(404, "unknown_endpoint", "No such endpoint: " + req.Path);
                 body = handler(req);
+                req.RejectUnknown();
             }
             catch (OfficeError e)
             {
@@ -141,7 +187,7 @@ namespace OfficeLive
 
         static object Health(Request req)
         {
-            return Json.Obj("version", BuildInfo.Version, "pid", System.Diagnostics.Process.GetCurrentProcess().Id);
+            return Json.Obj("version", BuildInfo.Version, "pid", Process.GetCurrentProcess().Id);
         }
 
         static object Shutdown(Request req)

@@ -17,6 +17,7 @@ namespace OfficeLive
         public string Path;
         readonly Dictionary<string, string> query = new Dictionary<string, string>();
         readonly Dictionary<string, string> headers = new Dictionary<string, string>();
+        readonly HashSet<string> asked = new HashSet<string>();
 
         public static Request Read(NetworkStream stream)
         {
@@ -73,8 +74,17 @@ namespace OfficeLive
 
         public string Get(string name)
         {
+            asked.Add(name);
             string value;
             return query.TryGetValue(name, out value) && value.Length > 0 ? value : null;
+        }
+
+        // Call after the handler: a parameter it never asked for is a misspelt or misplaced one,
+        // and ignoring it would answer a different question than the caller put.
+        public void RejectUnknown()
+        {
+            foreach (string name in query.Keys)
+                if (!asked.Contains(name)) throw new OfficeError(400, "bad_request", "Unknown parameter for " + Path + ": " + name + ".");
         }
 
         public string Need(string name)

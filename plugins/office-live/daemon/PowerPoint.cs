@@ -269,9 +269,9 @@ namespace OfficeLive
             object pres = App.Open(App.Attach(), req);
             object slide = Pick(pres, req);
             string name = req.Get("shape");
+            int width = req.Int("width", 1280, 100, 4000);
             if (name == null)
             {
-                int width = req.Int("width", 1280, 100, 4000);
                 object page = Com.Get(pres, "PageSetup");
                 int height = (int)Math.Round(width * Convert.ToDouble(Com.Get(page, "SlideHeight")) / Convert.ToDouble(Com.Get(page, "SlideWidth")));
                 return Picture.Exported(delegate(string path) { Com.Get(slide, "Export", path, "PNG", width, height); });

@@ -8,10 +8,14 @@ It runs `setup` itself, into a temporary home.
 
 import functools
 import json
+import os
 import re
+import shutil
+import socket
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -22,11 +26,21 @@ ROOT = Path(__file__).resolve().parent.parent
 CLI = ROOT / "scripts" / "office-live"
 HANGUL = "한글"
 HOME = None
+POWERSHELL = shutil.which("powershell.exe") or "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 
 
-def run(*args):
-    proc = subprocess.run([str(CLI), "--home", HOME.name, *args], capture_output=True, text=True, timeout=120)
+def run(*args, **env):
+    proc = subprocess.run([str(CLI), "--home", HOME.name, *args], capture_output=True, text=True, timeout=240, env={**os.environ, **env})
     return proc.returncode, proc.stdout, proc.stderr
+
+
+def windows(*args):
+    subprocess.run([POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", *args], check=True, timeout=120, stdin=subprocess.DEVNULL, capture_output=True)
+
+
+def suspend(name, *flags):
+    script = subprocess.check_output(["wslpath", "-w", str(ROOT / "tests" / "suspend.ps1")], text=True).strip()
+    windows("-File", script, "-Name", name, *flags)
 
 
 def ok(*args):
@@ -107,9 +121,81 @@ class Daemon(unittest.TestCase):
         self.assertNotEqual(endpoint()[1], token)
 
     def test_burst_of_parallel_reads(self):
+        # The daemon serves one request at a time, so the last caller waits for the 39 before it.
+        def outline(_):
+            code, out, err = run("word", "outline", OFFICE_LIVE_TIMEOUT="180")
+            self.assertEqual(code, 0, out + err)
+            return json.loads(out)
+
         with ThreadPoolExecutor(20) as pool:
-            results = list(pool.map(lambda _: ok("word", "outline"), range(40)))
+            results = list(pool.map(outline, range(40)))
         self.assertTrue(all(len(r["headings"]) == 3 for r in results))
+
+    def test_recovers_from_a_killed_daemon(self):
+        first = ok("health")["pid"]
+        windows("-Command", "Stop-Process -Name office-live-daemon -Force")
+        time.sleep(1)
+        self.assertTrue(Path(Path(HOME.name, "config").read_text().strip(), "endpoint").exists())
+        started = time.monotonic()
+        self.assertNotEqual(ok("health")["pid"], first)
+        self.assertLess(time.monotonic() - started, 20)
+
+    def test_survives_malformed_oversized_and_silent_clients(self):
+        ok("health")
+        port, _ = endpoint()
+        for junk in (b"\x00garbage\r\n\r\n", b"GET /" + b"a" * 20000):
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+                try:
+                    s.sendall(junk)
+                    s.recv(100)
+                except OSError:
+                    pass  # the daemon dropped the connection
+        with socket.create_connection(("127.0.0.1", port), timeout=10):
+            self.assertIn("pid", ok("health"))
+
+    def test_hung_office_times_out_the_caller_and_turns_others_away(self):
+        pid = ok("health")["pid"]
+        suspend("WINWORD")
+        try:
+            with ThreadPoolExecutor(1) as pool:
+                stuck = pool.submit(run, "word", "outline", OFFICE_LIVE_TIMEOUT="35")
+                time.sleep(25)
+                started = time.monotonic()
+                code, out, _ = run("health")
+                self.assertEqual((code, json.loads(out)["error"]["code"]), (1, "not_responding"))
+                self.assertLess(time.monotonic() - started, 10)
+                code, out, err = stuck.result()
+                self.assertEqual((code, json.loads(out)["error"]["code"]), (1, "timeout"), err)
+        finally:
+            suspend("WINWORD", "-Resume")
+        # The daemon still has to finish the call that Word left hanging.
+        deadline = time.monotonic() + 30
+        while run("health")[0] != 0 and time.monotonic() < deadline:
+            time.sleep(1)
+        # It is the same daemon: a timeout must not have restarted it.
+        self.assertEqual(ok("health")["pid"], pid)
+        self.assertEqual(len(ok("word", "outline")["headings"]), 3)
+
+
+class Arguments(unittest.TestCase):
+    def test_unknown_parameter_is_refused(self):
+        self.assertEqual(fail("word", "text", "max_char=10"), "bad_request")
+        self.assertEqual(fail("word", "selection", "doc=Document1"), "bad_request")
+        self.assertEqual(fail("list", "verbose=1"), "bad_request")
+
+    def test_numbers_out_of_bounds(self):
+        for args in (("word", "text", "max_chars=0"), ("word", "text", "offset=abc"), ("excel", "range", "max_cells=50001"), ("ppt", "image", "width=99")):
+            self.assertEqual(fail(*args), "bad_request", args)
+
+    def test_offset_past_the_end_reads_nothing(self):
+        page = ok("word", "text", "offset=99999999")
+        self.assertEqual((page["text"], page["next"], page["offset"]), ("", None, page["end"]))
+
+    def test_non_ascii_argument(self):
+        code, out, _ = run("word", "outline", f"doc={HANGUL}.docx")
+        error = json.loads(out)["error"]
+        self.assertEqual((code, error["code"]), (1, "document_not_found"))
+        self.assertIn(HANGUL, error["message"])
 
 
 class Listing(unittest.TestCase):
