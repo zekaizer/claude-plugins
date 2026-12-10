@@ -21,6 +21,14 @@ Each morning a scheduled runner asks Claude to read what changed in your mail, c
 
 `setup` asks where your vault is, which message sources to read, and what you care about, then tests each piece with the same flags a scheduled run uses and installs a systemd timer.
 
+## Updating
+
+Update the plugin (`claude plugin update issue-tracker@lukelee` in a terminal), then run `/issue-tracker:setup` again.
+
+The timer runs a copy of the runner kept in the plugin data directory, so updating the plugin alone changes nothing about the scheduled run: it keeps the previous version until `setup` copies the new one. `setup` keeps your configuration and asks only about what the update needs from you. `/issue-tracker:doctor` reports `installed runner matches the plugin version` once the copy is current.
+
+Until then `update` and `refresh` already use the new version while the timer uses the old one. Both read the same state and notes, but the usage guide in your vault is rewritten by whichever ran last.
+
 ## Daily use
 
 Everything happens in your vault, under `Tracker/` by default. The tracker keeps a usage guide there, `사용법.md` or `Guide.md` (the English text is [guide.en.md](scripts/tracker/templates/guide.en.md)): how to read the daily note, answer proposals, correct an issue and what the tracker never touches. It is rewritten when the plugin is updated.
