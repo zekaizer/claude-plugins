@@ -12,11 +12,15 @@ usage: office-live --home DIR <command>
   stop                        stop the daemon
   health                      daemon version and pid (starts it when needed)
   list                        running Office apps and their open documents
-  word outline|text|selection [key=value ...]
-  excel sheets|range|selection [key=value ...]
-  ppt slides|slide|selection [key=value ...]
+  word outline|text|selection|stories|comments|revisions|find|shapes|image [key=value ...]
+  excel sheets|range|selection|comments|find|charts|shapes|image [key=value ...]
+  ppt slides|slide|selection|comments|find|image [key=value ...]
 
-exit: 0 ok, 1 daemon returned an error (JSON on stdout), 2 usage,
+An image command saves a PNG under DIR/images and prints {"path", "bytes"}.
+
+OFFICE_LIVE_TIMEOUT sets how many seconds a request may take (default 60).
+
+exit: 0 ok, 1 the request failed with an error (JSON on stdout), 2 usage,
       3 not set up or daemon version differs from the plugin, 4 daemon did not start
 EOF
 	exit 2
@@ -89,15 +93,23 @@ discover() {
 	[[ $built == "$version" ]] || die 3 "daemon is version $built, plugin is $version; run /office-live:setup"
 }
 
-# Sets `status` and `body`; returns curl's exit code, or 7 when no daemon has announced itself.
+limit=${OFFICE_LIVE_TIMEOUT:-60}
+
+# Sets `status` and `body`; returns curl's exit code, or 7 when no daemon is listening.
+# With `sink` set the response body goes to that file and `body` stays empty.
+sink=
 call() {
 	local method=$1 path=$2 out rc=0
 	shift 2
 	discover || return 7
-	out=$(curl -sS -G -X "$method" --max-time 60 -H "X-Office-Live-Token: $token" \
-		-w '\n%{http_code}' "$@" "http://127.0.0.1:$port/$path" 2>/dev/null) || rc=$?
-	status=${out##*$'\n'}
+	out=$(curl -sS -G -X "$method" --connect-timeout 3 --max-time "$limit" -H "X-Office-Live-Token: $token" \
+		${sink:+-o "$sink"} -w '\n%{time_connect} %{http_code}' "$@" "http://127.0.0.1:$port/$path" 2>/dev/null) || rc=$?
+	local last=${out##*$'\n'}
+	status=${last#* }
 	body=${out%$'\n'*}
+	# Under mirrored networking a closed Windows port does not refuse the connection, it lets it
+	# time out. That is a missing daemon (7), not a slow one (28).
+	[[ $rc == 28 && ${last%% *} == 0.000000 ]] && rc=7
 	return "$rc"
 }
 
@@ -135,10 +147,35 @@ for kv in "$@"; do
 	[[ $kv == *=* ]] || usage
 	args+=(--data-urlencode "$kv")
 done
+if [[ $path == */image ]]; then
+	# Images older than a day are from finished conversations.
+	mkdir -p "$home/images"
+	find "$home/images" -maxdepth 1 -type f -name 'img-*.png' -mmin +1440 -delete
+	sink=$(mktemp --suffix=.png "$home/images/img-XXXXXXXX")
+fi
 # A stale endpoint file or a daemon that exited while idle both show up as a failed connection.
-if ! call GET "$path" "${args[@]}"; then
+# A timeout (curl exit 28) is neither: the daemon is there and still working, so starting it
+# again and repeating the request would only double the wait.
+rc=0
+call GET "$path" "${args[@]}" || rc=$?
+if ((rc != 0 && rc != 28)); then
 	start
-	call GET "$path" "${args[@]}" || die 4 "request failed"
+	rc=0
+	call GET "$path" "${args[@]}" || rc=$?
+fi
+if ((rc == 28)); then
+	[[ -z $sink ]] || rm -f "$sink"
+	echo '{"error":{"code":"timeout","message":"No answer within '"$limit"' seconds. Ask for less in one request, or retry later."}}'
+	exit 1
+fi
+((rc == 0)) || die 4 "request failed (curl exit $rc)"
+if [[ -n $sink && $status == 200 ]]; then
+	escaped=${sink//\\/\\\\}
+	printf '{"path":"%s","bytes":%s}\n' "${escaped//\"/\\\"}" "$(stat -c %s "$sink")"
+	exit 0
+elif [[ -n $sink ]]; then
+	body=$(<"$sink")
+	rm -f "$sink"
 fi
 echo "$body"
 [[ $status == 200 ]] || exit 1

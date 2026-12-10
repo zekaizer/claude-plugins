@@ -17,6 +17,7 @@ namespace OfficeLive
         public string Path;
         readonly Dictionary<string, string> query = new Dictionary<string, string>();
         readonly Dictionary<string, string> headers = new Dictionary<string, string>();
+        readonly HashSet<string> asked = new HashSet<string>();
 
         public static Request Read(NetworkStream stream)
         {
@@ -73,8 +74,24 @@ namespace OfficeLive
 
         public string Get(string name)
         {
+            asked.Add(name);
             string value;
             return query.TryGetValue(name, out value) && value.Length > 0 ? value : null;
+        }
+
+        // Call after the handler: a parameter it never asked for is a misspelt or misplaced one,
+        // and ignoring it would answer a different question than the caller put.
+        public void RejectUnknown()
+        {
+            foreach (string name in query.Keys)
+                if (!asked.Contains(name)) throw new OfficeError(400, "bad_request", "Unknown parameter for " + Path + ": " + name + ".");
+        }
+
+        public string Need(string name)
+        {
+            string value = Get(name);
+            if (value == null) throw new OfficeError(400, "bad_request", name + " is required.");
+            return value;
         }
 
         public bool Flag(string name)
@@ -98,9 +115,13 @@ namespace OfficeLive
     {
         public static void Write(NetworkStream stream, int status, string json)
         {
-            byte[] body = Encoding.UTF8.GetBytes(json);
+            Write(stream, status, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+        }
+
+        public static void Write(NetworkStream stream, int status, string contentType, byte[] body)
+        {
             string head = "HTTP/1.1 " + status + " " + (status == 200 ? "OK" : "Error") + "\r\n" +
-                          "Content-Type: application/json; charset=utf-8\r\n" +
+                          "Content-Type: " + contentType + "\r\n" +
                           "Content-Length: " + body.Length + "\r\n" +
                           "Connection: close\r\n\r\n";
             byte[] headBytes = Encoding.ASCII.GetBytes(head);
@@ -128,6 +149,17 @@ namespace OfficeLive
             JavaScriptSerializer s = new JavaScriptSerializer();
             s.MaxJsonLength = int.MaxValue;
             return s.Serialize(value);
+        }
+    }
+
+    static class Limit
+    {
+        public const int Items = 500;
+        public const int Snippet = 200;
+
+        public static string Chars(string s, int max)
+        {
+            return s.Length > max ? s.Substring(0, max) : s;
         }
     }
 

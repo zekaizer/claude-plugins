@@ -48,7 +48,7 @@ $build = 'namespace OfficeLive { static class BuildInfo { public const string Ve
 Set-Content -Path (Join-Path $src 'BuildInfo.cs') -Value $build -Encoding ASCII
 
 $sources = Get-ChildItem (Join-Path $src '*.cs') | ForEach-Object FullName
-$output = & $csc /nologo /target:winexe /optimize+ /warn:0 "/out:$exe" /r:System.Web.Extensions.dll $sources 2>&1
+$output = & $csc /nologo /target:winexe /optimize+ /warn:0 "/out:$exe" /r:System.Web.Extensions.dll /r:System.Drawing.dll $sources 2>&1
 if ($LASTEXITCODE -ne 0) { throw "csc failed:`n$($output -join "`n")" }
 
 # Interactive + Limited pins the daemon to the user's desktop session at medium integrity,
