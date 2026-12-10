@@ -2,7 +2,7 @@
 
 Tracks issues across your message sources and writes a daily note to your vault before work.
 
-Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note with a short prose summary of what the day adds up to, a metrics table, per-issue changes and proposals you answer by ticking a checkbox. It is built for one person.
+Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note that opens with what to do today and what to watch across issues, then a metrics table, per-issue changes and proposals you answer by ticking a checkbox. It is built for one person.
 
 ## Requirements
 

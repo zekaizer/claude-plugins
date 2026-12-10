@@ -4,6 +4,7 @@ from datetime import date
 from .state import render_proposal
 
 _ISSUE_TYPES = ("link", "unlink", "anchor", "close", "reopen")
+_QUIET_SHOWN = 3  # quiet days are printed next to an issue from here on - a day or two of silence is the norm
 
 
 def _days(a, b):
@@ -13,18 +14,31 @@ def _days(a, b):
         return ""
 
 
+def counts(note, today):
+    """One issue's metrics as strings, in table column order; "" where a count does not apply."""
+    t = today.isoformat()
+    return {
+        "status": note.get("status"), "quiet_days": _days(note.get("last_event"), t), "blocked_days": _days(note.get("blocked_since"), t),
+        "waiting_on_me": note.get("waiting_on_me") or "0", "waiting_on_others": note.get("waiting_on_others") or "0",
+        "due_in_days": _days(t, note.get("due")) or _days(t, note.get("next_due")),
+    }
+
+
+def facts(L, c):
+    """The counts printed next to an issue name in the summary - the agent is told not to write numbers itself."""
+    quiet = c["quiet_days"]
+    shown = [
+        ("f_due", c["due_in_days"]), ("f_blocked", c["blocked_days"]),
+        ("f_me", "" if c["waiting_on_me"] == "0" else c["waiting_on_me"]),
+        ("f_others", "" if c["waiting_on_others"] == "0" else c["waiting_on_others"]),
+        ("f_quiet", quiet if quiet.isdigit() and int(quiet) >= _QUIET_SHOWN else ""),
+    ]
+    return " · ".join(L[k].format(v) for k, v in shown if v)
+
+
 def metrics_rows(issues, today):
-    rows = []
-    for it in sorted(issues, key=lambda i: i.id):
-        n = it.note
-        if n.get("status") not in ("active", "candidate"):
-            continue
-        t = today.isoformat()
-        rows.append([
-            f"[[{it.stem}]]", n.get("status"), _days(n.get("last_event"), t), _days(n.get("blocked_since"), t),
-            n.get("waiting_on_me") or "0", n.get("waiting_on_others") or "0", _days(t, n.get("due")) or _days(t, n.get("next_due")),
-        ])
-    return rows
+    return [[f"[[{it.stem}]]", *counts(it.note, today).values()]
+            for it in sorted(issues, key=lambda i: i.id) if it.note.get("status") in ("active", "candidate")]
 
 
 def _table(L, rows):

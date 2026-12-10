@@ -21,6 +21,8 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣_.@:+=,;~$%&/-]+")
 _URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#@!$&*+,;=%-]+")
 _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add", "anchors_remove")
 _USER_STATUSES = ("active", "paused", "closed")
+_SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
+_MAX_ACTIONS, _MAX_WATCH = 5, 4  # the caps prompts/summary.md states
 _FRONT_KEYS = (
     "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
     "blocked_since", "waiting_on_me", "waiting_on_others", "due", "next_due",
@@ -879,27 +881,28 @@ class Runner:
         self.state.expire(self.today, self.lim["proposal_ttl_days"], skip=("candidate",))
 
     def summarize(self):
+        """Ask for today's actions and cross-issue risks and store them rendered, with counts the runner prints itself."""
         day = self.state.day(self.today)
-        recent = [d["_summary"] for _, d in sorted(self.state.data["days"].items())[-6:-1] if d.get("_summary")]
-        changes = {
-            f"{i} {self.issues[i].note.get('title')}": e
-            for i, e in day.items() if not i.startswith("_") and i in self.issues
-        }
-        args = {
-            **self.common_args(), "changes": changes, "recent_summaries": recent,
-            "metrics": [dict(zip(("issue", "status", "quiet_days", "blocked_days", "waiting_on_me", "waiting_on_others", "due_in_days"), r))
-                        for r in daily.metrics_rows(self.issues.values(), self.today)],
-            "incomplete": self.incomplete, "incomplete_label": self.L["incomplete"], "linkable": self.linkable(),
-        }
+        counts, issues = {}, []
+        for i in sorted(self.issues.values(), key=lambda i: i.id):
+            if i.status not in ("active", "candidate"):
+                continue
+            entry = day.get(i.id, {})
+            counts[i.id] = daily.counts(i.note, self.today)
+            issues.append({
+                "id": i.id, "title": i.note.get("title"), **counts[i.id], "exit_criteria": i.note.get("exit_criteria"),
+                "current_state": i.note.section(self.L["state"]).strip(),
+                "changes_today": [t[2:] for t in entry.get("transitions", [])]
+                + [_SOURCE_LINK_RE.sub("", l[13:].split(" <!--ref:")[0]) for l in sorted(entry.get("lines", []))]
+                + [f"new link: {u}" for u in entry.get("links", [])],
+            })
+        args = {**self.common_args(), "issues": issues, "linkable": self.linkable()}
         try:
             out = self.claude.call("summary", args, schemas.SUMMARY)
         except AgentError as e:
             self.ops.append(f"summary failed: {e}")
             day["_summary"] = ""
             return
-        # Each paragraph is flattened to one line - sanitize_block drops blank lines, so paragraphs are joined here.
-        paragraphs = [sanitize_block(" ".join(str(p).split())) for p in out["paragraphs"]]
-        text = "\n\n".join(p for p in paragraphs if p)
         refs = "|".join(map(re.escape, sorted(args["linkable"], key=len, reverse=True)))
         # One pass, so nothing written is scanned again: a ref must not match inside a wikilink, nor an id inside a URL.
         pattern = rf"(?P<id>{_ID_RE.pattern})" + (rf"|(?<![\w:/.-])(?P<ref>{refs})(?![\w:/-]|\.\w)" if refs else "")
@@ -908,7 +911,32 @@ class Runner:
             if m.lastgroup == "ref":
                 return self.ref_md(m.group())
             return f"[[{self.issues[m.group()].stem}]]" if m.group() in self.issues else m.group()
-        day["_summary"] = re.sub(pattern, link, text)
+
+        def clean(text):
+            return re.sub(pattern, link, sanitize_block(" ".join(str(text).split())))
+
+        acts = [(a["issue"], clean(a["do"])) for a in out["actions"]]
+        notes = [([i for i in dict.fromkeys(w["issues"]) if i in counts], clean(w["note"])) for w in out["watch"]]
+        kept_acts = [(i, t) for i, t in acts if i in counts and t]
+        kept_notes = [(ids, t) for ids, t in notes if ids and t]
+        dropped = len(acts) - len(kept_acts) + len(notes) - len(kept_notes)
+        if dropped:
+            self.ops.append(f"summary: entries dropped for naming no known issue or saying nothing: {dropped}")
+        seen = set()
+
+        def name(issue_id):
+            shown = "" if issue_id in seen else daily.facts(self.L, counts[issue_id])
+            seen.add(issue_id)
+            return f"[[{self.issues[issue_id].stem}]]" + (f" ({shown})" if shown else "")
+
+        blocks = [self.L["incomplete"]] if self.incomplete else []
+        if kept_acts:
+            blocks.append("\n".join([f"### {self.L['actions']}"] + [f"{n}. {t} — {name(i)}" for n, (i, t) in enumerate(kept_acts[:_MAX_ACTIONS], 1)]))
+        if kept_notes:
+            blocks.append("\n".join([f"### {self.L['watch']}"] + [f"- {t} — {', '.join(name(i) for i in ids)}" for ids, t in kept_notes[:_MAX_WATCH]]))
+        if not (kept_acts or kept_notes):
+            blocks.append(self.L["none"])
+        day["_summary"] = "\n\n".join(blocks)
 
     def write_guide_note(self):
         """The usage guide in the vault, rewritten whenever its version is not this plugin's.
