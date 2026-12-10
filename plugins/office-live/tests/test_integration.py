@@ -6,7 +6,9 @@
 It runs `setup` itself, into a temporary home.
 """
 
+import functools
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -38,6 +40,13 @@ def fail(*args):
     if code != 1:
         raise AssertionError(f"{args} exited {code}, expected 1: {out} {err}")
     return json.loads(out)["error"]["code"]
+
+
+@functools.lru_cache(maxsize=None)
+def rich(app):
+    """`doc=` argument naming the app's rich fixture document, the one that is not active."""
+    docs = next(a for a in ok("list")["apps"] if a["app"] == app)["documents"]
+    return "doc=" + next(d["name"] for d in docs if not d["active"])
 
 
 def setUpModule():
@@ -94,11 +103,11 @@ class Listing(unittest.TestCase):
         self.assertEqual(set(apps), {"word", "excel", "powerpoint"})
         for app in apps.values():
             self.assertTrue(app["running"])
-            self.assertEqual(len(app["documents"]), 1)
-            doc = app["documents"][0]
-            self.assertTrue(doc["active"])
-            self.assertFalse(doc["saved"])
-            self.assertIsNone(doc["path"])
+            self.assertEqual([d["active"] for d in app["documents"]].count(True), 1)
+            self.assertEqual(len(app["documents"]), 2)
+            for doc in app["documents"]:
+                self.assertFalse(doc["saved"])
+                self.assertIsNone(doc["path"])
 
 
 class Word(unittest.TestCase):
@@ -142,6 +151,39 @@ class Word(unittest.TestCase):
         ok("word", "outline")
         self.assertEqual(ok("word", "selection"), before)
 
+    def test_sections_end_at_the_next_heading_of_the_same_or_a_higher_level(self):
+        outline = ok("word", "outline", rich("word"))
+        one, detail, two = outline["headings"]
+        self.assertEqual([(h["level"], h["text"]) for h in (one, detail, two)], [(1, "Part One"), (2, "Detail"), (1, "Part Two")])
+        self.assertEqual((one["end"], detail["end"], two["end"]), (two["offset"], two["offset"], outline["end"]))
+        section = ok("word", "text", rich("word"), f"offset={detail['offset']}", f"end={detail['end']}")
+        self.assertTrue(section["text"].startswith("Detail\n[equation@"))
+        self.assertNotIn("Part Two", section["text"])
+        self.assertIsNone(section["next"])
+
+    def test_text_reads_as_the_final_document(self):
+        page = ok("word", "text", rich("word"))
+        text = page["text"]
+        self.assertIn("Intro paragraph with deleted ADDED here.\n", text)
+        self.assertIn("1. First item\n2. Second item\n", text)
+        self.assertIn("Sentence with footnote.[^1]\nLink here.\n", text)
+        self.assertEqual(page["footnotes"], [{"mark": "[^1]", "text": "Footnote body"}])
+
+    def test_equations_and_pictures_leave_a_marker(self):
+        text = ok("word", "text", rich("word"))["text"]
+        self.assertRegex(text, r"\[equation@\d+: [^\]\n]*\U0001d44e[^\]\n]*\]\n")
+        self.assertRegex(text, r"\[image@\d+: Architecture diagram alt\]")
+
+    def test_empty_and_merged_table_cells(self):
+        text = ok("word", "text", rich("word"))["text"]
+        self.assertIn("Before table\n\tb\tc\nd\t\t\nBetween tables\n", text)
+        self.assertIn("r1c1 r1c2\tr1c3\nr2c1\tr2c2\tr2c3 r3c3\nr3c1\tr3c2\t\nAfter table.\n", text)
+
+    def test_stories_outside_the_main_text(self):
+        stories = [(s["kind"], s["text"]) for s in ok("word", "stories", rich("word"))["stories"]]
+        self.assertIn(("header", "Header text"), stories)
+        self.assertIn(("text_box", "Text box content"), stories)
+
 
 class Excel(unittest.TestCase):
     def test_sheets(self):
@@ -179,6 +221,26 @@ class Excel(unittest.TestCase):
     def test_unknown_sheet(self):
         self.assertEqual(fail("excel", "range", "sheet=Nope"), "sheet_not_found")
 
+    def test_display_text(self):
+        got = ok("excel", "range", rich("excel"), "range=A1:D3", "display=1")
+        self.assertEqual(
+            got["values"],
+            [["Name", "Share", "Date", "Amount"], ["Alice", "15.3%", "2026-12-01", "$1,234.50"], ["Bob", "25.0%", "2026-12-02", "$80.00"]],
+        )
+
+    def test_hidden_rows_and_merged_cells(self):
+        got = ok("excel", "range", rich("excel"))
+        self.assertEqual(got["range"], "A1:G5")
+        self.assertEqual(got["values"][1], ["Alice", 0.153, "2026-12-01T00:00:00", 1234.5, None, None, None])
+        self.assertEqual(got["values"][0][5:], ["Merged", None])
+        self.assertEqual((got["hidden_rows"], got["hidden_cols"], got["merged"]), ([4], [], ["F1:G2"]))
+        plain = ok("excel", "range", "sheet=Data")
+        self.assertEqual((plain["hidden_rows"], plain["hidden_cols"], plain["merged"]), ([], [], []))
+
+    def test_sheets_report_the_filter(self):
+        self.assertEqual(ok("excel", "sheets", rich("excel"))["sheets"][0]["filter"], {"range": "A1:D5", "active": True})
+        self.assertIsNone(ok("excel", "sheets")["sheets"][0]["filter"])
+
 
 class PowerPoint(unittest.TestCase):
     def test_slides(self):
@@ -196,6 +258,15 @@ class PowerPoint(unittest.TestCase):
 
     def test_slide_out_of_range(self):
         self.assertEqual(fail("ppt", "slide", "index=9"), "slide_not_found")
+
+    def test_outline_levels_and_placeholders(self):
+        shapes = ok("ppt", "slide", rich("powerpoint"), "index=1")["shapes"]
+        self.assertEqual([(s["placeholder"], s["text"]) for s in shapes], [("title", "Rich title"), ("body", "Top A\n\tChild A1\nTop B")])
+
+    def test_sections(self):
+        slides = ok("ppt", "slides", rich("powerpoint"))["slides"]
+        self.assertEqual([(s["index"], s["section"]) for s in slides], [(1, "Intro"), (2, "Body")])
+        self.assertEqual([s["section"] for s in ok("ppt", "slides")["slides"]], [None, None])
 
 
 if __name__ == "__main__":

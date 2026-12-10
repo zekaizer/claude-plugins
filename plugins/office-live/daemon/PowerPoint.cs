@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Text;
 
@@ -12,6 +13,7 @@ namespace OfficeLive
         const int PpViewNormal = 9;
         const int PpSelectionText = 3;
         const int NotesBodyPlaceholder = 2;
+        const int MsoPlaceholder = 14;
 
         public static void Register(Dictionary<string, Handler> routes)
         {
@@ -25,9 +27,49 @@ namespace OfficeLive
             return raw == null ? "" : raw.Replace('\r', '\n').Replace('\v', '\n');
         }
 
+        // One line per paragraph, with a tab for each outline level below the first.
         static string FrameText(object shape)
         {
-            return Clean(Com.Str(shape, "TextFrame", "TextRange", "Text"));
+            object range = Com.Walk(shape, "TextFrame", "TextRange");
+            int count = Com.Int(Com.Get(range, "Paragraphs"), "Count");
+            if (count < 2) return Clean(Com.Str(range, "Text"));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 1; i <= count; i++)
+            {
+                object para = Com.Get(range, "Paragraphs", i, 1);
+                sb.Append('\t', Com.Int(para, "IndentLevel") - 1).Append(Clean(Com.Str(para, "Text")));
+            }
+            return sb.ToString();
+        }
+
+        static string Placeholder(object shape)
+        {
+            if (Com.Int(shape, "Type") != MsoPlaceholder) return null;
+            switch (Com.Int(shape, "PlaceholderFormat", "Type"))
+            {
+                case 1: case 3: return "title";
+                case 4: return "subtitle";
+                case 2: case 7: return "body";
+                case 13: return "slide_number";
+                case 15: return "footer";
+                case 16: return "date";
+                default: return "other";
+            }
+        }
+
+        // Section name of each slide by slide index, null outside any section.
+        static string[] Sections(object pres)
+        {
+            string[] names = new string[Com.Int(pres, "Slides", "Count") + 1];
+            object sections = Com.Get(pres, "SectionProperties");
+            int count = Com.Int(sections, "Count");
+            for (int i = 1; i <= count; i++)
+            {
+                int first = Convert.ToInt32(Com.Get(sections, "FirstSlide", i));
+                int length = Convert.ToInt32(Com.Get(sections, "SlidesCount", i));
+                for (int k = 0; k < length; k++) names[first + k] = (string)Com.Get(sections, "Name", i);
+            }
+            return names;
         }
 
         static string Title(object slide)
@@ -40,8 +82,12 @@ namespace OfficeLive
         {
             object pres = App.Open(App.Attach(), req);
             List<object> slides = new List<object>();
+            string[] sections = Sections(pres);
             foreach (object s in Com.Each(Com.Get(pres, "Slides")))
-                slides.Add(Json.Obj("index", Com.Int(s, "SlideIndex"), "title", Title(s), "hidden", Com.Bool(s, "SlideShowTransition", "Hidden")));
+            {
+                int index = Com.Int(s, "SlideIndex");
+                slides.Add(Json.Obj("index", index, "title", Title(s), "hidden", Com.Bool(s, "SlideShowTransition", "Hidden"), "section", sections[index]));
+            }
             return Json.Obj("doc", Com.Str(pres, "Name"), "slides", slides);
         }
 
@@ -101,7 +147,7 @@ namespace OfficeLive
             {
                 text = FrameText(shape);
             }
-            if (text != null) into.Add(Json.Obj("name", Com.Str(shape, "Name"), "text", text));
+            if (text != null) into.Add(Json.Obj("name", Com.Str(shape, "Name"), "placeholder", Placeholder(shape), "text", text));
         }
 
         static object Selection(Request req)

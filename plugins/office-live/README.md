@@ -30,9 +30,9 @@ Ask about what you have open: "summarize the doc I have open in Word", "what is 
 
 | App | Structure | Content |
 |---|---|---|
-| Word | Headings with their level and position | Text by position, tables as tab-separated rows, the selection |
-| Excel | Worksheets with their used range, tables, defined names | Any range as values or formulas, the selection |
-| PowerPoint | Slides with their titles | Shape text, tables and speaker notes of a slide, the slide on screen |
+| Word | Headings with their level, position and section end | Text by position as the final document reads (tracked deletions left out, list numbers, footnotes), tables as tab-separated rows, headers, footers and text boxes, the selection |
+| Excel | Worksheets with their used range, tables, filter, defined names | Any range as values, formulas or displayed text, with its merged areas and hidden rows and columns, the selection |
+| PowerPoint | Slides with their titles and sections | Shape text with outline levels, tables and speaker notes of a slide, the slide on screen |
 
 ## How it stays safe
 
@@ -45,6 +45,8 @@ Ask about what you have open: "summarize the doc I have open in Word", "what is 
 ## Limits
 
 - Outlook, Protected View documents and Office for the web are not read. A Protected View document is listed, and reading it returns an error that asks you to click Enable Editing.
+- Word tables with merged or nested cells are read by a guess at where each row ends, so a row that starts with an empty cell can come out misaligned.
+- A Word equation is read as flat text: a superscript comes out as a plain digit.
 - Excel can run as several processes. The daemon sees the one that registered first.
 - While a dialog is open in an Office app or a cell is being edited, reads fail with `busy`.
 - An Office app that runs elevated, or in another user's session, is invisible to the daemon.
@@ -61,7 +63,7 @@ The skills wrap `scripts/office-live --home <plugin data dir>`.
 | `health` | Starts the daemon when needed and prints its version |
 | `stop` | Stops the daemon |
 | `list` | Running Office apps and their open documents |
-| `word outline` / `text` / `selection` | Reads the active or named Word document |
+| `word outline` / `text` / `selection` / `stories` | Reads the active or named Word document |
 | `excel sheets` / `range` / `selection` | Reads the active or named workbook |
 | `ppt slides` / `slide` / `selection` | Reads the active or named presentation |
 

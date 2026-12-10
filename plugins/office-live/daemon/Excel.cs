@@ -10,6 +10,9 @@ namespace OfficeLive
 
         const int XlSheetVisible = -1;
         const int MaxNames = 100;
+        const int XlCellTypeVisible = 12;
+        const int MaxMergeProbes = 1000;
+        const int NoCellsFound = unchecked((int)0x800A03EC);
 
         public static void Register(Dictionary<string, Handler> routes)
         {
@@ -36,7 +39,7 @@ namespace OfficeLive
                 sheets.Add(Json.Obj("name", Com.Str(ws, "Name"), "index", Com.Int(ws, "Index"),
                                     "visible", Com.Int(ws, "Visible") == XlSheetVisible, "used_range", Address(used),
                                     "rows", Com.Int(used, "Rows", "Count"), "cols", Com.Int(used, "Columns", "Count"),
-                                    "tables", tables));
+                                    "tables", tables, "filter", Filter(ws)));
             }
             List<object> names = new List<object>();
             foreach (object n in Com.Each(Com.Get(book, "Names")))
@@ -46,6 +49,13 @@ namespace OfficeLive
             }
             return Json.Obj("doc", Com.Str(book, "Name"), "active_sheet", Com.Str(book, "ActiveSheet", "Name"),
                             "sheets", sheets, "names", names);
+        }
+
+        // The AutoFilter range, and whether a criterion is hiding rows right now.
+        static object Filter(object ws)
+        {
+            if (!Com.Bool(ws, "AutoFilterMode")) return null;
+            return Json.Obj("range", Address(Com.Walk(ws, "AutoFilter", "Range")), "active", Com.Bool(ws, "FilterMode"));
         }
 
         static object Range(Request req)
@@ -95,9 +105,12 @@ namespace OfficeLive
             return result;
         }
 
-        // Fetches the block in one call: a cell-by-cell loop costs one cross-process call per cell.
+        // Values come in one call for the block. `display` asks for the text each cell shows, which
+        // Excel only gives one cell at a time.
         static Dictionary<string, object> Read(object range, Request req)
         {
+            bool display = req.Flag("display");
+            if (display && req.Flag("formulas")) throw new OfficeError(400, "bad_request", "display and formulas cannot be combined.");
             int max = req.Int("max_cells", 2000, 1, 50000);
             int rows = Com.Int(range, "Rows", "Count");
             int cols = Com.Int(range, "Columns", "Count");
@@ -105,25 +118,101 @@ namespace OfficeLive
             int takeRows = Math.Max(1, Math.Min(rows, max / takeCols));
             bool truncated = takeRows < rows || takeCols < cols;
             object part = truncated ? Com.Get(range, "Resize", takeRows, takeCols) : range;
-            object raw = Com.Get(part, req.Flag("formulas") ? "Formula" : "Value");
+            object cells = Com.Get(part, "Cells");
 
-            List<object> values = new List<object>();
-            object[,] grid = raw as object[,];
-            if (grid == null)
+            object[,] grid = null;
+            object single = null;
+            if (!display)
             {
-                values.Add(new List<object> { Cell(raw) });
+                single = Com.Get(part, req.Flag("formulas") ? "Formula" : "Value");
+                grid = single as object[,];
             }
-            else
+            List<List<object>> values = new List<List<object>>();
+            // Arrays from COM are 1-based.
+            for (int r = 1; r <= takeRows; r++)
             {
-                // Arrays from COM are 1-based.
+                List<object> row = new List<object>();
+                for (int c = 1; c <= takeCols; c++)
+                    row.Add(Cell(display ? Com.Str(Com.Get(cells, "Item", r, c), "Text") : grid == null ? single : grid[r, c]));
+                values.Add(row);
+            }
+
+            List<object> hiddenRows = new List<object>();
+            List<object> hiddenCols = new List<object>();
+            if (!AllVisible(part, takeRows * takeCols))
+            {
                 for (int r = 1; r <= takeRows; r++)
                 {
-                    List<object> row = new List<object>();
-                    for (int c = 1; c <= takeCols; c++) row.Add(Cell(grid[r, c]));
-                    values.Add(row);
+                    object row = Com.Get(Com.Get(part, "Rows"), "Item", r);
+                    if (Com.Bool(row, "EntireRow", "Hidden")) hiddenRows.Add(Com.Int(row, "Row"));
+                }
+                for (int c = 1; c <= takeCols; c++)
+                {
+                    object col = Com.Get(Com.Get(part, "Columns"), "Item", c);
+                    if (Com.Bool(col, "EntireColumn", "Hidden")) hiddenCols.Add(ColumnName(Com.Int(col, "Column")));
                 }
             }
-            return Json.Obj("range", Address(part), "total_rows", rows, "total_cols", cols, "truncated", truncated, "values", values);
+            return Json.Obj("range", Address(part), "total_rows", rows, "total_cols", cols, "truncated", truncated, "values", values,
+                            "merged", Merged(part, cells, values), "hidden_rows", hiddenRows, "hidden_cols", hiddenCols);
+        }
+
+        static bool AllVisible(object part, int count)
+        {
+            // SpecialCells on a single cell searches the whole sheet instead.
+            if (count == 1) return !Com.Bool(part, "EntireRow", "Hidden") && !Com.Bool(part, "EntireColumn", "Hidden");
+            try
+            {
+                object visible = Com.Get(part, "SpecialCells", XlCellTypeVisible);
+                return Com.Int(visible, "Areas", "Count") == 1 && Address(visible) == Address(part);
+            }
+            catch (COMException e)
+            {
+                if (e.ErrorCode != NoCellsFound) throw;
+                return false; // every cell is hidden
+            }
+        }
+
+        // Addresses of the merged areas that touch the block, or null when it has too many empty
+        // cells to check. Only the first cell of a merged area holds a value, so every other
+        // member reads as empty.
+        static List<object> Merged(object part, object cells, List<List<object>> values)
+        {
+            List<object> areas = new List<object>();
+            object any = Com.Get(part, "MergeCells");
+            if (any is bool && !(bool)any) return areas;
+            int top = Com.Int(part, "Row");
+            int left = Com.Int(part, "Column");
+            int rows = values.Count;
+            int cols = values[0].Count;
+            bool[,] covered = new bool[rows, cols];
+            int probes = 0;
+            bool one = rows * cols == 1;
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                {
+                    if (covered[r, c] || values[r][c] != null && !one) continue;
+                    if (++probes > MaxMergeProbes) return null;
+                    object cell = Com.Get(cells, "Item", r + 1, c + 1);
+                    if (!Com.Bool(cell, "MergeCells")) continue;
+                    object area = Com.Get(cell, "MergeArea");
+                    areas.Add(Address(area));
+                    int r0 = Com.Int(area, "Row") - top;
+                    int c0 = Com.Int(area, "Column") - left;
+                    int r1 = r0 + Com.Int(area, "Rows", "Count");
+                    int c1 = c0 + Com.Int(area, "Columns", "Count");
+                    for (int i = Math.Max(0, r0); i < Math.Min(rows, r1); i++)
+                        for (int j = Math.Max(0, c0); j < Math.Min(cols, c1); j++) covered[i, j] = true;
+                }
+            }
+            return areas;
+        }
+
+        static string ColumnName(int column)
+        {
+            string name = "";
+            for (; column > 0; column = (column - 1) / 26) name = (char)('A' + (column - 1) % 26) + name;
+            return name;
         }
 
         static object Cell(object v)

@@ -12,7 +12,7 @@ usage: office-live --home DIR <command>
   stop                        stop the daemon
   health                      daemon version and pid (starts it when needed)
   list                        running Office apps and their open documents
-  word outline|text|selection [key=value ...]
+  word outline|text|selection|stories [key=value ...]
   excel sheets|range|selection [key=value ...]
   ppt slides|slide|selection [key=value ...]
 
