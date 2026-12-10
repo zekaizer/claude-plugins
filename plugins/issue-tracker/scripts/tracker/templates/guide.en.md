@@ -8,7 +8,7 @@ At a set time (weekday mornings by default) the tracker reads your mail, chat an
 
 | Section | What it holds | What to do |
 |---|---|---|
-| Summary | What matters today and why, and what to do first | Read it first |
+| Summary | `Do today`: open requests to you and what you promised. `Watch`: issues tied together, a ticket status that disagrees with reports, a deadline nearing on a blocked issue. The numbers next to an issue name are its metrics | Read it first and work from the top |
 | Metrics | Per issue: quiet days, blocked days, requests waiting on you and on others, days until due | Look at issues that are long quiet or close to due |
 | Changes by issue | Facts recorded since yesterday, status changes, proposals per issue | Correct anything wrong in the issue note |
 | New candidates | Issues the tracker found | Approve or reject |

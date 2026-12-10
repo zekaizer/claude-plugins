@@ -2,7 +2,7 @@
 
 Tracks issues across your message sources and writes a daily note to your vault before work.
 
-Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note with a short prose summary of what the day adds up to, a metrics table, per-issue changes and proposals you answer by ticking a checkbox. It is built for one person.
+Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note that opens with what to do today and what to watch across issues, then a metrics table, per-issue changes and proposals you answer by ticking a checkbox. It is built for one person.
 
 ## Requirements
 
@@ -20,6 +20,14 @@ Each morning a scheduled runner asks Claude to read what changed in your mail, c
 ```
 
 `setup` asks where your vault is, which message sources to read, and what you care about, then tests each piece with the same flags a scheduled run uses and installs a systemd timer.
+
+## Updating
+
+Update the plugin (`claude plugin update issue-tracker@lukelee` in a terminal), then run `/issue-tracker:setup` again.
+
+The timer runs a copy of the runner kept in the plugin data directory, so updating the plugin alone changes nothing about the scheduled run: it keeps the previous version until `setup` copies the new one. `setup` keeps your configuration and asks only about what the update needs from you. `/issue-tracker:doctor` reports `installed runner matches the plugin version` once the copy is current.
+
+Until then `update` and `refresh` already use the new version while the timer uses the old one. Both read the same state and notes, but the usage guide in your vault is rewritten by whichever ran last.
 
 ## Daily use
 
