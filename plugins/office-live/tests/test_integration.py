@@ -478,6 +478,10 @@ def raw_get(*args):
     return ok("raw", "get", f"app={ROT}", *args)
 
 
+def raw_call(*args):
+    return ok("raw", "call", f"app={ROT}", *args)
+
+
 class Raw(unittest.TestCase):
     """Reads tests/rot.ps1: a dictionary holding `name`, a Hangul key, `inner` (a dictionary of
     two), `mixed` (an array), `long` (5000 characters) and `when` (a date)."""
@@ -527,6 +531,8 @@ class Raw(unittest.TestCase):
     def test_app_outside_the_setup_list_is_refused(self):
         self.assertEqual(fail("raw", "get", "app=Excel.Application", path("Name")), "app_not_allowed")
         self.assertEqual(fail("raw", "describe", "app=Excel.Application"), "app_not_allowed")
+        self.assertEqual(fail("raw", "call", "app=Excel.Application", path("Calculate")), "app_not_allowed")
+        self.assertEqual(fail("raw", "set", "app=Excel.Application", path("Visible"), "value=true"), "app_not_allowed")
 
     def test_app_on_the_list_that_is_not_running(self):
         self.assertEqual(fail("raw", "get", "app=Nothing.Registered", path("Name")), "app_not_running")
@@ -597,6 +603,68 @@ class Raw(unittest.TestCase):
     def test_each_on_a_value_that_is_not_a_collection(self):
         self.assertEqual(fail("raw", "get", f"app={ROT}", path("Count"), "each=1"), "not_an_object")
 
+    def test_call_runs_methods_along_the_path(self):
+        self.assertEqual(raw_call(path(["Exists", "name"])), {"value": True, "truncated": False})
+        self.assertEqual(raw_call(path(["Exists", "nope"])).get("value"), False)
+        self.assertEqual(raw_call(path(["Item", "inner"], "Keys")).get("value"), ["a", "b"])
+        self.assertEqual(raw_call(path("Keys"), "max_items=2"), {"value": self.KEYS[:2], "truncated": True})
+
+    def test_call_changes_what_get_then_reads(self):
+        inner = ["Item", "inner"]
+        self.assertEqual(raw_call(path(inner, ["Add", "c", 3])).get("value"), None)
+        try:
+            self.assertEqual(raw_get(path(inner, "Count")).get("value"), 3)
+            self.assertEqual(raw_get(path(inner, ["Item", "c"])).get("value"), 3)
+        finally:
+            run("raw", "call", f"app={ROT}", path(inner, ["Remove", "c"]))
+        self.assertEqual(raw_get(path(inner, "Count")).get("value"), 2)
+
+    def test_call_reads_fields_and_elements_through_methods_too(self):
+        self.assertEqual(raw_call(path(["Item", "inner"]), "fields=Count,Items").get("value"), {"Count": 2, "Items": [1, 2]})
+        self.assertEqual(raw_call(path(["Item", "inner"]), "each=1").get("value"), ["a", "b"])
+
+    def test_call_names_the_step_that_failed(self):
+        code, out, _ = run("raw", "call", f"app={ROT}", path(["Item", "inner"], "Nope"))
+        error = json.loads(out).get("error", {})
+        self.assertEqual((code, error.get("code")), (1, "no_such_member"))
+        self.assertIn("step 2", error["message"])
+        self.assertEqual(fail("raw", "call", f"app={ROT}", path("Count", "Whatever")), "not_an_object")
+        # The dictionary refuses a key it already has.
+        code, out, _ = run("raw", "call", f"app={ROT}", path(["Add", "name", 1]))
+        error = json.loads(out).get("error", {})
+        self.assertEqual((code, error.get("code")), (1, "com_error"))
+        self.assertIn("step 1", error["message"])
+
+    def test_set_assigns_the_property_at_the_end_of_the_path(self):
+        inner = ["Item", "inner"]
+        self.assertEqual(ok("raw", "set", f"app={ROT}", path(inner, ["Item", "a"]), "value=\"changed\""), {"set": True})
+        try:
+            self.assertEqual(raw_get(path(inner, ["Item", "a"])).get("value"), "changed")
+        finally:
+            run("raw", "set", f"app={ROT}", path(inner, ["Item", "a"]), "value=1")
+        self.assertEqual(raw_get(path(inner, ["Item", "a"])).get("value"), 1)
+
+    def test_set_needs_a_path_and_a_plain_value(self):
+        for bad in ((), ("value=1",), (path(["Item", "a"]),), (path(["Item", "a"]), "value=[1]"), (path(["Item", "a"]), "value=x y")):
+            self.assertEqual(fail("raw", "set", f"app={ROT}", *bad), "bad_request", bad)
+
+    def test_commands_that_may_run_a_method_refuse_get(self):
+        ok("health")
+        port, token = endpoint()
+        for command in ("call", "set", "describe"):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/raw/{command}?app={ROT}", headers={"X-Office-Live-Token": token})
+            with self.assertRaises(urllib.error.HTTPError, msg=command) as caught:
+                urllib.request.urlopen(req, timeout=10)
+            self.assertEqual(caught.exception.code, 405, command)
+            caught.exception.close()
+
+    def test_call_starts_a_stopped_daemon(self):
+        run("stop")
+        self.assertEqual(raw_call(path(["Exists", "name"])).get("value"), True)
+
+    def test_get_still_refuses_what_call_runs(self):
+        self.assertEqual(fail("raw", "get", f"app={ROT}", path(["Exists", "name"])), "not_a_property")
+
     def test_describe_lists_members_with_their_kind(self):
         got = ok("raw", "describe", f"app={ROT}")
         self.assertEqual(got.get("type"), "IDictionary")
@@ -618,6 +686,8 @@ class RawOff(unittest.TestCase):
         self.assertEqual(fail("raw", "list"), "raw_disabled")
         self.assertEqual(fail("raw", "get", f"app={ROT}", path("Count")), "raw_disabled")
         self.assertEqual(fail("raw", "describe", f"app={ROT}"), "raw_disabled")
+        self.assertEqual(fail("raw", "call", f"app={ROT}", path(["Exists", "name"])), "raw_disabled")
+        self.assertEqual(fail("raw", "set", f"app={ROT}", path(["Item", "name"]), "value=1"), "raw_disabled")
 
 
 if __name__ == "__main__":

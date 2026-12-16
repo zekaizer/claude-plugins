@@ -4,7 +4,7 @@ Date: 2026-12-16
 
 ## Status
 
-Accepted. Extends [ADR 0004](0004-office-live-session-daemon-built-on-the-users-machine.md), whose decisions all stand.
+Accepted. Extends [ADR 0004](0004-office-live-session-daemon-built-on-the-users-machine.md), whose decisions all stand. [ADR 0006](0006-office-live-raw-com-calls-for-the-allowed-applications.md) supersedes the limit to property reads and the separate switch for calls.
 
 ## Context
 

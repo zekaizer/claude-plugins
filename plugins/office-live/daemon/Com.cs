@@ -82,6 +82,12 @@ namespace OfficeLive
             return Invoke(BindingFlags.GetProperty, target, member, args);
         }
 
+        // The value to assign goes last, after the property's own arguments.
+        public static void Set(object target, string member, params object[] args)
+        {
+            Invoke(BindingFlags.SetProperty, target, member, args);
+        }
+
         static object Invoke(BindingFlags kind, object target, string member, object[] args)
         {
             try

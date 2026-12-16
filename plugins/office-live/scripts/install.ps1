@@ -52,7 +52,7 @@ Copy-Item (Join-Path $Source '*.cs') $src
 $build = 'namespace OfficeLive { static class BuildInfo { public const string Version = "' + $Version + '"; } }'
 Set-Content -Path (Join-Path $src 'BuildInfo.cs') -Value $build -Encoding ASCII
 
-# Raw COM access is on for the ProgIDs this setup names and for no others: a setup without
+# Raw COM access, calls included, is on for the ProgIDs this setup names and for no others: a setup without
 # -Raw turns it off, so that an update never carries the list over unseen.
 $rawFile = Join-Path $dir 'raw'
 if ($allowed) { Set-Content -Path $rawFile -Value $allowed -Encoding ASCII }

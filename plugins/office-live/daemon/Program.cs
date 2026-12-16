@@ -193,7 +193,7 @@ namespace OfficeLive
 
         static object Shutdown(Request req)
         {
-            if (req.Method != "POST") throw new OfficeError(405, "method_not_allowed", "Use POST.");
+            req.NeedPost();
             stopping = true;
             return Json.Obj("stopping", true);
         }

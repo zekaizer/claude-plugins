@@ -98,11 +98,15 @@ namespace OfficeLive
         }
     }
 
+    // Evaluates one step of a path on `target`. `where` names the step in an error.
+    delegate object Access(object target, string name, object[] args, string where);
+
     static class Raw
     {
         const int MaxSteps = 32;
         const short FuncFlagRestricted = 1; // the IUnknown and IDispatch members of a dispatch interface
         const int TypeETypeMismatch = unchecked((int)0x80028CA0);
+        const int DispEUnknownName = unchecked((int)0x80020006);
         const ComTypes.INVOKEKIND PropertyGet = ComTypes.INVOKEKIND.INVOKE_PROPERTYGET;
         const ComTypes.INVOKEKIND NotPropertyGet =
             ComTypes.INVOKEKIND.INVOKE_FUNC | ComTypes.INVOKEKIND.INVOKE_PROPERTYPUT | ComTypes.INVOKEKIND.INVOKE_PROPERTYPUTREF;
@@ -118,6 +122,8 @@ namespace OfficeLive
             routes["raw/list"] = List;
             routes["raw/describe"] = Describe;
             routes["raw/get"] = Get;
+            routes["raw/call"] = Call;
+            routes["raw/set"] = Set;
         }
 
         static void NeedEnabled()
@@ -149,7 +155,8 @@ namespace OfficeLive
 
         static object Describe(Request req)
         {
-            object target = Target(req);
+            req.NeedPost();
+            object target = Target(req, Invoke);
             string q = req.Get("q");
             string type;
             List<object> members = new List<object>();
@@ -169,53 +176,124 @@ namespace OfficeLive
 
         static object Get(Request req)
         {
-            object target = Target(req);
+            return Evaluate(req, Read);
+        }
+
+        static object Call(Request req)
+        {
+            req.NeedPost();
+            return Evaluate(req, Invoke);
+        }
+
+        static object Evaluate(Request req, Access access)
+        {
+            object target = Target(req, access);
             string[] fields = Fields(req);
             Shaper shaper = new Shaper(req.Int("max_items", 100, 1, Limit.Items), req.Int("max_chars", 4000, 1, 100000));
             if (!req.Flag("each"))
-                return Json.Obj("value", fields == null ? shaper.Value(target) : Project(target, fields, shaper), "truncated", shaper.Truncated);
+                return Json.Obj("value", fields == null ? shaper.Value(target) : Project(target, fields, shaper, access), "truncated", shaper.Truncated);
 
             if (!IsObject(target)) throw NotAnObject("each");
             List<object> elements = new List<object>();
             foreach (object element in Com.Each(target))
             {
                 if (!shaper.Take()) break;
-                elements.Add(fields == null ? shaper.Value(element) : Project(element, fields, shaper));
+                elements.Add(fields == null ? shaper.Value(element) : Project(element, fields, shaper, access));
             }
             return Json.Obj("value", elements, "truncated", shaper.Truncated);
         }
 
-        // The object or value at the end of `path`, starting from the running application `app`.
-        static object Target(Request req)
+        static object Set(Request req)
+        {
+            req.NeedPost();
+            string app = Allowed(req);
+            List<Step> steps = Steps(req.Get("path"));
+            object value;
+            if (steps.Count == 0 || !Parse(req.Need("value"), out value) || (value != null && !Plain(ref value)))
+                throw new OfficeError(400, "bad_request",
+                    "set needs a path that ends in the property to assign and a value that is a JSON string, number, boolean or null.");
+
+            int last = steps.Count - 1;
+            string where = Where(steps, last);
+            object target = Walk(Com.Attach(app, app), steps, last, Invoke);
+            if (!IsObject(target)) throw NotAnObject(where);
+            object[] args = new object[steps[last].Args.Length + 1];
+            steps[last].Args.CopyTo(args, 0);
+            args[args.Length - 1] = value;
+            try
+            {
+                Com.Set(target, steps[last].Name, args);
+            }
+            catch (COMException e)
+            {
+                OfficeError failed = Failed(e, target, where);
+                if (failed == null) throw;
+                throw failed;
+            }
+            return Json.Obj("set", true);
+        }
+
+        // The ProgID the request names. Refuses it unless the last setup put it on the list.
+        static string Allowed(Request req)
         {
             NeedEnabled();
             string app = req.Need("app");
             if (Array.FindIndex(allowed, delegate(string a) { return OfficeApp.Same(a, app); }) < 0)
                 throw new OfficeError(403, "app_not_allowed", app + " is not on the list the user gave to setup. Run raw list to see the list.");
+            return app;
+        }
+
+        // The object or value at the end of `path`, starting from the running application `app`.
+        static object Target(Request req, Access access)
+        {
+            string app = Allowed(req);
             List<Step> steps = Steps(req.Get("path"));
-            object target = Com.Attach(app, app);
-            for (int i = 0; i < steps.Count; i++)
-                target = Read(target, steps[i].Name, steps[i].Args, "step " + (i + 1) + " (" + steps[i].Name + ")");
+            return Walk(Com.Attach(app, app), steps, steps.Count, access);
+        }
+
+        static object Walk(object target, List<Step> steps, int count, Access access)
+        {
+            for (int i = 0; i < count; i++) target = access(target, steps[i].Name, steps[i].Args, Where(steps, i));
             return target;
+        }
+
+        static string Where(List<Step> steps, int i)
+        {
+            return "step " + (i + 1) + " (" + steps[i].Name + ")";
+        }
+
+        // False when the text is not JSON.
+        static bool Parse(string json, out object parsed)
+        {
+            parsed = null;
+            try
+            {
+                parsed = new JavaScriptSerializer().DeserializeObject(json);
+                return true;
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        // Whether the parsed JSON value can be passed to a COM member as it is.
+        static bool Plain(ref object value)
+        {
+            if (value is decimal) value = (double)(decimal)value; // how the parser returns a number with a fraction
+            return value is string || value is int || value is bool || value is double;
         }
 
         static List<Step> Steps(string json)
         {
             List<Step> steps = new List<Step>();
             if (json == null) return steps;
-            object[] list;
-            try
-            {
-                list = new JavaScriptSerializer().DeserializeObject(json) as object[];
-            }
-            catch (ArgumentException)
-            {
-                list = null;
-            }
-            catch (InvalidOperationException)
-            {
-                list = null;
-            }
+            object parsed;
+            object[] list = Parse(json, out parsed) ? parsed as object[] : null;
             if (list == null || list.Length > MaxSteps) throw BadPath();
             foreach (object item in list)
             {
@@ -226,10 +304,8 @@ namespace OfficeLive
                 step.Args = new object[parts.Length - 1];
                 for (int i = 1; i < parts.Length; i++)
                 {
-                    object arg = parts[i];
-                    if (arg is decimal) arg = (double)(decimal)arg; // how the parser returns a number with a fraction
-                    else if (!(arg is string || arg is int || arg is bool || arg is double)) throw BadPath();
-                    step.Args[i - 1] = arg;
+                    if (!Plain(ref parts[i])) throw BadPath();
+                    step.Args[i - 1] = parts[i];
                 }
                 steps.Add(step);
             }
@@ -253,18 +329,18 @@ namespace OfficeLive
             return names;
         }
 
-        static object Project(object target, string[] fields, Shaper shaper)
+        static object Project(object target, string[] fields, Shaper shaper, Access access)
         {
             Dictionary<string, object> row = new Dictionary<string, object>();
             foreach (string field in fields)
             {
                 try
                 {
-                    row[field] = shaper.Value(Read(target, field, new object[0], field));
+                    row[field] = shaper.Value(access(target, field, new object[0], field));
                 }
                 catch (OfficeError e)
                 {
-                    // One property that this object lacks must not hide the others, nor the other elements.
+                    // One member that this object lacks must not hide the others, nor the other elements.
                     row[field] = Json.Obj("error", e.Code);
                 }
             }
@@ -306,10 +382,38 @@ namespace OfficeLive
             }
             catch (COMException e)
             {
-                OfficeError mapped = Com.Map(e);
-                if (mapped.Code == "busy") throw;
-                throw new OfficeError(mapped.Status, mapped.Code, where + ": " + mapped.Message);
+                OfficeError failed = Failed(e, target, where);
+                if (failed == null) throw;
+                throw failed;
             }
+        }
+
+        // Runs one member, a property or a method, whatever the name resolves to.
+        static object Invoke(object target, string name, object[] args, string where)
+        {
+            if (!IsObject(target)) throw NotAnObject(where);
+            try
+            {
+                return Com.Get(target, name, args);
+            }
+            catch (COMException e)
+            {
+                OfficeError failed = Failed(e, target, where);
+                if (failed == null) throw;
+                throw failed;
+            }
+        }
+
+        // The error for a COM failure at one step. Null for a busy application: the caller rethrows
+        // that one as it is, so that it is reported the way the typed endpoints report it.
+        static OfficeError Failed(COMException e, object target, string where)
+        {
+            OfficeError mapped = Com.Map(e);
+            if (mapped.Code == "busy") return null;
+            if (e.ErrorCode == DispEUnknownName)
+                return new OfficeError(400, "no_such_member",
+                    where + ": " + (TypeName(target) ?? "the object") + " has no member of that name. Run raw describe on the object before it.");
+            return new OfficeError(mapped.Status, mapped.Code, where + ": " + mapped.Message);
         }
 
         // How the type information declares `name` when it is used as one of `kinds`, with its member

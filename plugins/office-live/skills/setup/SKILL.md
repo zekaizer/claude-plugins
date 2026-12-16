@@ -22,7 +22,7 @@ If the user passed `--uninstall`, run `OL uninstall`, report that the daemon, it
 
 ## 2. Build and register
 
-Run `OL setup`. If the user passed `--raw <ProgID,...>`, pass it on unchanged: `OL setup --raw <ProgID,...>`. It names the applications the raw commands may read. Never add `--raw` or a ProgID the user did not type. A setup without `--raw` turns raw access off.
+Run `OL setup`. If the user passed `--raw <ProgID,...>`, pass it on unchanged: `OL setup --raw <ProgID,...>`. It names the applications the raw commands may read and drive: once named, an application can be made to do anything its automation interface offers. Never add `--raw` or a ProgID the user did not type. A setup without `--raw` turns raw access off.
 
 Setup compiles the daemon with the .NET Framework compiler that ships with Windows, puts it in `%LOCALAPPDATA%\office-live`, and registers a scheduled task named `office-live` that runs only while the user is logged on, without elevation. It needs no administrator rights and replaces an earlier install.
 
@@ -37,4 +37,4 @@ Run `OL health`, then `OL list`.
 
 With `--raw`, also run `OL raw list` and report which of the named applications are running.
 
-Tell the user that `/office-live:read` is ready, and that after a plugin update they need to run this setup again. With `--raw`, add that `/office-live:raw` now reads the named applications, and that the next setup turns it off unless `--raw` is passed again.
+Tell the user that `/office-live:read` is ready, and that after a plugin update they need to run this setup again. With `--raw`, add that `/office-live:raw` now reads and drives the named applications, and that the next setup turns it off unless `--raw` is passed again.

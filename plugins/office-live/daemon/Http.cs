@@ -87,6 +87,12 @@ namespace OfficeLive
                 if (!asked.Contains(name)) throw new OfficeError(400, "bad_request", "Unknown parameter for " + Path + ": " + name + ".");
         }
 
+        // For an endpoint that changes something: a GET can be repeated by anything on the way.
+        public void NeedPost()
+        {
+            if (Method != "POST") throw new OfficeError(405, "method_not_allowed", "Use POST.");
+        }
+
         public string Need(string name)
         {
             string value = Get(name);

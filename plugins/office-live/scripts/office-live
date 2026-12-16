@@ -8,7 +8,7 @@ usage() {
 usage: office-live --home DIR <command>
 
   setup [--raw PROGID,...]    build the daemon on Windows and register its task;
-                              --raw names the apps the raw commands may read
+                              --raw names the apps the raw commands may drive
   uninstall                   remove the daemon, its task and its files
   stop                        stop the daemon
   health                      daemon version and pid (starts it when needed)
@@ -16,7 +16,7 @@ usage: office-live --home DIR <command>
   word outline|text|selection|stories|comments|revisions|find|shapes|image [key=value ...]
   excel sheets|range|selection|comments|find|charts|shapes|image [key=value ...]
   ppt slides|slide|selection|comments|find|image [key=value ...]
-  raw list|describe|get [key=value ...]
+  raw list|describe|get|call|set [key=value ...]
 
 An image command saves a PNG under DIR/images and prints {"path", "bytes"}.
 
@@ -133,6 +133,7 @@ start() {
 	die 4 "daemon did not start; see $dir/daemon.log"
 }
 
+verb=GET
 case $cmd in
 stop)
 	call POST shutdown || true
@@ -144,6 +145,8 @@ health | list)
 word | excel | ppt | raw)
 	[[ -n ${1:-} ]] || usage
 	path=$cmd/$1
+	# These may run a method, so the daemon takes them as POST and they are never sent blind twice.
+	[[ $path == raw/describe || $path == raw/call || $path == raw/set ]] && verb=POST
 	shift
 	;;
 *)
@@ -165,16 +168,19 @@ fi
 # A stale endpoint file or a daemon that exited while idle both show up as a failed connection.
 # A timeout (curl exit 28) is neither: the daemon is there and still working, so starting it
 # again and repeating the request would only double the wait.
+# A POST may have run before its connection failed. Only one that never reached a daemon (7) is sent again.
 rc=0
-call GET "$path" "${args[@]}" || rc=$?
-if ((rc != 0 && rc != 28)); then
+call "$verb" "$path" "${args[@]}" || rc=$?
+if ((rc != 0 && rc != 28)) && [[ $verb == GET || $rc == 7 ]]; then
 	start
 	rc=0
-	call GET "$path" "${args[@]}" || rc=$?
+	call "$verb" "$path" "${args[@]}" || rc=$?
 fi
 if ((rc == 28)); then
 	[[ -z $sink ]] || rm -f "$sink"
-	echo '{"error":{"code":"timeout","message":"No answer within '"$limit"' seconds. Ask for less in one request, or retry later."}}'
+	advice="Ask for less in one request, or retry later."
+	[[ $verb == GET ]] || advice="The call may still finish in the application. Read the state before sending it again."
+	echo '{"error":{"code":"timeout","message":"No answer within '"$limit"' seconds. '"$advice"'"}}'
 	exit 1
 fi
 ((rc == 0)) || die 4 "request failed (curl exit $rc)"
