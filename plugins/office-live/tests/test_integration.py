@@ -4,6 +4,9 @@
 2. In WSL: python3 -m unittest -v tests/test_integration.py
 
 It runs `setup` itself, into a temporary home.
+
+The Raw and RawOff classes need no Office and no fixtures: they start tests/rot.ps1 themselves.
+Run them alone with `python3 -m unittest -v tests.test_integration.Raw tests.test_integration.RawOff`.
 """
 
 import functools
@@ -461,6 +464,160 @@ class PowerPoint(unittest.TestCase):
         self.assertEqual((match["slide"], match["context"]), (1, "Child A1"))
         (note,) = ok("ppt", "find", "q=speaker")["matches"]
         self.assertEqual((note["slide"], note["shape"]), (2, "notes"))
+
+
+
+ROT = "Scripting.Dictionary"
+
+
+def path(*steps):
+    return "path=" + json.dumps([[s] if isinstance(s, str) else list(s) for s in steps], ensure_ascii=False)
+
+
+def raw_get(*args):
+    return ok("raw", "get", f"app={ROT}", *args)
+
+
+class Raw(unittest.TestCase):
+    """Reads tests/rot.ps1: a dictionary holding `name`, a Hangul key, `inner` (a dictionary of
+    two), `mixed` (an array), `long` (5000 characters) and `when` (a date)."""
+
+    KEYS = ["name", HANGUL, "inner", "mixed", "long", "when"]
+
+    @classmethod
+    def setUpClass(cls):
+        code, out, err = run("setup", "--raw", f"{ROT}, Nothing.Registered")
+        if code != 0:
+            raise RuntimeError(f"setup --raw failed: {out} {err}")
+        script = subprocess.check_output(["wslpath", "-w", str(ROOT / "tests" / "rot.ps1")], text=True).strip()
+        cls.fixture = subprocess.Popen(
+            [POWERSHELL, "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", script],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            code, out, _ = run("raw", "list")
+            if code == 0 and {"app": ROT, "running": True} in json.loads(out).get("apps", []):
+                return
+            time.sleep(1)
+        # Not registered within a minute: test_list_says_which_allowed_apps_are_running reports it.
+
+    @classmethod
+    def tearDownClass(cls):
+        # Killing the WSL side of an interop process does not reliably end the Windows process.
+        # The process that runs this command has rot.ps1 on its own command line too.
+        windows("-Command", "Get-CimInstance Win32_Process | "
+                "Where-Object { $_.CommandLine -like '*rot.ps1*' -and $_.ProcessId -ne $PID } | "
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")
+        cls.fixture.kill()
+        cls.fixture.wait()
+        run("setup")
+
+    def test_list_says_which_allowed_apps_are_running(self):
+        self.assertEqual(ok("raw", "list").get("apps"),
+                         [{"app": ROT, "running": True}, {"app": "Nothing.Registered", "running": False}])
+
+    def test_setup_refuses_a_name_that_is_not_a_progid_and_changes_nothing(self):
+        pid = ok("health")["pid"]
+        code, _, err = run("setup", "--raw", "Excel.Application;calc")
+        self.assertEqual(code, 3, err)
+        self.assertIn("not a ProgID", err)
+        self.assertEqual(ok("health")["pid"], pid)
+        self.assertEqual(len(ok("raw", "list")["apps"]), 2)
+
+    def test_app_outside_the_setup_list_is_refused(self):
+        self.assertEqual(fail("raw", "get", "app=Excel.Application", path("Name")), "app_not_allowed")
+        self.assertEqual(fail("raw", "describe", "app=Excel.Application"), "app_not_allowed")
+
+    def test_app_on_the_list_that_is_not_running(self):
+        self.assertEqual(fail("raw", "get", "app=Nothing.Registered", path("Name")), "app_not_running")
+
+    def test_reads_a_property_chain_with_arguments(self):
+        self.assertEqual(raw_get(path("Count")), {"value": len(self.KEYS), "truncated": False})
+        self.assertEqual(raw_get(path(["Item", "inner"], ["Item", "b"])).get("value"), 2)
+        self.assertEqual(raw_get(path(["Item", HANGUL])).get("value"), HANGUL)
+
+    def test_member_names_are_case_insensitive(self):
+        self.assertEqual(raw_get(path("count")).get("value"), len(self.KEYS))
+
+    def test_method_is_refused_and_not_called(self):
+        self.assertEqual(fail("raw", "get", f"app={ROT}", path("RemoveAll")), "not_a_property")
+        self.assertEqual(fail("raw", "get", f"app={ROT}", path(["Item", "inner"], "Keys")), "not_a_property")
+        self.assertEqual(raw_get(path("Count")).get("value"), len(self.KEYS))
+
+    def test_write_only_property_is_refused(self):
+        self.assertEqual(fail("raw", "get", f"app={ROT}", path(["Key", "name"])), "not_a_property")
+
+    def test_unknown_member_names_the_step(self):
+        code, out, _ = run("raw", "get", f"app={ROT}", path(["Item", "inner"], "Nope"))
+        error = json.loads(out).get("error", {})
+        self.assertEqual((code, error.get("code")), (1, "no_such_member"))
+        self.assertIn("step 2", error["message"])
+        self.assertIn("Nope", error["message"])
+
+    def test_more_arguments_than_the_property_declares_are_refused(self):
+        # A server may pass the extra ones to the default member of what the property returns.
+        code, out, _ = run("raw", "get", f"app={ROT}", path(["Count", 1]))
+        error = json.loads(out).get("error", {})
+        self.assertEqual((code, error.get("code")), (1, "bad_request"))
+        self.assertIn("step 1", error["message"])
+        self.assertEqual(fail("raw", "get", f"app={ROT}", path(["Item", "inner", "a"])), "bad_request")
+
+    def test_member_of_a_value_that_is_not_an_object(self):
+        self.assertEqual(fail("raw", "get", f"app={ROT}", path("Count", "Whatever")), "not_an_object")
+
+    def test_path_that_is_not_a_list_of_steps(self):
+        for bad in ("path=Count", "path=[]x", 'path=["Count"]', "path=[[]]", "path=[[1]]", 'path=[["Item",{"a":1}]]', 'path=[["[DispID=0]"]]'):
+            self.assertEqual(fail("raw", "get", f"app={ROT}", bad), "bad_request", bad)
+
+    def test_values_come_back_as_json(self):
+        self.assertEqual(raw_get(path(["Item", "mixed"])).get("value"), [1, "two", True])
+        self.assertEqual(raw_get(path(["Item", "when"])).get("value"), "2026-12-16T09:30:00")
+        self.assertEqual(raw_get(path(["Item", "inner"])).get("value"), {"object": "IDictionary"})
+        self.assertEqual(raw_get().get("value"), {"object": "IDictionary"})
+
+    def test_long_text_is_cut(self):
+        got = raw_get(path(["Item", "long"]))
+        self.assertEqual((len(got.get("value", "")), got.get("truncated")), (4000, True))
+        got = raw_get(path(["Item", "long"]), "max_chars=100")
+        self.assertEqual((got.get("value"), got.get("truncated")), ("x" * 100, True))
+        self.assertEqual(raw_get(path(["Item", "long"]), "max_chars=5000").get("truncated"), False)
+
+    def test_fields_read_several_properties_of_one_object(self):
+        self.assertEqual(raw_get(path(["Item", "inner"]), "fields=Count,CompareMode").get("value"), {"Count": 2, "CompareMode": 0})
+
+    def test_field_that_cannot_be_read_says_so_in_its_place(self):
+        value = raw_get("fields=Count,RemoveAll,Nope").get("value", {})
+        self.assertEqual(value, {"Count": len(self.KEYS), "RemoveAll": {"error": "not_a_property"}, "Nope": {"error": "no_such_member"}})
+        self.assertEqual(raw_get(path("Count")).get("value"), len(self.KEYS))
+
+    def test_each_reads_the_elements_of_a_collection(self):
+        self.assertEqual(raw_get("each=1"), {"value": self.KEYS, "truncated": False})
+        self.assertEqual(raw_get("each=1", "max_items=2"), {"value": self.KEYS[:2], "truncated": True})
+
+    def test_each_on_a_value_that_is_not_a_collection(self):
+        self.assertEqual(fail("raw", "get", f"app={ROT}", path("Count"), "each=1"), "not_an_object")
+
+    def test_describe_lists_members_with_their_kind(self):
+        got = ok("raw", "describe", f"app={ROT}")
+        self.assertEqual(got.get("type"), "IDictionary")
+        members = {m["name"]: m for m in got.get("members", [])}
+        self.assertEqual(members.get("Count"), {"name": "Count", "kind": "property", "readable": True, "args": 0})
+        self.assertEqual(members.get("Item"), {"name": "Item", "kind": "property", "readable": True, "args": 1})
+        self.assertEqual(members.get("Key"), {"name": "Key", "kind": "property", "readable": False, "args": 1})
+        self.assertEqual(members.get("Add"), {"name": "Add", "kind": "method", "readable": False, "args": 2})
+        self.assertNotIn("Invoke", members)
+        self.assertNotIn("QueryInterface", members)
+
+    def test_describe_follows_a_path_and_filters_by_name(self):
+        got = ok("raw", "describe", f"app={ROT}", path(["Item", "inner"]), "q=remove")
+        self.assertEqual([m["name"] for m in got.get("members", [])], ["Remove", "RemoveAll"])
+
+
+class RawOff(unittest.TestCase):
+    def test_a_setup_without_raw_leaves_every_raw_command_off(self):
+        self.assertEqual(fail("raw", "list"), "raw_disabled")
+        self.assertEqual(fail("raw", "get", f"app={ROT}", path("Count")), "raw_disabled")
+        self.assertEqual(fail("raw", "describe", f"app={ROT}"), "raw_disabled")
 
 
 if __name__ == "__main__":

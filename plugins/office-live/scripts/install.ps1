@@ -4,6 +4,7 @@
 param(
     [string]$Source,
     [string]$Version,
+    [string]$Raw,
     [switch]$Uninstall
 )
 
@@ -33,6 +34,10 @@ if ($Uninstall) {
     exit 0
 }
 
+$allowed = @($Raw -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$invalid = @($allowed | Where-Object { $_ -notmatch '^[A-Za-z][A-Za-z0-9_.]*$' })
+if ($invalid) { throw "not a ProgID: $($invalid -join ', ')" }
+
 $csc = @('Framework64', 'Framework') |
     ForEach-Object { Join-Path $env:WINDIR "Microsoft.NET\$_\v4.0.30319\csc.exe" } |
     Where-Object { Test-Path $_ } |
@@ -47,6 +52,12 @@ Copy-Item (Join-Path $Source '*.cs') $src
 $build = 'namespace OfficeLive { static class BuildInfo { public const string Version = "' + $Version + '"; } }'
 Set-Content -Path (Join-Path $src 'BuildInfo.cs') -Value $build -Encoding ASCII
 
+# Raw COM access is on for the ProgIDs this setup names and for no others: a setup without
+# -Raw turns it off, so that an update never carries the list over unseen.
+$rawFile = Join-Path $dir 'raw'
+if ($allowed) { Set-Content -Path $rawFile -Value $allowed -Encoding ASCII }
+elseif (Test-Path $rawFile) { Remove-Item $rawFile -Force }
+
 $sources = Get-ChildItem (Join-Path $src '*.cs') | ForEach-Object FullName
 $output = & $csc /nologo /target:winexe /optimize+ /warn:0 "/out:$exe" /r:System.Web.Extensions.dll /r:System.Drawing.dll $sources 2>&1
 if ($LASTEXITCODE -ne 0) { throw "csc failed:`n$($output -join "`n")" }
@@ -60,4 +71,4 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 
-@{ dir = $dir; version = $Version } | ConvertTo-Json -Compress
+@{ dir = $dir; version = $Version; raw = $allowed } | ConvertTo-Json -Compress

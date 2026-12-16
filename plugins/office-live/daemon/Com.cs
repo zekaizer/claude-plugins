@@ -73,9 +73,20 @@ namespace OfficeLive
         // type library on the first use of every interface, measured at 5 to 12 s each.
         public static object Get(object target, string member, params object[] args)
         {
+            return Invoke(BindingFlags.GetProperty | BindingFlags.InvokeMethod, target, member, args);
+        }
+
+        // Sends DISPATCH_PROPERTYGET alone: a server that honours the invoke kind refuses to run a method.
+        public static object Property(object target, string member, params object[] args)
+        {
+            return Invoke(BindingFlags.GetProperty, target, member, args);
+        }
+
+        static object Invoke(BindingFlags kind, object target, string member, object[] args)
+        {
             try
             {
-                return target.GetType().InvokeMember(member, BindingFlags.GetProperty | BindingFlags.InvokeMethod, null, target, args);
+                return target.GetType().InvokeMember(member, kind, null, target, args);
             }
             catch (TargetInvocationException e)
             {

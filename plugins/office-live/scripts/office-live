@@ -7,7 +7,8 @@ usage() {
 	cat >&2 <<'EOF'
 usage: office-live --home DIR <command>
 
-  setup                       build the daemon on Windows and register its task
+  setup [--raw PROGID,...]    build the daemon on Windows and register its task;
+                              --raw names the apps the raw commands may read
   uninstall                   remove the daemon, its task and its files
   stop                        stop the daemon
   health                      daemon version and pid (starts it when needed)
@@ -15,6 +16,7 @@ usage: office-live --home DIR <command>
   word outline|text|selection|stories|comments|revisions|find|shapes|image [key=value ...]
   excel sheets|range|selection|comments|find|charts|shapes|image [key=value ...]
   ppt slides|slide|selection|comments|find|image [key=value ...]
+  raw list|describe|get [key=value ...]
 
 An image command saves a PNG under DIR/images and prints {"path", "bytes"}.
 
@@ -62,7 +64,14 @@ install() {
 
 case $cmd in
 setup)
-	out=$(install -Source "$(wslpath -w "$root/daemon")" -Version "$version") || die 3 "setup failed: $out"
+	raw=()
+	if [[ ${1:-} == --raw ]]; then
+		[[ -n ${2:-} ]] || usage
+		raw=(-Raw "$2")
+	elif [[ -n ${1:-} ]]; then
+		usage
+	fi
+	out=$(install -Source "$(wslpath -w "$root/daemon")" -Version "$version" "${raw[@]}") || die 3 "setup failed: $out"
 	line=$(tail -n 1 <<<"$out")
 	windir=$(sed -n 's/.*"dir":"\([^"]*\)".*/\1/p' <<<"$line")
 	[[ -n $windir ]] || die 3 "setup failed: $out"
@@ -132,7 +141,7 @@ stop)
 health | list)
 	path=$cmd
 	;;
-word | excel | ppt)
+word | excel | ppt | raw)
 	[[ -n ${1:-} ]] || usage
 	path=$cmd/$1
 	shift

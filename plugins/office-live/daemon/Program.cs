@@ -55,6 +55,7 @@ namespace OfficeLive
                 Word.Register(Routes);
                 Excel.Register(Routes);
                 PowerPoint.Register(Routes);
+                Raw.Register(Routes, dir);
 
                 // Port 0: a fixed port can be taken or reserved (WSL mirrored networking reserves host ranges).
                 // The token is new on every start, so a stale endpoint file cannot leak a usable one.
