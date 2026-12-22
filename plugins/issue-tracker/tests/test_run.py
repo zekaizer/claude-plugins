@@ -1129,6 +1129,13 @@ class EditCommandTest(unittest.TestCase):
         self.assertIn("(5 days left)", w.daily(10))
         self.assertEqual(json.loads((w.cli("issues", self.ID), w.out)[1])["due"], "2026-12-15")
 
+    def test_tracking_is_told_the_deadline_found_before(self):
+        w = self.w
+        w.reply("track", track(next_due="2026-12-20"))
+        w.run(10, "--refresh", self.ID)
+        w.run(11, "--refresh", self.ID)
+        self.assertEqual(w.calls("track")[-1]["args"]["issue"].get("next_due"), "2026-12-20")
+
     def test_edit_tracks_only_its_issue_and_leaves_other_edits_for_later(self):
         w = self.w
         w.issue("Other", extra="threads:\n  - mail:o1\n")

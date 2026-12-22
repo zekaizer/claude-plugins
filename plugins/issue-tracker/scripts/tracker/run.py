@@ -730,7 +730,7 @@ class Runner:
                 **self.common_args(),
                 "issue": {
                     "id": issue.id, "title": note.get("title"), "exit_criteria": note.get("exit_criteria"), "due": note.get("due"),
-                    "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
+                    "next_due": note.get("next_due"), "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
                     "rejected": note.get_list("rejected"), "current_state": note.section(self.L["state"]).strip(),
                     "timeline": note.section(self.L["timeline"]).strip()[-8000:],
                     "user_memo": note.section(self.L["memo"]).strip(),
