@@ -101,8 +101,12 @@ def cmd_issues(home, a):
     return with_runner(home, a, True, body, lock=False)
 
 
+def print_diff(path, before, after):
+    print("\n".join(difflib.unified_diff(before.split("\n"), after.split("\n"), path, path, lineterm="")))
+
+
 def cmd_edit(home, a):
-    """Apply a JSON patch from stdin to one issue and retrack it; --dry-run prints the diff instead."""
+    """Apply a JSON patch from stdin to one issue, print what it changed and retrack; --dry-run only prints."""
     try:
         patch = json.loads(sys.stdin.read())
     except json.JSONDecodeError as e:
@@ -111,12 +115,13 @@ def cmd_edit(home, a):
 
     def body(runner, now):
         if a.dry_run:
-            path, before, after = runner.preview_edit(a.issue, patch)
-            print("\n".join(difflib.unified_diff(before.split("\n"), after.split("\n"), path, path, lineterm="")))
+            print_diff(*runner.preview_edit(a.issue, patch))
             return 0
         runner.log(f"edit start {a.issue}")
         runner.run(refresh=[a.issue], edit=(a.issue, patch))
         runner.log(f"edit done: {len(runner.plan)} notes written")
+        print_diff(*runner.edited)
+        print()
         report_run(runner, now)
         issue = runner.issues[a.issue]
         saved = Note(issue.original)

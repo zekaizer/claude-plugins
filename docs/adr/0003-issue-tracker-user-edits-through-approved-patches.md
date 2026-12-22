@@ -4,7 +4,7 @@ Date: 2026-12-10
 
 ## Status
 
-Accepted. Adds a write path to [ADR 0001](0001-issue-tracker-runner-owns-writes.md).
+Accepted. Adds a write path to [ADR 0001](0001-issue-tracker-runner-owns-writes.md). The approval step is replaced by [ADR 0008](0008-issue-tracker-applies-spoken-edits-at-once.md).
 
 ## Context
 

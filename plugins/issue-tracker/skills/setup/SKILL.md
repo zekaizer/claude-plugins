@@ -35,8 +35,8 @@ A provider is any source of messages: an MCP server, a CLI, or a skill. Offer th
 
 1. Choose a short `name` (lowercase, no `:` or `/`).
 2. Build `tools` from read-only operations only. For MCP, name tools one by one. For a CLI, read its `--help` and allow subcommands as `Bash(<cmd> <sub>:*)`; never allow the bare command. For a skill, add `Skill(<name>)`. Never include anything that sends, posts, comments, edits or deletes.
-3. Write `guides/providers/<name>.md`. Explain, with one concrete example each, how to: get the time ingestion has reached (`freshness`), search by period and keyword (`search`), read one unit's messages in a period (`thread`), and list units active in a period (`list_active`). Say what a unit is for this provider, which field is the message id, and which field is the author. Try each query yourself first; remove from `capabilities` any the provider cannot do, and tell the user what that costs (no `list_active` means no automatic discovery for it).
-4. Set `self_ids` to the user's accounts on that provider, and `link_template` if messages have URLs (`{unit_id}` and `{message_id}` are substituted).
+3. Write `guides/providers/<name>.md`. Explain, with one concrete example each, how to: get the time up to which it holds the messages and, where it can tell, when it last finished an ingestion (`freshness`; with only the time of the newest message, a quiet weekend looks like a stopped ingestion), search by period and keyword (`search`), read one unit's messages in a period (`thread`), and list units active in a period (`list_active`). Say what a unit is for this provider, which field is the message id, and which field is the author. For a messenger, use the reply thread as the unit where people reply in threads; where a unit is a whole room or a one-to-one chat, set `rooms = true`, so that each matter in it gets an issue of its own. Try each query yourself first; remove from `capabilities` any the provider cannot do, and tell the user what that costs (no `list_active` means no automatic discovery for it).
+4. Set `self_ids` to the user's accounts on that provider and their name as others write it there, and `link_template` if messages have URLs (`{unit_id}` and `{message_id}` are substituted).
 5. Run `RUN probe <name>`. If it fails with `denied tools`, show the user those tools and add the read-only ones they approve. If it says the provider is unreachable although it works here, the server is probably connected only to this app: headless runs see servers from `claude mcp add` or an `--mcp-config` file (set `claude.args`), not app connectors.
 
 If the timer should use a different model or endpoint than this session, set `claude.model` and `claude.env`, then rerun the probes. Offer `claude.fallback_models` too: models tried in order when the main one is busy or unavailable, so an unattended run is not lost to an overload. Once a fallback stands in, the rest of that run stays on it; the next run starts from `claude.model` again.
@@ -45,7 +45,7 @@ If the timer should use a different model or endpoint than this session, set `cl
 
 Ask for rooms, people or keywords the tracker must ignore and put them in `[exclude]`.
 
-Create the instructions note at `<tracker_dir>/지침.md` (`Instructions.md` when `language = "en"`). Ask two or three questions - what counts as an issue, whose requests come first, the tone of the daily note - and write the answers as a few short lines. Tell the user they can edit this note in their vault whenever they like; the next run picks it up.
+Create the instructions note at `<tracker_dir>/지침.md` (`Instructions.md` when `language = "en"`). Ask two or three questions - what counts as an issue, which people and projects matter most for their work, the tone of the daily note - and write the answers as a few short lines. Tell the user they can edit this note in their vault whenever they like; the next run picks it up.
 
 ## 5. Schedule and first run
 

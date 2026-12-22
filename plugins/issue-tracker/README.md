@@ -2,7 +2,7 @@
 
 Tracks issues across your message sources and writes a daily note to your vault before work.
 
-Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note that holds what to do today and what changed, nothing else. Where an issue stands is in its own note. You only have to read: it creates, groups and closes issues without asking, and what you correct stays corrected. It is built for one person.
+Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note that holds what to do today and what changed, nothing else. Both are ranked by what matters for your work: your part in it, what is at stake, and how close the deadline is. What ranks lower is named in a folded callout (Obsidian shows it closed), so the note stays short and nothing disappears silently. Where an issue stands is in its own note. You only have to read: it creates, groups and closes issues without asking, and what you correct stays corrected. It is built for one person.
 
 ## Requirements
 
@@ -33,7 +33,7 @@ Until then `update` and `refresh` already use the new version while the timer us
 
 Everything happens in your vault, under `Tracker/` by default. The tracker keeps a usage guide there, `사용법.md` or `Guide.md` (the English text is [guide.en.md](scripts/tracker/templates/guide.en.md)): how to read the daily note, correct an issue and what the tracker never touches. It is rewritten when the plugin is updated.
 
-`/issue-tracker:update` records what you tell it about an issue (a correction, status, deadline, exit criteria, ticket or thread): it shows the change as a draft, applies it once you approve, and re-tracks the issue at once. `/issue-tracker:refresh` applies what you changed in the notes now instead of at the next run. `/issue-tracker:doctor` checks the installation.
+`/issue-tracker:update` records what you tell it about an issue (a correction, status, deadline, exit criteria, ticket or thread): it applies the change, shows you exactly what it wrote, and re-tracks the issue at once. `/issue-tracker:refresh` applies what you changed in the notes now instead of at the next run. `/issue-tracker:doctor` checks the installation.
 
 ## How it stays safe
 
@@ -58,7 +58,7 @@ Configuration and state live in the plugin data directory (`~/.claude/plugins/da
 | `RUN run --dry-run` | Calls the agents, writes nothing, prints what it would write |
 | `RUN run --refresh [ISSUE_ID ...]` | Tracks the named issues; without ids, the issues you edited by hand |
 | `RUN issues [ISSUE_ID]` | Lists issues as JSON, or shows one in full |
-| `RUN edit ISSUE_ID [--dry-run] < patch.json` | Applies a patch to one issue and re-tracks it; `--dry-run` prints the diff |
+| `RUN edit ISSUE_ID [--dry-run] < patch.json` | Applies a patch to one issue, prints the diff and re-tracks it; `--dry-run` only prints |
 | `RUN probe vault` / `RUN probe <provider>` | Tests one piece with real run flags |
 | `RUN timer install` / `remove` / `status` | Manages the systemd user timer |
 | `RUN doctor` | Checks the installation |

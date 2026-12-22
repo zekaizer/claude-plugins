@@ -31,7 +31,7 @@ new_issue_cap = 5               # new issues tracked per day; the rest is named 
 overlap_hours = 6
 backfill_days = 14
 window_chunk_hours = 336
-close_idle_days = 14            # days without news before an issue with no deadline ahead is closed
+close_idle_days = 14            # days without news before an issue is closed, unless you owe an answer on it or a deadline is ahead
 stale_hours = 12
 instructions_max_chars = 2000
 max_turns = 40
@@ -47,7 +47,8 @@ migrate_cap = 5                 # after an update, issues with older memos appli
 # guide = "guides/providers/mail.md"
 # tools = ["mcp__mail__search", "mcp__mail__get_thread"]
 # capabilities = ["freshness", "search", "thread", "list_active"]
-# self_ids = ["me@example.com"]
+# self_ids = ["me@example.com", "Your Name"]   # accounts there, and the name others write
+# rooms = true   # a unit is a chat room where several matters run side by side
 # link_template = "https://mail.example/thread/{unit_id}#msg-{message_id}"
 
 [exclude]

@@ -26,15 +26,17 @@ LABELS = {
         "instructions": "지침.md", "guide_note": "사용법.md", "source": "원문", "none": "없음", "daily_title": "이슈 트래커",
         "actions": "오늘 할 일", "changes": "바뀐 것", "problems": "처리하지 못한 것",
         "due_in": "{}일 남음", "due_today": "오늘까지", "due_late": "{}일 지남",
-        "linked": "함께 묶은 것: {}", "thread": "{} 스레드", "also": "그 밖에 바뀐 이슈", "untracked": "보았지만 추적하지 않는 것",
+        "linked": "함께 묶은 것: {}", "thread": "{} 스레드", "also": "그 밖에 바뀐 것 {}건", "also_do": "그 밖에 할 일 {}건", "chores": "잡무 {}건", "more": "외 {}건", "untracked": "보았지만 추적하지 않는 것",
         "e_new": "새 이슈", "e_closed": "종료", "e_reopened": "재개", "e_paused": "일시 중지", "e_dropped": "추적 안 함", "e_expired": "보류",
+        "why": {"schedule": "일정 위험", "fault": "장애·재발", "blocking": "다른 사람의 일이 막힘", "direction": "방향 결정"},
         "idle": "{days}일 동안 새 소식이 없음", "language_name": "Korean",
         "style": 'Call the user "나", never "사용자" and never by account name or address. End every sentence in the plain style (-다), including what the user has to do ("김도윤에게 로그를 보낸다").',
         "n_no_providers": "읽을 메시지 출처가 없습니다. `/issue-tracker:setup`으로 추가하세요.",
         "n_check": "메시지 출처를 확인하지 못해 새 소식을 읽지 못했습니다.",
         "n_unreachable": "{}에 연결하지 못해 이 노트에 그쪽 소식이 없습니다.",
-        "n_stale": "{} 자료가 {}까지만 들어와 있어 그 뒤 소식이 빠졌습니다.",
+        "n_stale": "{}에 {} 이후로 들어온 것이 없습니다. 수집이 멈췄다면 빠진 소식이 있을 수 있습니다.",
         "n_discover": "새 이슈를 찾지 못했습니다. 다음 실행에서 다시 찾습니다.",
+        "n_partial": "새 메시지를 다 읽지 못해 빠진 소식이 있을 수 있습니다. 다음 실행에서 다시 읽습니다.",
         "n_track": "{}의 새 소식을 읽지 못했습니다. 다음 실행에서 다시 읽습니다.",
         "n_summary": "오늘 할 일을 정리하지 못했습니다. 바뀐 것은 기록된 그대로입니다.",
         "n_write": "{} 노트를 저장하지 못했습니다.",
@@ -48,15 +50,17 @@ LABELS = {
         "instructions": "Instructions.md", "guide_note": "Guide.md", "source": "source", "none": "None", "daily_title": "Issue tracker",
         "actions": "Do today", "changes": "What changed", "problems": "Not completed",
         "due_in": "{} days left", "due_today": "due today", "due_late": "{} days late",
-        "linked": "Linked: {}", "thread": "{} thread", "also": "Also changed", "untracked": "Seen but not tracked",
+        "linked": "Linked: {}", "thread": "{} thread", "also": "Also changed ({})", "also_do": "Also to do ({})", "chores": "Chores ({})", "more": "and {} more", "untracked": "Seen but not tracked",
         "e_new": "new", "e_closed": "closed", "e_reopened": "reopened", "e_paused": "paused", "e_dropped": "dropped", "e_expired": "set aside",
+        "why": {"schedule": "schedule at risk", "fault": "fault or recurrence", "blocking": "others are blocked", "direction": "direction to decide"},
         "idle": "no news for {days} days", "language_name": "English",
         "style": 'Call the user "you", never "the user" and never by account name or address. Tell what the user has to do as an instruction ("Send Kim the log").',
         "n_no_providers": "There is no message source to read. Add one with `/issue-tracker:setup`.",
         "n_check": "The message sources could not be checked, so no news was read.",
         "n_unreachable": "{} could not be reached, so nothing from it is in this note.",
-        "n_stale": "{} has data only up to {}; anything later is missing.",
+        "n_stale": "Nothing has come in from {} since {}. If its ingestion has stopped, news may be missing.",
         "n_discover": "New issues could not be looked for. The next run tries again.",
+        "n_partial": "Not all new messages could be read, so something may be missing. The next run reads them again.",
         "n_track": "No news could be read for {}. The next run tries again.",
         "n_summary": "What to do today could not be worked out. The changes are shown as recorded.",
         "n_write": "{} could not be saved.",
@@ -68,6 +72,7 @@ LABELS = {
 }
 
 STATUSES = ("active", "paused", "closed", "dropped", "expired", "candidate")  # candidate: only in notes from versions that asked
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # in date.weekday() order
 CAPABILITIES = ("freshness", "search", "thread", "list_active")
 
 
@@ -109,6 +114,8 @@ def load(path):
         p.setdefault("capabilities", list(CAPABILITIES))
         p.setdefault("self_ids", [])
         p.setdefault("link_template", "")
+        if not isinstance(p.setdefault("rooms", False), bool):
+            raise ValueError(f"provider {p['name']}: rooms must be true or false")
         bad = set(p["capabilities"]) - set(CAPABILITIES)
         if bad:
             raise ValueError(f"provider {p['name']}: unknown capabilities {sorted(bad)}")

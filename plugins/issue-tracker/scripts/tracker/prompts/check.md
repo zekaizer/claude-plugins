@@ -4,7 +4,9 @@ You check whether message providers are reachable. INPUT lists providers; each h
 
 For each provider:
 1. Make the cheapest query the guide allows to confirm the provider answers.
-2. If `freshness` is true, find the time up to which the provider has finished ingesting messages, as the guide describes. Report it as `fresh_until` in ISO 8601 with a UTC offset. If you cannot determine it, omit `fresh_until`.
+2. If `freshness` is true, find these as the guide describes, both in ISO 8601 with a UTC offset. Omit one you cannot determine.
+   - `fresh_until`: the time up to which the provider holds the messages. Where it only tells its newest message, that message's time.
+   - `ingested_at`: when the provider last finished an ingestion without an error, whether or not it brought anything new.
 
 Set `reachable` to false when the query errors, the tool is missing, or permission is denied. Do not guess.
 
