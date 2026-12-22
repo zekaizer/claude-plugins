@@ -47,7 +47,7 @@ migrate_cap = 5                 # after an update, issues with older memos appli
 # guide = "guides/providers/mail.md"
 # tools = ["mcp__mail__search", "mcp__mail__get_thread"]
 # capabilities = ["freshness", "search", "thread", "list_active"]
-# self_ids = ["me@example.com"]
+# self_ids = ["me@example.com", "Your Name"]   # accounts there, and the name others write
 # link_template = "https://mail.example/thread/{unit_id}#msg-{message_id}"
 
 [exclude]

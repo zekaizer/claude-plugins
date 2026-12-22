@@ -6,7 +6,7 @@ _MAX_TOLD = 5  # entries told in full per section; the rest is named in a folded
 _MAX_NAMED = 10
 _MAX_FACTS = 3
 _ROLE = {"owner": 2, "decider": 2, "asked": 2, "affected": 1, "informed": 0}
-_IMPACT = {"schedule": 2, "fault": 2, "blocking": 2, "direction": 2, "progress": 1, "chore": 0}
+_IMPACT = {"schedule": 3, "fault": 3, "blocking": 2, "direction": 2, "progress": 1, "chore": 0}
 _UNJUDGED = 1  # notes from versions that did not ask for role and impact
 
 
@@ -34,7 +34,7 @@ def event(L, e):
 
 
 def weight(role, impact, favored):
-    """How much a matter counts for the user's work, 0 to 6."""
+    """How much a matter counts for the user's work, 0 to 7."""
     return _ROLE.get(role, _UNJUDGED) + _IMPACT.get(impact, _UNJUDGED) + 2 * bool(favored)
 
 
@@ -54,8 +54,8 @@ def _pressure(days):
 
 
 def _order(weight, days):
-    """Sort key: most important first, then the nearer deadline."""
-    return -weight - _pressure(days), not _pressure(days), days or 0
+    """Sort key: most important first, then the nearer deadline; none, or one long past, comes last."""
+    return -weight - _pressure(days), float("inf") if days is None or days < -7 else days
 
 
 def _ranked(issues, today, extra=lambda issue: 0):
@@ -89,9 +89,9 @@ def _head(issue, marks):
     return f"[[{issue.stem}]]" + _marks(marks)
 
 
-def _reasons(L, impact, favored, days):
+def _reasons(L, impact, days):
     """Why an entry stands where it does."""
-    return [L["why"].get(impact, ""), L["why"]["favored"] if favored else "", due_text(L, days)]
+    return [L["why"].get(impact, ""), due_text(L, days)]
 
 
 def _event_mark(L, entry):
@@ -125,32 +125,31 @@ def _section(L, title, *blocks):
 def _actions(L, issues, day, today, requests, urls):
     """(numbered entries, folded names, folded chores, issues told).
 
-    Without an answer from the summary agent the issues speak by name.
+    An issue the summary agent said nothing about speaks by its name.
     """
-    acts = day.get("_acts")
+    acts = day.get("_acts", {})
     owed = _ranked([i for i in issues if i.status == "active" and (
-        i.id in (acts or {}) or i.note.get("waiting_on_me") not in ("", "0"))], today)
-    entries, chores = [], []  # entries: (sort key, date of the last message, text, short text, may be numbered, issue)
+        i.id in acts or i.note.get("waiting_on_me") not in ("", "0"))], today)
+    entries, chores = [], []  # entries: (sort key, date of the last message, text, short text, issue)
     for i in owed:
         days = due_in(i.note, today)
-        head = _head(i, _reasons(L, i.note.get("impact"), i.note.get("favored") == "true", days))
-        text = f"{acts[i.id]} — {head}" if acts and i.id in acts else head
-        entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), text, head, acts is None or i.id in acts, i))
+        head = _head(i, _reasons(L, i.note.get("impact"), days))
+        text = f"{acts[i.id]} — {head}" if i.id in acts else head
+        entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), text, head, i))
     for unit, r in requests.items():
         due = _day(r["due"])
         days = (due - today).days if due else None
-        text = r["title"] + _marks(_reasons(L, r["impact"], r["favored"], days)) + (f" ([{L['source']}]({urls[unit]}))" if unit in urls else "")
+        text = r["title"] + _marks(_reasons(L, r["impact"], days)) + (f" ([{L['source']}]({urls[unit]}))" if unit in urls else "")
         if r["impact"] == "chore":
             chores.append((_order(0, days), text))
         else:
-            entries.append((_order(weight("asked", r["impact"], r["favored"]), days), r["ts"][:10], text, text, True, None))
+            entries.append((_order(weight("asked", r["impact"], r["favored"]), days), r["ts"][:10], text, text, None))
     entries.sort(key=lambda e: e[1], reverse=True)
     entries.sort(key=lambda e: e[0])
-    top = [e for e in entries if e[4]][:_MAX_TOLD]
-    rest = [e[3] for e in entries if e not in top]
+    top, rest = entries[:_MAX_TOLD], [e[3] for e in entries[_MAX_TOLD:]]
     more = rest[:_MAX_NAMED] + ([L["more"].format(len(rest) - _MAX_NAMED)] if rest[_MAX_NAMED:] else [])
     return ([e[2] for e in top], _folded(L["also_do"].format(len(rest)), more),
-            _folded(L["chores"].format(len(chores)), [t for _, t in sorted(chores)]), [e[5] for e in top if e[5]])
+            _folded(L["chores"].format(len(chores)), [t for _, t in sorted(chores)]), [e[4] for e in top if e[4]])
 
 
 def _due_now(issues, today, days_covered):

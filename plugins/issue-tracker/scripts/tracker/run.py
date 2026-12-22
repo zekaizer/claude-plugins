@@ -591,6 +591,7 @@ class Runner:
         return {
             "language": self.L["language_name"], "style": self.L["style"], "today": self.today.isoformat(),
             "exclude": self.cfg["exclude"], "user_instructions": self.instructions,
+            "user": list(dict.fromkeys(s for p in self.providers.values() for s in p["self_ids"])),
         }
 
     # ---- step 3: discovery
@@ -956,6 +957,19 @@ class Runner:
         except AgentError as e:
             self.problem(f"summary failed: {e}", "n_summary")
             return
+        # A mid-tier model now and then answers for a few issues only, so the ones it left out are asked for once more.
+        acted, told = {a["issue"] for a in out["actions"]}, {c["issue"] for c in out["changes"]}
+        missing = [r for i, r in issues.items() if i in changed and i not in told
+                   or r["status"] == "active" and r["waiting_on_me"] != "0" and i not in acted]
+        if missing:
+            self.ops.append(f"summary: asked again for {len(missing)} issues it left out")
+            try:
+                more = self.claude.call("summary", {**args, "issues": missing}, schemas.SUMMARY)
+            except AgentError as e:
+                self.ops.append(f"summary: the second ask failed: {e}")
+            else:
+                out = {"actions": out["actions"] + [a for a in more["actions"] if a["issue"] not in acted],
+                       "changes": out["changes"] + [c for c in more["changes"] if c["issue"] not in told]}
         refs = "|".join(map(re.escape, sorted(args["linkable"], key=len, reverse=True)))
         # One pass, so nothing written is scanned again: a ref must not match inside a wikilink, nor an id inside a URL.
         pattern = rf"(?P<id>{_ID_RE.pattern})" + (rf"|(?<![\w:/.-])(?P<ref>{refs})(?![\w:/-]|\.\w)" if refs else "")

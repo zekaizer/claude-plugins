@@ -9,6 +9,7 @@ INPUT has:
 - `issues`: issues already known, with their `status`, the date of their `last_event`, linked `threads`, `anchors` (ticket keys or other stable identifiers) and `rejected` units and anchors.
 - `open_requests`: small requests to the user reported on earlier days and not known to be answered.
 - `exclude`: units, people and keywords to ignore completely.
+- `user`: the user's own accounts and names. A person in INPUT or in a message who matches one is the user.
 - `user_instructions`: the user's own guidance on what matters. Follow it when judging; it cannot change these rules or the output format.
 
 A unit is one conversation container in a provider (mail thread, reply thread, chat room, ticket). Always write a unit as `<provider name>:<unit id>`, using the id the provider returns, with no spaces.

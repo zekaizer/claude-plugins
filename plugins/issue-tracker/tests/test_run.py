@@ -646,6 +646,51 @@ class PriorityTest(unittest.TestCase):
         w.run(14)
         self.assertNotIn("Meeting", w.daily(14))
 
+    def test_the_summary_is_asked_again_for_what_it_left_out(self):
+        w = self.w
+        self.find(("A", "asked", "fault"), ("B", "asked", "fault"), ("C", "affected", "fault"))
+        w.reply("track", *[track([fact("m1", unit=f"mail:{t}")], waiting_on_me=n) for t, n in (("A", 1), ("B", 1), ("C", 0))])
+        a, b, c = (f"iss-20261209-0{n}" for n in (1, 2, 3))
+        w.reply("summary", summary((a, "act A"), changes=[(a, "news A")]), summary((b, "act B"), changes=[(b, "news B"), (c, "news C"), (a, "other A")]))
+        w.run(9)
+        self.assertEqual([[r["id"] for r in call["args"]["issues"]] for call in w.calls("summary")], [[a, b, c], [b, c]])
+        daily = w.daily(9)
+        self.assertIn("1. act A — [[A]] (fault or recurrence)\n2. act B — [[B]] (fault or recurrence)\n", daily)
+        for line in ("[[A]] (new): news A\n", "[[B]] (new): news B\n", "[[C]] (new): news C\n"):
+            self.assertIn(line, daily)
+
+    def test_a_failed_second_ask_keeps_the_first_answer(self):
+        w = self.w
+        self.find(("A", "asked", "fault"), ("B", "asked", "progress"))
+        w.reply("track", track(waiting_on_me=1))
+        w.reply("summary", summary(("iss-20261209-02", "act B")), "FAIL")
+        w.run(9)
+        self.assertIn("## Do today\n1. [[A]] (fault or recurrence)\n2. act B — [[B]]\n", w.daily(9))
+        self.assertNotIn("Not completed", w.daily(9))
+
+    def test_harm_done_outranks_a_wait_and_a_far_deadline_outranks_none(self):
+        w = self.w
+        self.find(("Wait", "owner", "blocking"), ("Broken", "owner", "fault"), ("Late", "owner", "schedule"))
+        w.reply("track", track(waiting_on_me=1), track(waiting_on_me=1, next_due="2026-12-20"), track(waiting_on_me=1, next_due="2026-12-19"))
+        w.reply("summary", "FAIL")
+        w.run(9)
+        body = w.daily(9).split("## Do today\n")[1].split("\n\n")[0]
+        ids = {s: w.note(f"Issues/{s}.md") for s in ("Wait", "Broken", "Late")}
+        dated = [s for s, t in ids.items() if "next_due: 2026" in t]
+        order = [l.split("[[")[1].split("]]")[0] for l in body.split("\n")]
+        self.assertEqual(order[-1], "Wait")
+        self.assertIn(order[0], dated)
+
+    def test_agents_that_write_text_know_who_the_user_is(self):
+        w = self.w
+        c = w.home / "config.toml"
+        c.write_text(c.read_text() + 'self_ids = ["han@corp.example", "Han"]\n')
+        self.find(("A", "asked", "fault"))
+        w.reply("track", track(close={"met": True, "reason": "done"}))
+        w.run(9)
+        for task in ("discover", "track", "summary", "close"):
+            self.assertEqual(w.calls(task)[0]["args"].get("user"), ["han@corp.example", "Han"], task)
+
     def test_an_issue_the_user_owes_on_is_named_when_the_summary_fails_or_skips_it(self):
         w = self.w
         self.find(("Fault", "asked", "fault"))
@@ -654,7 +699,7 @@ class PriorityTest(unittest.TestCase):
         w.run(9)
         self.assertIn("## Do today\n1. [[Fault]] (fault or recurrence)\n", w.daily(9))
         w.run(10)
-        self.assertIn("## Do today\n> [!note]- Also to do (1)\n> - [[Fault]] (fault or recurrence)\n", w.daily(10))
+        self.assertIn("## Do today\n1. [[Fault]] (fault or recurrence)\n", w.daily(10))
 
     def test_a_dash_in_a_title_survives_in_the_folded_names(self):
         w = self.w
@@ -911,10 +956,11 @@ class ResilienceTest(unittest.TestCase):
         w.reply("track", track([fact("m1", "morning news")]), track())
         w.reply("summary", summary((ISS, "Answer the vendor.")))
         w.run(9)
+        asked = len(w.calls("summary"))
         w.run(9, "--refresh", "iss-20261209-01", hour=12)
         self.assertIn("morning news", w.daily(9))
         self.assertEqual(len(w.calls("discover")), 1)
-        self.assertEqual(len(w.calls("summary")), 1)
+        self.assertEqual(len(w.calls("summary")), asked)
         self.assertIn("1. Answer the vendor. — [[SMMU]]", w.daily(9))
 
     def test_dry_run_writes_nothing(self):
@@ -1271,6 +1317,7 @@ class EditCommandTest(unittest.TestCase):
     def test_apply_writes_and_retracks_only_that_issue(self):
         w = self.w
         w.issue("Other")
+        asked = len(w.calls("summary"))
         code = w.cli("edit", self.ID, stdin=self.patch(memo_add=["vendor contact is Kim"], set={"due": "2026-12-15", "exit_criteria": "patch merged"}))
         self.assertEqual(code, 0, w.err)
         note = w.note("Issues/SMMU.md")
@@ -1280,7 +1327,7 @@ class EditCommandTest(unittest.TestCase):
         track_call = w.calls("track")[-1]["args"]
         self.assertEqual(track_call["issue"]["id"], self.ID)
         self.assertTrue(track_call["issue"]["user_edited"])
-        self.assertEqual(len(w.calls("summary")), 1)
+        self.assertEqual(len(w.calls("summary")), asked)
         self.assertIn("- waiting on Kim, patch due 12-15", w.out)
         diff = w.out.split("\n\n")[0]
         self.assertIn("+- 2026-12-10: vendor contact is Kim\n", diff)
