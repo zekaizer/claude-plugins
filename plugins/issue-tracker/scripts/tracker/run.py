@@ -627,6 +627,15 @@ class Runner:
             self.problem(f"discovery failed: {e}", "n_discover")
             self.track_all = True
             return
+        if not set(out["covered"]) >= set(spans):
+            self.ops.append("discovery: repeated, the first answer did not cover every source")
+            try:
+                again = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(spans))
+            except AgentError as e:
+                self.ops.append(f"discovery: the repeat failed: {e}")
+            else:
+                if len(set(again["covered"]) & set(spans)) >= len(set(out["covered"]) & set(spans)):
+                    out = again
         unreported = self._unreported(out)
         if unreported:
             self.ops.append(f"discovery: asked again for {len(unreported)} threads it judged but did not report")

@@ -719,6 +719,24 @@ class PriorityTest(unittest.TestCase):
         self.assertIn("[[Line stops]]", w.daily(9))
         self.assertIn("Kim wants the log", w.daily(9))
 
+    def test_a_discovery_that_did_not_finish_is_repeated_at_once(self):
+        w = self.w
+        issue = {"title": "Line stops", "units": ["mail:t1"], "role": "owner", "impact": "fault", "favored": False}
+        cut = {"active_units": [{"unit": "mail:t1", "about": "not read", "verdict": "none"}], "new_issues": [], "covered": []}
+        w.reply("discover", cut, {**NO_DISCOVERY, "new_issues": [issue]})
+        w.run(9)
+        first, second = w.calls("discover")
+        self.assertEqual(first["args"], second["args"])
+        self.assertIn("[[Line stops]]", w.daily(9))
+
+    def test_a_discovery_that_never_finishes_is_repeated_once_and_read_again_the_next_day(self):
+        w = self.w
+        w.reply("discover", {**NO_DISCOVERY, "covered": []}, {**NO_DISCOVERY, "covered": []}, NO_DISCOVERY)
+        w.run(9)
+        self.assertEqual(len(w.calls("discover")), 2)
+        w.run(10)
+        self.assertEqual(w.calls("discover")[2]["args"]["providers"][0]["since"], "2026-11-26T06:30:00+09:00")
+
     def test_discovery_is_not_asked_again_when_every_thread_is_accounted_for(self):
         w = self.w
         judged = lambda unit, verdict: {"unit": f"mail:{unit}", "about": "asks Lee", "verdict": verdict}

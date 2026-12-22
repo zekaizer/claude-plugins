@@ -61,6 +61,8 @@ class Claude:
     def call(self, task, args, schema, tools=()):
         """Run one task prompt and return its structured output. Retries once; raises AgentError."""
         prompt = (PROMPTS / f"{task}.md").read_text(encoding="utf-8")
+        # After a rejected answer a mid-tier model tends to send an empty one that passes.
+        prompt += "\n\nAnswer once, with every required field. If the answer is rejected, send all of it again, corrected, never a shorter one."
         prompt += "\n\nINPUT:\n" + json.dumps(args, ensure_ascii=False, indent=1)
         err, tries = None, 2
         while tries:
