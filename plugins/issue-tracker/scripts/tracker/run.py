@@ -101,6 +101,7 @@ class Runner:
         self.migrating = []
         self.unsettled = set()
         self.settled = []
+        self.edited = None  # (path, before, after) of the user's patch
 
     def problem(self, detail, key, *args):
         self.ops.append(detail)
@@ -465,10 +466,8 @@ class Runner:
     def preview_edit(self, issue_id, patch):
         """(path, before, after) of the note the patch would change. Writes nothing."""
         self.load()
-        issue = self.issues.get(issue_id)
-        before = issue.note.render() if issue else ""
         self.apply_edit(issue_id, patch)
-        return issue.path, before, issue.note.render()
+        return self.edited
 
     def apply_edit(self, issue_id, patch):
         """Apply the user's patch to one issue note. The whole patch is checked before anything changes; raises EditError."""
@@ -478,6 +477,7 @@ class Runner:
         if not isinstance(patch, dict) or not patch or set(patch) - set(_EDIT_KEYS):
             raise EditError(f"the patch must be an object with keys among {', '.join(_EDIT_KEYS)}")
         note = issue.note
+        before = note.render()
         lists = {}
         for key in ("memo_add", "threads_add", "threads_remove", "anchors_add", "anchors_remove"):
             value = patch.get(key, [])
@@ -538,6 +538,7 @@ class Runner:
         self.state.issue(issue.id)["edited"] = True
         if issue.status == "active":
             self.targets.add(issue.id)
+        self.edited = issue.path, before, note.render()
 
     # ---- step 2: providers
 

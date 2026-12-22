@@ -1282,6 +1282,10 @@ class EditCommandTest(unittest.TestCase):
         self.assertTrue(track_call["issue"]["user_edited"])
         self.assertEqual(len(w.calls("summary")), 1)
         self.assertIn("- waiting on Kim, patch due 12-15", w.out)
+        diff = w.out.split("\n\n")[0]
+        self.assertIn("+- 2026-12-10: vendor contact is Kim\n", diff)
+        self.assertIn("-due:\n+due: 2026-12-15", diff)
+        self.assertNotIn("waiting on Kim", diff)  # only what the patch changed, not what tracking wrote after it
         w.run(11)
         self.assertEqual(len(w.calls("track")), 3)
 

@@ -43,11 +43,11 @@ You can also just tell `/issue-tracker:update`.
 | Current state | Tracker | Rewritten when new messages arrive or you changed something. Edits here are overwritten; put corrections in the memo |
 | Timeline | Tracker | Facts from messages, by date. Unlinking a thread removes the lines that came from it, and only those |
 | Closing summary | Tracker | Outcome, decisions and loose ends, written when the issue is closed |
-| Memo | You | The tracker never edits it; it only appends lines you approved in `/issue-tracker:update`. What you write here overrides what messages say |
+| Memo | You | The tracker never edits it; it only appends what you say in `/issue-tracker:update`. What you write here overrides what messages say |
 
 ## Telling the tracker what you know
 
-The easiest way is `/issue-tracker:update` in Claude Code, for example: "SMMU issue: the vendor will send a patch by next Tuesday, set the due date to that day." It shows the change as a draft, applies it once you approve, re-tracks the issue at once and shows its new current state.
+The easiest way is `/issue-tracker:update` in Claude Code, for example: "SMMU issue: the vendor will send a patch by next Tuesday, set the due date to that day." It applies the change, re-tracks the issue at once, and shows the lines it changed and the new current state.
 
 You can also edit the note yourself. For a tracked (`active`) issue, a change to the memo, struck lines, `exit_criteria`, `anchors` or `threads` is picked up by the next run (or a `/issue-tracker:refresh` that names no issue), which rewrites the current state even when no new message arrived. A paused or closed issue picks it up once it is tracked again.
 
@@ -70,14 +70,14 @@ Write in `Instructions.md` what counts as an issue, which people and projects ma
 
 | Skill | When |
 |---|---|
-| `/issue-tracker:update` | Record something you learned about an issue, after a draft |
+| `/issue-tracker:update` | Say something you learned about an issue |
 | `/issue-tracker:refresh` | Apply what you changed in the notes now instead of at the next run |
 | `/issue-tracker:doctor` | The daily note did not appear or a run failed |
 | `/issue-tracker:setup` | Change message sources, the vault or the schedule |
 
 ## What the tracker never touches
 
-- An issue's memo, apart from appending lines you approved in `/issue-tracker:update`
+- An issue's memo, apart from appending what you say in `/issue-tracker:update`
 - Frontmatter keys and sections you added to an issue note
 - `Instructions.md`
 - Your message sources: it only reads them, and never sends, edits or deletes anything
