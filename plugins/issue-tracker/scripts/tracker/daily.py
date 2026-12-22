@@ -73,10 +73,19 @@ def _kinds(entry):
 
 
 def headliners(issues, day, today):
-    """(told, named): the changed issues that get their own entry, and the ones only named."""
-    changed = _ranked([i for i in issues if _has_news(day.get(i.id, {}))], today,
-                      lambda i: bool(day[i.id].get("events") or _kinds(day[i.id]) & {"decision", "blocker"}))
-    told = [i for i in changed if not is_minor(*judged(i.note))][:_MAX_TOLD]
+    """(told, named): the changed issues that get their own entry, and the ones only named.
+
+    What was at stake before today still counts: the end of something serious is news, though nothing is at stake any more.
+    """
+    def peak(issue):
+        role, impact, favored = judged(issue.note)
+        return role, max([impact, *day[issue.id].get("was", [])], key=lambda i: _IMPACT.get(i, _UNJUDGED)), favored
+
+    def extra(issue):
+        marked = bool(day[issue.id].get("events") or _kinds(day[issue.id]) & {"decision", "blocker"})
+        return weight(*peak(issue)) - weight(*judged(issue.note)) + marked
+    changed = _ranked([i for i in issues if _has_news(day.get(i.id, {}))], today, extra)
+    told = [i for i in changed if not is_minor(*peak(i))][:_MAX_TOLD]
     return told, [i for i in changed if i not in told]
 
 

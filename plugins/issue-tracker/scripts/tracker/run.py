@@ -615,7 +615,10 @@ class Runner:
                 "id": i.id, "title": i.note.get("title"), "status": i.status, "last_event": i.note.get("last_event"),
                 "anchors": i.note.get_list("anchors"), "threads": i.note.get_list("threads"),
                 "rejected": i.note.get_list("rejected"),
+                # Resting issues pile up over the months, so only the open ones carry their state.
+                **({"current_state": i.note.section(self.L["state"]).strip()} if i.status == "active" else {}),
             } for i in self.issues.values()],
+            "history_since": (self.now - timedelta(days=self.lim["backfill_days"])).isoformat(),
             "open_requests": [{"unit": u, "title": r["title"]} for u, r in self._open_requests().items()],
         }
         try:
@@ -847,7 +850,10 @@ class Runner:
                 note.set("blocked_since", self.today.isoformat())
         else:
             note.set("blocked_since", "")
+        was = note.get("impact")
         self.judge(issue, out)
+        if was and was != note.get("impact"):
+            self.state.log_change(self.today, issue.id, "was", was)
         due = parse_date(out.get("next_due", ""))
         note.set("next_due", due.isoformat() if due else "")
         for a in out.get("anchors", []):
@@ -899,7 +905,11 @@ class Runner:
             if not rec.get("close_pending") or issue.status != "closed":
                 rec.pop("close_pending", None)
                 continue
-            args = {**self.common_args(), "note": issue.note.render()[-12000:]}
+            note = issue.note
+            timeline = note.section(self.L["timeline"]).strip()
+            args = {**self.common_args(), "issue": {
+                "title": note.get("title"), "exit_criteria": note.get("exit_criteria"), "current_state": note.section(self.L["state"]).strip(),
+                "timeline": timeline if len(timeline) <= 12000 else timeline[-12000:].partition("\n")[2], "memo": note.section(self.L["memo"]).strip()}}
             try:
                 out = self.claude.call("close", args, schemas.CLOSE)
             except AgentError as e:

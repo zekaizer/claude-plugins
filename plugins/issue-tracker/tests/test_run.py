@@ -681,6 +681,44 @@ class PriorityTest(unittest.TestCase):
         self.assertEqual(order[-1], "Wait")
         self.assertIn(order[0], dated)
 
+    def test_discovery_can_read_a_thread_from_before_its_window_and_knows_where_issues_stand(self):
+        w = self.w
+        self.find(("A", "asked", "fault"))
+        w.reply("track", track(state="- The leak is in the reclaim path.\n- Lee tests a fix."))
+        w.run(9)
+        w.write("Issues/Old.md", "---\ntitle: old\nstatus: closed\n---\n\n## Current state\n- long done\n\n## Memo\n")
+        w.run(10)
+        args = w.calls("discover")[1]["args"]
+        self.assertEqual(args["providers"][0]["since"], "2026-12-09T00:30:00+09:00")
+        self.assertEqual(args.get("history_since"), "2026-11-26T06:30:00+09:00")
+        self.assertEqual({i["title"]: i.get("current_state") for i in args["issues"]},
+                         {"A": "- The leak is in the reclaim path.\n- Lee tests a fix.", "old": None})
+
+    def test_closing_a_long_issue_still_shows_where_it_stood(self):
+        w = self.w
+        w.write("Issues/Long.md", "---\ntitle: Long one\nstatus: active\nexit_criteria: patch merged\nthreads:\n  - mail:t1\n---\n\n## Memo\nKim owns it\n")
+        facts = [fact(f"m{n}", f"step {n} " + "x" * 200, ts=f"2026-12-08T10:{n % 60:02d}:00+09:00") for n in range(100)]
+        w.reply("track", track(facts, "- merged on Monday", close={"met": True, "reason": "merged"}))
+        w.run(9)
+        args = w.calls("close")[0]["args"]
+        self.assertEqual({k: args["issue"].get(k) for k in ("title", "exit_criteria", "current_state", "memo")} if "issue" in args else None,
+                         {"title": "Long one", "exit_criteria": "patch merged", "current_state": "- merged on Monday", "memo": "Kim owns it"})
+        self.assertTrue(args["issue"]["timeline"].startswith("- step"))
+        self.assertIn("step 99 ", args["issue"]["timeline"])
+
+    def test_the_end_of_something_serious_is_told(self):
+        w = self.w
+        self.find(("Fire", "owner", "fault"), *[(f"P{n}", "owner", "blocking") for n in range(6)])
+        w.run(9)
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": f"mail:{t}"} for t in ("Fire", "P0", "P1", "P2", "P3", "P4", "P5")]})
+        w.reply("track", *[track([fact("m1", "decided", "decision", f"mail:{t}", "2026-12-09T10:00:00+09:00")], impact="progress" if t == "Fire" else "blocking",
+                                 close={"met": t == "Fire", "reason": "fixed"}) for t in ("Fire", "P0", "P1", "P2", "P3", "P4", "P5")])
+        w.run(10)
+        self.assertIn("## What changed\n- [[Fire]] (closed): fixed\n", w.daily(10))
+        w.reply("track", *[track([fact("m2", unit=f"mail:{t}", ts="2026-12-10T10:00:00+09:00")], impact="progress") for t in ("P0", "P1", "P2", "P3", "P4", "P5")])
+        w.run(11)
+        self.assertNotIn("Fire", w.daily(11))
+
     def test_agents_that_write_text_know_who_the_user_is(self):
         w = self.w
         c = w.home / "config.toml"
