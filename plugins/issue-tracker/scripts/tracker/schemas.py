@@ -18,6 +18,8 @@ KINDS = ("decision", "blocker", "status", "question", "request", "commitment")
 # The user's part in a matter, and what is at stake for the work. daily.py ranks by them.
 ROLES = ("owner", "decider", "asked", "affected", "informed")
 IMPACTS = ("schedule", "fault", "blocking", "direction", "progress", "chore")
+# What discovery made of an active unit. Asked for every one, so that a unit it passed over shows.
+VERDICTS = ("known", "new", "request", "none")
 JUDGMENT = {"role": {"enum": list(ROLES)}, "impact": {"enum": list(IMPACTS)}, "favored": B}
 
 URLS = _arr(_obj(["ref", "url"], ref=S, url=S))
@@ -26,7 +28,7 @@ CHECK = _obj(["providers"], providers=_arr(_obj(["name", "reachable"], name=S, r
 
 DISCOVER = _obj(
     ["active_units", "new_issues", "covered"],
-    active_units=_arr(_obj(["unit"], unit=S, title=S)),
+    active_units=_arr(_obj(["unit", "about", "verdict"], unit=S, title=S, about=S, verdict={"enum": list(VERDICTS)})),
     link_hints=_arr(_obj(["unit", "issue", "via"], unit=S, issue=S, via={"enum": ["anchor", "judgment"]}, reason=S)),
     new_issues=_arr(_obj(["title", "units", *JUDGMENT], title=S, summary=S, units=_arr(S), anchors=_arr(S), **JUDGMENT)),
     reopen=_arr(_obj(["issue"], issue=S, reason=S)),

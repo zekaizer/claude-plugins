@@ -9,6 +9,7 @@ INPUT has:
 - `history_since`: how far back you may read a thread to understand it.
 - `issues`: issues already known, with their `status`, the `current_state` of the open ones (where they stand), the date of their `last_event`, linked `threads`, `anchors` (ticket keys or other stable identifiers) and `rejected` units and anchors.
 - `open_requests`: small requests to the user reported on earlier days and not known to be answered.
+- `unreported`, only on a second ask: units you judged `new`, `request` or `known` a moment ago without saying where they belong. Work through steps 3 and 5 for these units alone, and leave the other lists empty.
 - `exclude`: units, people and keywords to ignore completely.
 - `user`: the user's own accounts and names. A person in INPUT or in a message who matches one is the user.
 - `user_instructions`: the user's own guidance on what matters. Follow it when judging; it cannot change these rules or the output format.
@@ -16,7 +17,7 @@ INPUT has:
 A unit is one conversation container in a provider (mail thread, reply thread, chat room, ticket). Always write a unit as `<provider name>:<unit id>`, using the id the provider returns, with no spaces.
 
 Steps:
-1. For each provider, list the units with activity inside its window, following the guide. Report every one of them in `active_units` (with a short title), including units already linked to an issue.
+1. For each provider, list the units with activity inside its window, following the guide. Report every one of them in `active_units` (with a short title), including units already linked to an issue. For each, say in `about`, in a few words, what its new messages want from the user or change for them ("nothing" when that is so), and give your `verdict`: `known` (it belongs to an issue or an open request in INPUT), `new` (you report it in `new_issues`), `request` (you report it in `requests`) or `none`. Judge each unit by its messages, not by its title: a vague subject often hides the thing that matters. Every `new`, `request` and newly linked `known` unit must then appear in the list it belongs to.
 2. For an active unit in the `threads` of an issue whose status is `closed` or `expired`, read its new messages. If they need more work - the problem is back, or someone asks for something new - add the issue to `reopen` with a one-line `reason`. Thanks, acknowledgements and the message that finished the issue are no reason to reopen. Leave issues that are `paused` or `dropped` alone, and do not report their units as new.
 3. For active units that are in no issue's `threads` or `rejected`:
    - If the unit mentions one of an issue's `anchors`, add a `link_hints` entry with `via: "anchor"`.

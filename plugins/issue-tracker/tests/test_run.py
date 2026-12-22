@@ -706,6 +706,31 @@ class PriorityTest(unittest.TestCase):
         self.assertTrue(args["issue"]["timeline"].startswith("- step"))
         self.assertIn("step 99 ", args["issue"]["timeline"])
 
+    def test_a_thread_discovery_called_new_but_did_not_report_is_asked_for_again(self):
+        w = self.w
+        judged = lambda unit, verdict: {"unit": f"mail:{unit}", "about": "asks Lee", "verdict": verdict}
+        issue = {"title": "Line stops", "units": ["mail:t1"], "role": "owner", "impact": "fault", "favored": False}
+        request = {"unit": "mail:t2", "title": "Kim wants the log", "ts": "2026-12-08T10:00:00+09:00", "impact": "progress", "favored": False}
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [judged("t1", "new"), judged("t2", "request"), judged("t3", "none"), judged("t4", "known")]},
+                {**NO_DISCOVERY, "new_issues": [issue], "requests": [request]}, NO_DISCOVERY)
+        w.run(9)
+        calls = w.calls("discover")
+        self.assertEqual([c["args"].get("unreported") for c in calls], [None, ["mail:t1", "mail:t2", "mail:t4"]])
+        self.assertIn("[[Line stops]]", w.daily(9))
+        self.assertIn("Kim wants the log", w.daily(9))
+
+    def test_discovery_is_not_asked_again_when_every_thread_is_accounted_for(self):
+        w = self.w
+        judged = lambda unit, verdict: {"unit": f"mail:{unit}", "about": "asks Lee", "verdict": verdict}
+        issue = {"title": "Line stops", "units": ["mail:t1"], "role": "owner", "impact": "fault", "favored": False}
+        request = {"unit": "mail:t2", "title": "Kim wants the log", "ts": "2026-12-08T10:00:00+09:00", "impact": "progress", "favored": False}
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [judged("t1", "new"), judged("t2", "request"), judged("t3", "none")],
+                             "new_issues": [issue], "requests": [request]},
+                {**NO_DISCOVERY, "active_units": [judged("t1", "known"), judged("t2", "known")]})
+        w.run(9)
+        w.run(10)
+        self.assertEqual(len(w.calls("discover")), 2)
+
     def test_the_end_of_something_serious_is_told(self):
         w = self.w
         self.find(("Fire", "owner", "fault"), *[(f"P{n}", "owner", "blocking") for n in range(6)])

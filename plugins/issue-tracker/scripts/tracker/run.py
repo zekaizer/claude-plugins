@@ -627,6 +627,16 @@ class Runner:
             self.problem(f"discovery failed: {e}", "n_discover")
             self.track_all = True
             return
+        unreported = self._unreported(out)
+        if unreported:
+            self.ops.append(f"discovery: asked again for {len(unreported)} threads it judged but did not report")
+            try:
+                more = self.claude.call("discover", {**args, "unreported": unreported}, schemas.DISCOVER, self.provider_tools(spans))
+            except AgentError as e:
+                self.ops.append(f"discovery: the second ask failed: {e}")
+            else:
+                for key in ("new_issues", "link_hints", "requests", "urls"):
+                    out[key] = out.get(key, []) + more.get(key, [])
         self.record_urls(out.get("urls", []))
         owner = self._owners()
         for row in out["active_units"]:
@@ -651,6 +661,15 @@ class Runner:
         for name in out["covered"]:
             if name in spans and saved:
                 self.state.set_last_ok("discover", name, spans[name][1])
+
+    def _unreported(self, out):
+        """Units discovery judged to matter without saying where they belong."""
+        reported = {h["unit"] for h in out.get("link_hints", [])} | {u for c in out["new_issues"] for u in c["units"]}
+        requests = {r["unit"] for r in out.get("requests", [])}
+        held = {u for i in self.issues.values() for u in i.note.get_list("threads") + i.note.get_list("rejected")}
+        placed = {"new": reported | requests | held, "known": reported | held | set(self.state.data["requests"]),
+                  "request": reported | requests | held | set(self.state.data["requests"])}
+        return [r["unit"] for r in out["active_units"] if r["unit"] not in placed.get(r.get("verdict"), {r["unit"]})]
 
     def _provider_arg(self, name, since, until):
         p = self.providers[name]
