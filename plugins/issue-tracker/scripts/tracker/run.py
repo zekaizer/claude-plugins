@@ -590,6 +590,7 @@ class Runner:
     def common_args(self):
         return {
             "language": self.L["language_name"], "style": self.L["style"], "today": self.today.isoformat(),
+            "weekday": f"{self.today:%A}",
             "exclude": self.cfg["exclude"], "user_instructions": self.instructions,
             "user": list(dict.fromkeys(s for p in self.providers.values() for s in p["self_ids"])),
         }

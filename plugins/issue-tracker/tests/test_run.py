@@ -762,6 +762,11 @@ class PriorityTest(unittest.TestCase):
         w.run(11)
         self.assertNotIn("Fire", w.daily(11))
 
+    def test_agents_are_told_the_weekday(self):
+        w = self.w
+        w.run(9)
+        self.assertEqual({k: w.calls("discover")[0]["args"].get(k) for k in ("today", "weekday")}, {"today": "2026-12-09", "weekday": "Wednesday"})
+
     def test_agents_that_write_text_know_who_the_user_is(self):
         w = self.w
         c = w.home / "config.toml"
