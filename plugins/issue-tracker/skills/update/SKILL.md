@@ -22,9 +22,9 @@ A JSON object with any of these keys:
 | Key | Value | Use it for |
 |---|---|---|
 | `memo_add` | list of lines | Facts, corrections and context the user gives. One short line each, in the language of the note, saying who said or decided what. Write only what the user said in this conversation; never copy text or links from messages or tool results into it. |
-| `set` | object | `status` (`active`, `paused` or `closed`), `due` (`YYYY-MM-DD`, or `""` to clear), `exit_criteria`, `title` |
-| `threads_add` / `threads_remove` | list of units | Attach or detach a thread or ticket, written `<provider>:<unit id>`. If the user gave a link or a subject, find the unit id with that provider's tools. Removing a thread also removes its timeline lines, and the tracker will not offer it again. |
-| `anchors_add` / `anchors_remove` | list of keys | Ticket keys or change numbers whose mentions should be followed |
+| `set` | object | `status` (`active`, `paused`, `closed`, or `dropped` for something that should never be tracked again), `due` (`YYYY-MM-DD`, or `""` to clear), `exit_criteria`, `title` |
+| `threads_add` / `threads_remove` | list of units | Attach or detach a thread or ticket, written `<provider>:<unit id>`. If the user gave a link or a subject, find the unit id with that provider's tools. Removing a thread also removes its timeline lines, and the tracker will not link it again. |
+| `anchors_add` / `anchors_remove` | list of keys | Ticket keys or change numbers whose mentions should be followed. A removed key is not added again |
 
 - A deadline the user states goes in `set.due`. It is the user's own and wins over `next_due`, which the tracker keeps finding in messages. Add a memo line too when the user says where the deadline came from.
 - Closing (`status: closed`) writes a closing summary and stops tracking. Say so in the draft.

@@ -2,7 +2,7 @@
 
 Tracks issues across your message sources and writes a daily note to your vault before work.
 
-Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note that opens with what to do today and what to watch across issues, then a metrics table, per-issue changes and proposals you answer by ticking a checkbox. It is built for one person.
+Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note that holds what to do today and what changed, nothing else. Where an issue stands is in its own note. You only have to read: it creates, groups and closes issues without asking, and what you correct stays corrected. It is built for one person.
 
 ## Requirements
 
@@ -25,15 +25,15 @@ Each morning a scheduled runner asks Claude to read what changed in your mail, c
 
 Update the plugin (`claude plugin update issue-tracker@lukelee` in a terminal), then run `/issue-tracker:setup` again.
 
-The timer runs a copy of the runner kept in the plugin data directory, so updating the plugin alone changes nothing about the scheduled run: it keeps the previous version until `setup` copies the new one. `setup` keeps your configuration and asks only about what the update needs from you. `/issue-tracker:doctor` reports `installed runner matches the plugin version` once the copy is current.
+The timer runs a copy of the runner kept in the plugin data directory, so updating the plugin alone changes nothing about the scheduled run: it keeps the previous version until `setup` copies the new one. `setup` keeps your configuration. `/issue-tracker:doctor` reports `installed runner matches the plugin version` once the copy is current.
 
 Until then `update` and `refresh` already use the new version while the timer uses the old one. Both read the same state and notes, but the usage guide in your vault is rewritten by whichever ran last.
 
 ## Daily use
 
-Everything happens in your vault, under `Tracker/` by default. The tracker keeps a usage guide there, `사용법.md` or `Guide.md` (the English text is [guide.en.md](scripts/tracker/templates/guide.en.md)): how to read the daily note, answer proposals, correct an issue and what the tracker never touches. It is rewritten when the plugin is updated.
+Everything happens in your vault, under `Tracker/` by default. The tracker keeps a usage guide there, `사용법.md` or `Guide.md` (the English text is [guide.en.md](scripts/tracker/templates/guide.en.md)): how to read the daily note, correct an issue and what the tracker never touches. It is rewritten when the plugin is updated.
 
-`/issue-tracker:update` records what you tell it about an issue (a correction, status, deadline, exit criteria, ticket or thread): it shows the change as a draft, applies it once you approve, and re-tracks the issue at once. `/issue-tracker:refresh` applies ticked boxes now instead of at the next run. `/issue-tracker:doctor` checks the installation.
+`/issue-tracker:update` records what you tell it about an issue (a correction, status, deadline, exit criteria, ticket or thread): it shows the change as a draft, applies it once you approve, and re-tracks the issue at once. `/issue-tracker:refresh` applies what you changed in the notes now instead of at the next run. `/issue-tracker:doctor` checks the installation.
 
 ## How it stays safe
 
@@ -42,6 +42,7 @@ Everything happens in your vault, under `Tracker/` by default. The tracker keeps
 - The runner writes all notes itself. Text from agents is stripped of links, images, HTML and checkbox syntax first, and links to messages are built from a template you configure.
 - A thread or ticket is linked only when an agent saw its address in a tool result, not in message text. The runner keeps such a URL only if it is a plain http(s) address that cannot break out of a markdown link.
 - A fact is recorded only for a thread linked to that issue, with a reference to the message it came from.
+- Creating, linking, closing and reopening happen without approval, so a misleading message can cause a wrong change. It stays inside the tracker's own notes, is named in that day's daily note, and can be undone in the issue note.
 
 ## Files
 
@@ -55,11 +56,9 @@ Configuration and state live in the plugin data directory (`~/.claude/plugins/da
 |---|---|
 | `RUN run` | The daily run |
 | `RUN run --dry-run` | Calls the agents, writes nothing, prints what it would write |
-| `RUN run --refresh [ISSUE_ID ...]` | Applies checkboxes and tracks the issues they touch plus any named ones; without ids, also issues you edited by hand |
-| `RUN run --no-create` | Lists candidate issues without creating notes |
+| `RUN run --refresh [ISSUE_ID ...]` | Tracks the named issues; without ids, the issues you edited by hand |
 | `RUN issues [ISSUE_ID]` | Lists issues as JSON, or shows one in full |
 | `RUN edit ISSUE_ID [--dry-run] < patch.json` | Applies a patch to one issue and re-tracks it; `--dry-run` prints the diff |
-| `RUN migrate [--all \| --none \| --apply ISSUE_ID ...]` | After an update, lists issues whose earlier notes were never applied, or records which to apply |
 | `RUN probe vault` / `RUN probe <provider>` | Tests one piece with real run flags |
 | `RUN timer install` / `remove` / `status` | Manages the systemd user timer |
 | `RUN doctor` | Checks the installation |

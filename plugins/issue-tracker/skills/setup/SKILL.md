@@ -16,7 +16,7 @@ If the user passed `--uninstall`, run `RUN timer remove`, say the timer is gone 
 
 Run `RUN install`. It copies the runner into the data directory and creates `config.toml` from the template when none exists. If `config.toml` already existed, read it and treat the rest as an update: keep what is there, ask only about what the user wants to change, and skip finished steps.
 
-On an update, settle the notes the user wrote before it. Run `RUN migrate`: it lists tracked issues whose memo or struck timeline lines were never applied. If the list is empty, go on. If it has at most `limits.migrate_cap` entries (default 5), run `RUN migrate --all`. Otherwise show each one (title, status, the first memo line) and ask whether to apply all of them, some, or none, then run `RUN migrate --all`, `RUN migrate --apply <id> ...` or `RUN migrate --none`. Each applied issue is re-tracked once, about a minute each: offer to do it now with `RUN run --refresh`, or leave it to the next scheduled run. Exit code 75 means a scheduled run is in progress: wait for it and list again. If the choice ends with exit code 3, a scheduled run settled the list first: run `RUN migrate` again; when it is empty, tell the user the issues are waiting as "apply notes written before the update" proposals in today's daily note.
+Notes the user wrote before an update are applied by the scheduled runs, at most `limits.migrate_cap` issues per run. When the update comes from a version that asked for approval (daily notes with checkboxes), tell the user once: boxes already ticked are applied on the next run, unanswered candidates are kept only if the user owes something on them or a deadline is ahead, and nothing asks for approval from then on.
 
 ## 2. Vault
 
@@ -45,12 +45,12 @@ If the timer should use a different model or endpoint than this session, set `cl
 
 Ask for rooms, people or keywords the tracker must ignore and put them in `[exclude]`.
 
-Create the instructions note at `<tracker_dir>/지침.md` (`Instructions.md` when `language = "en"`). Ask two or three questions - what counts as an issue, whose requests come first, the tone of the summary - and write the answers as a few short lines. Tell the user they can edit this note in their vault whenever they like; the next run picks it up.
+Create the instructions note at `<tracker_dir>/지침.md` (`Instructions.md` when `language = "en"`). Ask two or three questions - what counts as an issue, whose requests come first, the tone of the daily note - and write the answers as a few short lines. Tell the user they can edit this note in their vault whenever they like; the next run picks it up.
 
 ## 5. Schedule and first run
 
 1. Confirm `[schedule]`, then run `RUN timer install`. On WSL2, if it fails because systemd is off, tell the user to add `systemd=true` under `[boot]` in `/etc/wsl.conf` and run `wsl --shutdown`.
 2. Run `RUN doctor` and fix anything marked `FAIL`.
-3. Run `RUN run`. It takes a few minutes. It creates at most `limits.candidate_cap` candidate issue notes and writes today's daily note with a box to tick for each. Show the user where the daily note is and how to answer: tick a box under a proposal, or create a note in `<tracker_dir>/Issues/` with just `title` and `status: active` to track something by hand.
+3. Run `RUN run`. It takes a few minutes. It creates at most `limits.new_issue_cap` issue notes and writes today's daily note. Show the user where the daily note is and that reading it is enough. To correct something, they edit the issue note (`status: dropped` for something that is no issue), and to track something by hand they create a note in `<tracker_dir>/Issues/` with just `title` and `status: active`.
 
-Finish with four lines: where the daily note appears, when the next run is, that `<tracker_dir>/사용법.md` (`Guide.md` in English) explains day-to-day use, and that `/issue-tracker:update` records what they know about an issue while `/issue-tracker:refresh` applies ticked boxes right away.
+Finish with four lines: where the daily note appears, when the next run is, that `<tracker_dir>/사용법.md` (`Guide.md` in English) explains day-to-day use, and that `/issue-tracker:update` records what they know about an issue while `/issue-tracker:refresh` applies hand edits right away.

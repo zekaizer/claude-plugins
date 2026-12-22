@@ -27,18 +27,16 @@ days = ["mon", "tue", "wed", "thu", "fri"]
 time = "06:30"
 
 [limits]
-candidate_cap = 3               # new candidate issues per day; the rest wait for the next day
-candidate_ttl_days = 7          # weekdays before an unanswered candidate expires
-proposal_ttl_days = 10          # weekdays before an unanswered proposal expires
+new_issue_cap = 5               # new issues tracked per day; the rest is named in the daily note and found again when it moves
 overlap_hours = 6
 backfill_days = 14
 window_chunk_hours = 336
-close_idle_days = 14
+close_idle_days = 14            # days without news before an issue with no deadline ahead is closed
 stale_hours = 12
 instructions_max_chars = 2000
 max_turns = 40
 call_timeout_min = 15
-migrate_cap = 5                 # after an update, issues with older memos applied at once; more become proposals
+migrate_cap = 5                 # after an update, issues with older memos applied per run
 
 # One block per message source. `tools` must list read-only allow rules only:
 #   MCP tool      "mcp__<server>__<tool>"

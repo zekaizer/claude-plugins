@@ -177,7 +177,7 @@ class ConfigTest(unittest.TestCase):
 
     def test_defaults_fill_in_and_labels_follow_language(self):
         cfg = self.load('language = "en"\n[vault]\npath = "/v"\n[[providers]]\nname = "mail"\nguide = "g.md"\ntools = ["mcp__m__s"]\n')
-        self.assertEqual(cfg["limits"]["candidate_cap"], 3)
+        self.assertEqual(cfg["limits"]["new_issue_cap"], 5)
         self.assertEqual(cfg["labels"]["memo"], "Memo")
         self.assertIn("list_active", cfg["providers"][0]["capabilities"])
 
