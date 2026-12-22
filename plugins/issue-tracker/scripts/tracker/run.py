@@ -577,8 +577,12 @@ class Runner:
                     fresh = max(fresh, self.now - timedelta(days=3650))
                 except ValueError:
                     self.ops.append(f"{name}: no usable fresh_until, assuming now")
-            if self.now - fresh > timedelta(hours=self.lim["stale_hours"]):
-                self.problem(f"{name}: data is stale, last ingested {fresh:%Y-%m-%d %H:%M}", "n_stale", name, f"{fresh:%Y-%m-%d %H:%M}")
+            try:
+                alive = max(fresh, self.parse_ts(r.get("ingested_at", "")))
+            except ValueError:
+                alive = fresh
+            if self.now - alive > timedelta(hours=self.lim["stale_hours"]):
+                self.problem(f"{name}: nothing has come in since {alive:%Y-%m-%d %H:%M}", "n_stale", name, f"{alive:%Y-%m-%d %H:%M}")
             self.fresh[name] = fresh
 
     def valid_unit(self, unit):
@@ -669,7 +673,7 @@ class Runner:
         self._requests(out.get("requests", []), out.get("settled_requests", []))
         for name in out["covered"]:
             if name in spans and saved:
-                self.state.set_last_ok("discover", name, spans[name][1])
+                self.state.set_last_ok("discover", name, min(spans[name][1], self.fresh[name]))
 
     def _unreported(self, out):
         """Units discovery judged to matter without saying where they belong."""
@@ -812,7 +816,7 @@ class Runner:
                             self.lim["window_chunk_hours"], self.lim["backfill_days"]) for n, f in self.fresh.items()}
         rounds = max((len(w) for w in spans.values()), default=0)
         if not rounds and (rec.get("backfill") or rec.get("force") or rec.get("edited")):
-            spans = {n: [(f - timedelta(hours=self.lim["overlap_hours"]), f)] for n, f in self.fresh.items()}
+            spans = {n: [(f - timedelta(hours=self.lim["overlap_hours"]), self.now)] for n, f in self.fresh.items()}
             rounds = 1 if spans else 0
         done = {}
         for i in range(rounds):
@@ -851,7 +855,7 @@ class Runner:
                 return
             for name in out["covered"]:
                 if name in part:
-                    self.state.set_last_ok(issue.id, name, part[name][1])
+                    self.state.set_last_ok(issue.id, name, min(part[name][1], self.fresh[name]))
             if not set(out["covered"]) >= set(part):
                 rec["force"] = True
                 return

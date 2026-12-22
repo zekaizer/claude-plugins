@@ -1122,6 +1122,29 @@ class ReviewRegressionTest(unittest.TestCase):
         w.reply("track", track([fact("m1", ts="9999-12-31T23:00:00-05:00"), fact("m2")]))
         self.assertEqual(w.run(9), 0, w.out)
 
+    def test_a_quiet_source_is_no_stale_source(self):
+        w, quiet = self.w, {"name": "mail", "reachable": True, "fresh_until": "2026-12-06T18:00:00+09:00"}
+        w.reply("check", {"providers": [{**quiet, "ingested_at": "2026-12-09T06:00:00+09:00"}]},
+                {"providers": [{**quiet, "ingested_at": "2026-12-09T06:00:00+09:00"}]}, {"providers": [quiet]})
+        w.run(9)
+        self.assertNotIn("Not completed", w.daily(9))
+        w.run(10)
+        self.assertIn("Nothing has come in from mail since 2026-12-09 06:00", w.daily(10))
+        w.run(11)
+        self.assertIn("Nothing has come in from mail since 2026-12-06 18:00", w.daily(11))
+
+    def test_reads_to_now_but_records_only_what_has_come_in(self):
+        w = self.w
+        w.reply("check", {"providers": [{"name": "mail", "reachable": True, "fresh_until": "2026-12-08T18:00:00+09:00"}]})
+        w.run(9)
+        for task in ("discover", "track"):
+            self.assertEqual(w.calls(task)[0]["args"]["providers"][0]["until"], "2026-12-09T06:30:00+09:00")
+        self.assertEqual(w.state()["discover"]["mail"], "2026-12-08T18:00:00+09:00")
+        self.assertEqual(w.state()["issues"][ISS]["last_ok"]["mail"], "2026-12-08T18:00:00+09:00")
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("mine", "mine too"))
+        w.run(9, "--refresh", ISS, hour=12)
+        self.assertEqual(w.calls("track")[-1]["args"]["providers"][0]["until"], "2026-12-09T12:30:00+09:00")
+
     def test_closing_summary_is_written_once_per_close(self):
         w = self.w
         w.run(9)

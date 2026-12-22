@@ -10,7 +10,8 @@ _BOX_RE = re.compile(r"^\s*- \[([ xX])\] .*\^p-([0-9a-f]{16})-([yn])\s*$", re.M)
 def windows(last_ok, now, fresh_until, overlap_hours, chunk_hours, backfill_days):
     """Query windows as (since, until) chunks, oldest first.
 
-    until never passes fresh_until - a message the provider ingests late must still fall in a later window.
+    The last window ends at now, not at fresh_until - a query whose end is exclusive leaves out the newest message there.
+    Record no more than fresh_until as read - a message the provider ingests late must still fall in a later window.
     """
     until = min(now, fresh_until)
     since = last_ok - timedelta(hours=overlap_hours) if last_ok else until - timedelta(days=backfill_days)
@@ -19,6 +20,8 @@ def windows(last_ok, now, fresh_until, overlap_hours, chunk_hours, backfill_days
         end = min(since + timedelta(hours=chunk_hours), until)
         out.append((since, end))
         since = end
+    if out:
+        out[-1] = (out[-1][0], now)
     return out
 
 

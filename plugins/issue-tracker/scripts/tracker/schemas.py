@@ -24,7 +24,7 @@ JUDGMENT = {"role": {"enum": list(ROLES)}, "impact": {"enum": list(IMPACTS)}, "f
 
 URLS = _arr(_obj(["ref", "url"], ref=S, url=S))
 
-CHECK = _obj(["providers"], providers=_arr(_obj(["name", "reachable"], name=S, reachable=B, fresh_until=S)))
+CHECK = _obj(["providers"], providers=_arr(_obj(["name", "reachable"], name=S, reachable=B, fresh_until=S, ingested_at=S)))
 
 DISCOVER = _obj(
     ["active_units", "new_issues", "covered"],

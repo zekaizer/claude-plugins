@@ -13,9 +13,10 @@ def dt(day, hour=0):
 
 
 class WindowsTest(unittest.TestCase):
-    def test_overlap_and_fresh_until_bound(self):
+    def test_overlap_and_reads_past_the_newest_message(self):
+        # A query that ends at the newest message leaves it out where the end is exclusive.
         w = windows(dt(8, 6), dt(9, 6), dt(9, 5), 6, 48, 21)
-        self.assertEqual(w, [(dt(8, 0), dt(9, 5))])
+        self.assertEqual(w, [(dt(8, 0), dt(9, 6))])
 
     def test_first_run_backfills(self):
         w = windows(None, dt(9, 6), dt(9, 6), 6, 24 * 30, 3)
