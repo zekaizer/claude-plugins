@@ -734,7 +734,9 @@ class PriorityTest(unittest.TestCase):
         w.reply("discover", {**NO_DISCOVERY, "covered": []}, {**NO_DISCOVERY, "covered": []}, NO_DISCOVERY)
         w.run(9)
         self.assertEqual(len(w.calls("discover")), 2)
+        self.assertIn("## Not completed\n- Not all new messages could be read", w.daily(9))
         w.run(10)
+        self.assertNotIn("Not completed", w.daily(10))
         self.assertEqual(w.calls("discover")[2]["args"]["providers"][0]["since"], "2026-11-26T06:30:00+09:00")
 
     def test_discovery_is_not_asked_again_when_every_thread_is_accounted_for(self):
@@ -761,6 +763,18 @@ class PriorityTest(unittest.TestCase):
         w.reply("track", *[track([fact("m2", unit=f"mail:{t}", ts="2026-12-10T10:00:00+09:00")], impact="progress") for t in ("P0", "P1", "P2", "P3", "P4", "P5")])
         w.run(11)
         self.assertNotIn("Fire", w.daily(11))
+
+    def test_agents_with_a_command_line_tool_are_told_what_it_accepts(self):
+        w = self.w
+        w.run(9)
+        self.assertNotIn("One plain command per call", w.calls("discover")[0]["prompt"])
+        cfg = w.home / "config.toml"
+        cfg.write_text(cfg.read_text().replace('["mcp__mail__search"]', '["Bash(mbox list:*)", "Bash(mbox thread:*)"]'))
+        w.run(10)
+        prompt = w.calls("discover")[1]["prompt"]
+        self.assertIn("`mbox list`, `mbox thread`", prompt)
+        self.assertIn("One plain command per call", prompt)
+        self.assertNotIn("One plain command per call", w.calls("summary")[1]["prompt"])
 
     def test_agents_are_told_the_weekday(self):
         w = self.w

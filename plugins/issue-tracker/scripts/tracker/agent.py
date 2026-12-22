@@ -25,6 +25,16 @@ def builtin_tools(rules):
     return sorted({r.split("(")[0] for r in rules if not r.startswith("mcp__")})
 
 
+def _command_rule(rules):
+    """What the allow-list accepts of Bash, in words: a denied loop or pipe otherwise makes an agent give up unread."""
+    commands = [r[5:-1].removesuffix(":*") for r in rules if r.startswith("Bash(")]
+    if not commands:
+        return ""
+    names = ", ".join(f"`{c}`" for c in commands)
+    return (f"\n\nBash accepts only commands that begin with: {names}. One plain command per call: no loop, variable, `cd`, pipe, `;` or `&&`. "
+            "To read many units, send many calls, several at a time. If a call is denied, its form was wrong: send it again as a plain command.")
+
+
 class Claude:
     def __init__(self, cfg, cwd, log, trace=None):
         self.cfg, self.cwd, self.log, self.trace = cfg, cwd, log, trace
@@ -63,6 +73,7 @@ class Claude:
         prompt = (PROMPTS / f"{task}.md").read_text(encoding="utf-8")
         # After a rejected answer a mid-tier model tends to send an empty one that passes.
         prompt += "\n\nAnswer once, with every required field. If the answer is rejected, send all of it again, corrected, never a shorter one."
+        prompt += _command_rule(tools)
         prompt += "\n\nINPUT:\n" + json.dumps(args, ensure_ascii=False, indent=1)
         err, tries = None, 2
         while tries:

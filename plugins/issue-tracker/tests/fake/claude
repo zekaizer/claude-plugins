@@ -10,7 +10,7 @@ prompt = sys.stdin.read()
 task = prompt.split("\n", 1)[0].removeprefix("task: ").strip()
 args = json.loads(prompt.split("\nINPUT:\n", 1)[1])
 with open(d / "calls.jsonl", "a") as f:
-    f.write(json.dumps({"task": task, "argv": sys.argv[1:], "args": args}) + "\n")
+    f.write(json.dumps({"task": task, "argv": sys.argv[1:], "args": args, "prompt": prompt.split("\nINPUT:\n", 1)[0]}) + "\n")
 if task == "vault" and (d / "vault_root").exists():
     root = Path((d / "vault_root").read_text().strip())
     if args["op"] == "list":

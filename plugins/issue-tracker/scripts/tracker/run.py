@@ -637,6 +637,8 @@ class Runner:
             else:
                 if len(set(again["covered"]) & set(spans)) >= len(set(out["covered"]) & set(spans)):
                     out = again
+            if not set(out["covered"]) >= set(spans):
+                self.problem("discovery: the repeat did not cover every source either", "n_partial")
         unreported = self._unreported(out)
         if unreported:
             self.ops.append(f"discovery: asked again for {len(unreported)} threads it judged but did not report")
