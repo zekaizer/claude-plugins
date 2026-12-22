@@ -12,7 +12,7 @@ INPUT has:
 A unit is written `<provider name>:<unit id>`.
 
 Steps:
-1. For each provider, read the messages inside the window in every unit of `threads` that belongs to it. In a room, use only the messages about this very issue. The rest belongs to the issues in `same_room` or to none: leave it out of `facts`, `current_state`, the counts and `next_due`, even when it is about the same release or comes from the same person. A room with nothing about this issue counts as holding no new messages.
+1. For each provider, read the messages inside the window in every unit of `threads` that belongs to it. Read on to the end of a message the tool returned cut short. In a room, use only the messages about this very issue. The rest belongs to the issues in `same_room` or to none: leave it out of `facts`, `current_state`, the counts and `next_due`, even when it is about the same release or comes from the same person. A room with nothing about this issue counts as holding no new messages.
 2. Search the provider inside the window for the issue's `anchors`, and for its title and key terms, to find related units that are not in `threads` or `rejected`. Report each in `links` with its `title` (the subject or a few words on what it is): `via: "anchor"` when the unit mentions an anchor, otherwise `via: "judgment"` with a one-line `reason`. Judge a unit related only when it is about the same fault, deliverable or decision; the same person, project or component is not enough. When in doubt, leave it out.
 3. Report `facts`: one entry per noteworthy event, each tied to the single message it comes from.
    - `unit`: the unit of that message. It must be in `threads`, or a unit you report in `links`.
