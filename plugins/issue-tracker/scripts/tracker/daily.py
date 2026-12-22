@@ -53,13 +53,15 @@ def _pressure(days):
     return 0 if days is None or days < -7 or days > 7 else 2 if days <= 3 else 1
 
 
+def _order(weight, days):
+    """Sort key: most important first, then the nearer deadline."""
+    return -weight - _pressure(days), not _pressure(days), days or 0
+
+
 def _ranked(issues, today, extra=lambda issue: 0):
-    """Most important first; then the nearer deadline, then the one that moved last."""
-    def key(issue):
-        days = due_in(issue.note, today)
-        return -weight(*judged(issue.note)) - _pressure(days) - extra(issue), not _pressure(days), days or 0
+    """In _order; among equals the one that moved last comes first."""
     recent = sorted(sorted(issues, key=lambda i: i.id), key=lambda i: i.note.get("last_event"), reverse=True)
-    return sorted(recent, key=key)
+    return sorted(recent, key=lambda i: _order(weight(*judged(i.note)) + extra(i), due_in(i.note, today)))
 
 
 def _has_news(entry):
@@ -78,9 +80,18 @@ def headliners(issues, day, today):
     return told, [i for i in changed if i not in told]
 
 
-def _head(issue, marks):
+def _marks(marks):
     marks = ", ".join(m for m in marks if m)
-    return f"[[{issue.stem}]]" + (f" ({marks})" if marks else "")
+    return f" ({marks})" if marks else ""
+
+
+def _head(issue, marks):
+    return f"[[{issue.stem}]]" + _marks(marks)
+
+
+def _reasons(L, impact, favored, days):
+    """Why an entry stands where it does."""
+    return [L["why"].get(impact, ""), L["why"]["favored"] if favored else "", due_text(L, days)]
 
 
 def _event_mark(L, entry):
@@ -111,21 +122,35 @@ def _section(L, title, *blocks):
     return [f"## {title}", body or L["none"], ""]
 
 
-def _actions(L, issues, day, today):
-    """(numbered entries, folded names, issues told). Without an answer from the summary agent the issues speak by name."""
+def _actions(L, issues, day, today, requests, urls):
+    """(numbered entries, folded names, folded chores, issues told).
+
+    Without an answer from the summary agent the issues speak by name.
+    """
     acts = day.get("_acts")
     owed = _ranked([i for i in issues if i.status == "active" and (
         i.id in (acts or {}) or i.note.get("waiting_on_me") not in ("", "0"))], today)
-
-    def head(issue):
-        favored = L["why"]["favored"] if issue.note.get("favored") == "true" else ""
-        return _head(issue, [L["why"].get(issue.note.get("impact"), ""), favored, due_text(L, due_in(issue.note, today))])
-    told = [i for i in owed if acts is None or i.id in acts][:_MAX_TOLD]
-    rest = [head(i) for i in owed if i not in told]
-    if rest[_MAX_NAMED:]:
-        rest = rest[:_MAX_NAMED] + [L["more"].format(len(rest) - _MAX_NAMED)]
-    named = len(owed) - len(told)
-    return [f"{acts[i.id]} — {head(i)}" if acts else head(i) for i in told], _folded(L["also_do"].format(named), rest), told
+    entries, chores = [], []  # entries: (sort key, date of the last message, text, short text, may be numbered, issue)
+    for i in owed:
+        days = due_in(i.note, today)
+        head = _head(i, _reasons(L, i.note.get("impact"), i.note.get("favored") == "true", days))
+        text = f"{acts[i.id]} — {head}" if acts and i.id in acts else head
+        entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), text, head, acts is None or i.id in acts, i))
+    for unit, r in requests.items():
+        due = _day(r["due"])
+        days = (due - today).days if due else None
+        text = r["title"] + _marks(_reasons(L, r["impact"], r["favored"], days)) + (f" ([{L['source']}]({urls[unit]}))" if unit in urls else "")
+        if r["impact"] == "chore":
+            chores.append((_order(0, days), text))
+        else:
+            entries.append((_order(weight("asked", r["impact"], r["favored"]), days), r["ts"][:10], text, text, True, None))
+    entries.sort(key=lambda e: e[1], reverse=True)
+    entries.sort(key=lambda e: e[0])
+    top = [e for e in entries if e[4]][:_MAX_TOLD]
+    rest = [e[3] for e in entries if e not in top]
+    more = rest[:_MAX_NAMED] + ([L["more"].format(len(rest) - _MAX_NAMED)] if rest[_MAX_NAMED:] else [])
+    return ([e[2] for e in top], _folded(L["also_do"].format(len(rest)), more),
+            _folded(L["chores"].format(len(chores)), [t for _, t in sorted(chores)]), [e[5] for e in top if e[5]])
 
 
 def _due_now(issues, today, days_covered):
@@ -141,12 +166,9 @@ def build(L, today, issues, state, problems, unit_md, days_covered=1):
     """
     day = state.day(today)
     linked = {u for i in issues for u in i.note.get_list("threads")}
-    urls = state.data["urls"]
 
-    acts, more, acted = _actions(L, issues, day, today)
-    for r in day.get("_requests", []):
-        if r["unit"] not in linked:
-            acts.append(r["title"] + (f" ([{L['source']}]({urls[r['unit']]}))" if r["unit"] in urls else ""))
+    requests = {u: r for u, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"] and u not in linked}
+    acts, more, chores, acted = _actions(L, issues, day, today, requests, state.data["urls"])
 
     told, named = headliners(issues, day, today)
     due_now = _due_now(issues, today, days_covered)
@@ -169,7 +191,7 @@ def build(L, today, issues, state, problems, unit_md, days_covered=1):
         rest.append(f"{L['untracked']}: {', '.join(untracked)}")
 
     out = [f"# {L['daily_title']} {today.isoformat()}", ""]
-    out += _section(L, L["actions"], [f"{n}. {t}" for n, t in enumerate(acts, 1)], more)
+    out += _section(L, L["actions"], [f"{n}. {t}" for n, t in enumerate(acts, 1)], more, chores)
     out += _section(L, L["changes"], changes, _folded(L["also"].format(len(named) + len(untracked)), rest))
     if problems:
         out += _section(L, L["problems"], [f"- {p}" for p in problems])

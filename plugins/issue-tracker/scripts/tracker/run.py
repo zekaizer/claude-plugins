@@ -23,7 +23,8 @@ _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add",
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
-_MAX_REQUESTS = 5
+_MAX_REQUESTS = 10
+_REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request
 _FRONT_KEYS = (
     "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
     "role", "impact", "favored", "blocked_since", "waiting_on_me", "waiting_on_others", "due", "next_due",
@@ -613,6 +614,7 @@ class Runner:
                 "anchors": i.note.get_list("anchors"), "threads": i.note.get_list("threads"),
                 "rejected": i.note.get_list("rejected"),
             } for i in self.issues.values()],
+            "open_requests": [{"unit": u, "title": r["title"]} for u, r in self._open_requests().items()],
         }
         try:
             out = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(spans))
@@ -640,7 +642,7 @@ class Runner:
                 changed[issue.id] = issue
         saved = all([self.save(i) for i in changed.values()])
         saved &= self._new_issues(out["new_issues"])
-        self._requests(out.get("requests", []))
+        self._requests(out.get("requests", []), out.get("settled_requests", []))
         for name in out["covered"]:
             if name in spans and saved:
                 self.state.set_last_ok("discover", name, spans[name][1])
@@ -696,21 +698,35 @@ class Runner:
                 day.setdefault("_untracked", []).append({"unit": units[0], "title": title})
         return saved
 
-    def _requests(self, found):
-        """Requests to the user that are no issue. Each is shown once; only a newer message in its thread shows it again."""
-        day, shown = self.state.day(self.today), self.state.data["requests"]
+    def _requests(self, found, settled):
+        """Take in requests to the user that are no issue. A known one counts as new only with a newer message."""
+        known = self.state.data["requests"]
+        for unit in settled:
+            if unit in known:
+                known[unit]["done"] = True
         for r in found[:_MAX_REQUESTS]:
             unit, title = r["unit"], sanitize_line(r["title"])
             try:
                 ts = self.parse_ts(r["ts"]).isoformat()
             except ValueError:
                 ts = ""
-            if not title or not self.valid_unit(unit) or unit in shown and (not ts or ts <= shown[unit]):
+            if not title or not self.valid_unit(unit) or unit in known and (not ts or ts <= known[unit]["ts"]):
                 continue
-            shown[unit] = ts or self.now.isoformat()
-            day.setdefault("_requests", []).append({"unit": unit, "title": title})
+            due = parse_date(r.get("due", ""))
+            known[unit] = {"ts": ts or self.now.isoformat(), "title": title, "impact": r.get("impact", ""),
+                           "favored": r.get("favored") is True, "due": due.isoformat() if due else "", "days": [], "done": False}
         oldest = (self.now - timedelta(days=60)).isoformat()
-        self.state.data["requests"] = {u: t for u, t in shown.items() if t >= oldest}
+        self.state.data["requests"] = {u: r for u, r in known.items() if r["ts"] >= oldest}
+
+    def _open_requests(self):
+        """Requests still due a place in the note: unanswered and shown in fewer than _REQUEST_NOTES notes."""
+        today = self.today.isoformat()
+        return {u: r for u, r in self.state.data["requests"].items()
+                if not r["done"] and (today in r["days"] or len(r["days"]) < _REQUEST_NOTES)}
+
+    def show_requests(self):
+        for r in self._open_requests().values():
+            r["days"] = sorted({*r["days"], self.today.isoformat()})
 
     # ---- step 4: tracking
 
@@ -1042,6 +1058,8 @@ class Runner:
         if self.fresh and refresh is None:
             self.discover()
             self._checkpoint()
+        if refresh is None:
+            self.show_requests()
         if self.fresh:
             for issue in self.track_targets(refresh, exclusive=edit is not None):
                 try:

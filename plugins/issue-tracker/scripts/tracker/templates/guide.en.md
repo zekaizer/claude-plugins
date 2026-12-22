@@ -8,7 +8,7 @@ At a set time (weekday mornings by default) the tracker reads your mail, chat an
 
 | Section | What it holds |
 |---|---|
-| Do today | Open requests to you and what you promised: up to five, what matters most for your work first, with the reason in brackets. The rest is named under the folded `Also to do`. A one-off request that is no issue shows up once |
+| Do today | Open requests to you and what you promised: up to five, what matters most for your work first, with the reason in brackets. The rest is named under the folded `Also to do`. A one-off request that is no issue stays until you answer it, for three notes at most. Leave, forms, equipment and the like are gathered under the folded `Chores` |
 | What changed | Up to five changes that touch your work since the last note, and issues whose deadline comes before the next one. The rest is named under the folded `Also changed`. An issue the tracker created, closed or reopened is marked next to its name, and threads it grouped follow `Linked`. `Seen but not tracked` names what fell outside the daily cap |
 | Not completed | A source that could not be reached or an issue that could not be read. The section is absent when there is nothing. Run `/issue-tracker:doctor` if a problem repeats |
 

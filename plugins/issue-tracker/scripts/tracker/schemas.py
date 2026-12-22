@@ -30,7 +30,8 @@ DISCOVER = _obj(
     link_hints=_arr(_obj(["unit", "issue", "via"], unit=S, issue=S, via={"enum": ["anchor", "judgment"]}, reason=S)),
     new_issues=_arr(_obj(["title", "units", *JUDGMENT], title=S, summary=S, units=_arr(S), anchors=_arr(S), **JUDGMENT)),
     reopen=_arr(_obj(["issue"], issue=S, reason=S)),
-    requests=_arr(_obj(["unit", "title", "ts"], unit=S, title=S, ts=S)),
+    requests=_arr(_obj(["unit", "title", "ts", "impact", "favored"], unit=S, title=S, ts=S, due=S, impact=JUDGMENT["impact"], favored=B)),
+    settled_requests=_arr(S),
     urls=URLS,
     covered=_arr(S),
 )

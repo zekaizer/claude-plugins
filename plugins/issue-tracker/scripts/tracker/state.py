@@ -37,6 +37,9 @@ class State:
         self.data = {"format": 1, "issues": {}, "discover": {}, "proposals": {}, "days": {}, "requests": {}, "urls": {}, "titles": {}}
         if path.exists():
             self.data.update(json.loads(path.read_text(encoding="utf-8")))
+        # Versions that showed a request once stored only its time.
+        self.data["requests"] = {u: r if isinstance(r, dict) else {"ts": r, "title": "", "days": [], "done": True}
+                                 for u, r in self.data["requests"].items()}
 
     def save(self):
         tmp = self.path.with_suffix(".tmp")

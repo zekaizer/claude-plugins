@@ -484,31 +484,74 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(self.stems(), ["Old", "Second"])
         self.assertIn("status: active", w.note("Issues/Old.md"))
 
-    def test_request_is_shown_once_until_a_newer_one_comes(self):
-        w = self.w
+    def asked(self, ts="2026-12-08T10:00:00+09:00", title="Kim asks for a review", unit="mail:u1", **more):
+        return {**NO_DISCOVERY, "requests": [{"unit": unit, "title": title, "ts": ts, **more}]}
 
-        def asked(ts, title="Kim asks for a review"):
-            return {**NO_DISCOVERY, "requests": [{"unit": "mail:u1", "title": title, "ts": ts}]}
-        w.reply("discover", asked("2026-12-08T10:00:00+09:00"))
-        w.run(9)
-        self.assertIn("1. Kim asks for a review", w.daily(9))
+    def test_request_stays_for_three_notes(self):
+        w = self.w
+        w.reply("discover", self.asked(), self.asked(), NO_DISCOVERY)
+        for day in (9, 10, 11):
+            w.run(day)
+            self.assertIn("1. Kim asks for a review\n", w.daily(day))
         self.assertEqual(self.stems(), [])
-        w.run(10)
-        self.assertNotIn("Kim asks", w.daily(10))
-        w.reply("discover", asked("2026-12-10T10:00:00+09:00", "Kim asks again"))
-        w.run(11)
-        self.assertIn("1. Kim asks again", w.daily(11))
-        w.reply("discover", asked("no time", "Kim asks without a time"))
         w.run(14)
         self.assertNotIn("Kim asks", w.daily(14))
+        w.reply("discover", self.asked("2026-12-14T10:00:00+09:00", "Kim asks again"))
+        w.run(15)
+        self.assertIn("1. Kim asks again", w.daily(15))
+        w.reply("discover", self.asked("no time", "Kim asks without a time"))
+        w.run(16)
+        self.assertNotIn("without a time", w.daily(16))
 
-    def test_requests_follow_the_actions(self):
+    def test_answered_request_goes(self):
         w = self.w
-        w.issue(extra="threads:\n  - mail:t1\n")
-        w.reply("discover", {**NO_DISCOVERY, "requests": [{"unit": "mail:u1", "title": "Send Lee the log", "ts": "2026-12-08T10:00:00+09:00"}]})
-        w.reply("summary", summary((ISS, "Answer the vendor.")))
+        w.reply("discover", self.asked(), {**NO_DISCOVERY, "settled_requests": ["mail:u1"]}, NO_DISCOVERY)
         w.run(9)
-        self.assertIn("## Do today\n1. Answer the vendor. — [[SMMU]]\n2. Send Lee the log\n", w.daily(9))
+        w.run(10)
+        self.assertEqual(w.calls("discover")[1]["args"].get("open_requests"), [{"unit": "mail:u1", "title": "Kim asks for a review"}])
+        self.assertNotIn("Kim asks", w.daily(10))
+        w.run(11)
+        self.assertNotIn("Kim asks", w.daily(11))
+        self.assertEqual(w.calls("discover")[2]["args"].get("open_requests"), [])
+
+    def test_request_waits_through_a_failed_discovery_and_a_same_day_rerun(self):
+        w = self.w
+        w.reply("discover", self.asked(), "FAIL")
+        for hour in (6, 7, 8):
+            w.run(9, hour=hour)
+        w.run(10)
+        self.assertIn("Kim asks", w.daily(10))
+        w.run(11)
+        self.assertIn("Kim asks", w.daily(11))
+
+    def test_requests_are_ranked_among_the_actions(self):
+        w = self.w
+        w.write("Issues/Plain.md", "---\nid: iss-20261201-01\ntitle: plain\nstatus: active\nimpact: progress\nrole: asked\n"
+                                   "waiting_on_me: 1\nthreads:\n  - mail:t1\n---\n\n## Memo\n")
+        w.reply("discover", {**NO_DISCOVERY, "requests": [
+            {"unit": "mail:u1", "title": "Lee is stuck without the log", "ts": "2026-12-08T10:00:00+09:00", "impact": "blocking", "due": "2026-12-09"},
+            {"unit": "mail:u2", "title": "Han asks which board it was", "ts": "2026-12-01T10:00:00+09:00", "impact": "progress"}]})
+        w.reply("summary", summary(("iss-20261201-01", "Answer the vendor.")))
+        w.run(9)
+        body = w.daily(9).split("## Do today\n")[1].split("\n\n")[0].split("\n")
+        self.assertEqual(body[0], "1. Lee is stuck without the log (others are blocked, due today)")
+        self.assertEqual({l[3:] for l in body[1:]}, {"Answer the vendor. — [[Plain]]", "Han asks which board it was"})
+
+    def test_chores_are_folded_below_the_work(self):
+        w = self.w
+        w.reply("discover", self.asked(title="Han asks for the vacation sheet", impact="chore", due="2026-12-09"))
+        w.run(9)
+        self.assertIn("## Do today\n> [!note]- Chores (1)\n> - Han asks for the vacation sheet (due today)\n\n## What", w.daily(9))
+
+    def test_requests_remembered_by_an_earlier_version_are_not_shown_again(self):
+        w = self.w
+        w.run(8)
+        state = w.state()
+        state["requests"] = {"mail:u1": "2026-12-08T10:00:00+09:00"}
+        (w.home / "state.json").write_text(json.dumps(state))
+        w.reply("discover", self.asked())
+        self.assertEqual(w.run(9), 0, w.out)
+        self.assertNotIn("Kim asks", w.daily(9))
 
     def test_anchor_hint_from_discovery_links_and_tracks(self):
         w = self.w
@@ -532,7 +575,7 @@ class PriorityTest(unittest.TestCase):
     def find(self, *issues):
         """issues: (title, role, impact) or (title, role, impact, favored)."""
         self.w.reply("discover", {**NO_DISCOVERY, "new_issues": [
-            {"title": t, "units": [f"mail:{t}"], "role": r, "impact": i, "favored": bool(f)} for t, r, i, *f in issues]}, NO_DISCOVERY)
+            {"title": t, "units": [f"mail:{t.split()[0]}"], "role": r, "impact": i, "favored": bool(f)} for t, r, i, *f in issues]}, NO_DISCOVERY)
 
     def stems(self):
         return sorted(p.stem for p in (self.w.vault / "Tracker" / "Issues").iterdir())
@@ -612,6 +655,14 @@ class PriorityTest(unittest.TestCase):
         self.assertIn("## Do today\n1. [[Fault]] (fault or recurrence)\n", w.daily(9))
         w.run(10)
         self.assertIn("## Do today\n> [!note]- Also to do (1)\n> - [[Fault]] (fault or recurrence)\n", w.daily(10))
+
+    def test_a_dash_in_a_title_survives_in_the_folded_names(self):
+        w = self.w
+        self.find(*[(f"T{n}", "asked", "fault") for n in range(5)], ("Low — high", "asked", "progress"))
+        w.reply("track", track(waiting_on_me=1))
+        w.reply("summary", summary(*[(f"iss-20261209-0{n}", "act") for n in range(1, 7)]))
+        w.run(9)
+        self.assertIn("> - [[Low — high]]\n", w.daily(9))
 
     def test_forgotten_requests_do_not_push_new_ones_out_or_grow_the_note(self):
         w = self.w
