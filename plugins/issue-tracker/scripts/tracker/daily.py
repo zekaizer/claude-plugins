@@ -1,9 +1,6 @@
 """Daily note assembly. Deterministic: same state in, same note out."""
 from datetime import date
 
-from .state import render_proposal
-
-_ISSUE_TYPES = ("link", "unlink", "anchor", "close", "reopen")
 _QUIET_SHOWN = 3  # quiet days are printed next to an issue from here on - a day or two of silence is the norm
 
 
@@ -38,7 +35,7 @@ def facts(L, c):
 
 def metrics_rows(issues, today):
     return [[f"[[{it.stem}]]", *counts(it.note, today).values()]
-            for it in sorted(issues, key=lambda i: i.id) if it.note.get("status") in ("active", "candidate")]
+            for it in sorted(issues, key=lambda i: i.id) if it.note.get("status") == "active"]
 
 
 def _table(L, rows):
@@ -47,41 +44,50 @@ def _table(L, rows):
     return out + ["| " + " | ".join(r) + " |" for r in rows]
 
 
-def build(L, today, issues, state, ops, summary, preview, ref_md):
-    """Body of the daily note. Every open proposal is rendered exactly once. ref_md renders a unit as markdown."""
+def event(L, e):
+    return L[f"e_{e['kind']}"] + (f": {e['why']}" if e["why"] else "")
+
+
+def _top(L, top, requests, incomplete):
+    """What to do and what to watch. Requests the user got outside any issue continue the numbered list."""
+    acts = top.get("actions", []) + requests
+    blocks = [L["incomplete"]] if incomplete else []
+    if top.get("failed"):
+        blocks.append(L["summary_failed"])
+    if acts:
+        blocks.append("\n".join([f"### {L['actions']}"] + [f"{n}. {t}" for n, t in enumerate(acts, 1)]))
+    if top.get("watch"):
+        blocks.append("\n".join([f"### {L['watch']}"] + [f"- {t}" for t in top["watch"]]))
+    if not acts and not top.get("watch") and not top.get("failed"):
+        blocks.append(L["none"])
+    return "\n\n".join(blocks)
+
+
+def build(L, today, issues, state, ops, incomplete, ref_md):
+    """Body of the daily note. ref_md renders a unit as markdown."""
     day = state.day(today)
     by_id = {i.id: i for i in issues}
-    shown = set()
+    linked = {u for i in issues for u in i.note.get_list("threads")}
 
-    def proposals(pred):
-        out = []
-        for p in sorted(state.proposals.values(), key=lambda p: (p["created"], p["id"])):
-            pending = p["state"] == "accepted" and not p["applied"]
-            orphan = p["issue"] and p["issue"] not in by_id
-            if (p["state"] == "open" or pending) and p["id"] not in shown and not orphan and pred(p):
-                shown.add(p["id"])
-                # Linked at render time - the target's URL may become known after the proposal opened.
-                text = p["text"].replace(f"`{p['target']}`", ref_md(p["target"]), 1) if p["target"] else p["text"]
-                out += render_proposal({**p, "text": text}, L)
-        return out
+    def rows(key):
+        return [f"{r['title']} ({ref_md(r['unit'])})" for r in day.get(key, []) if r["unit"] not in linked]
 
-    out = [f"# {L['daily_title']} {today.isoformat()}", "", f"## {L['summary']}", summary or L["none"], ""]
+    out = [f"# {L['daily_title']} {today.isoformat()}", "", f"## {L['summary']}", _top(L, day.get("_top", {}), rows("_requests"), incomplete), ""]
     out += [f"## {L['metrics']}"] + (_table(L, metrics_rows(issues, today)) or [L["none"]]) + [""]
 
     out += [f"## {L['changes']}"]
     changed = [i for i in sorted(day) if not i.startswith("_") and i in by_id]
     for iid in changed:
         entry = day[iid]
-        out += [f"### [[{by_id[iid].stem}]]"] + entry.get("transitions", [])
+        out += [f"### [[{by_id[iid].stem}]]"] + [f"- {event(L, e)}" for e in entry.get("events", [])]
         out += [f"{l[11:].split(' <!--ref:')[0]} ({l[:10]})" for l in sorted(entry.get("lines", []))]
         out += [f"- {L['new_link']}: {ref_md(u)}" for u in entry.get("links", [])]
-        out += proposals(lambda p: p["issue"] == iid and p["type"] in _ISSUE_TYPES and p["created"] == today.isoformat())
         out += [""]
-    if not changed:
+    untracked = rows("_untracked")
+    if untracked:
+        out += [f"{L['untracked']}: {', '.join(untracked)}", ""]
+    if not changed and not untracked:
         out += [L["none"], ""]
 
-    out += [f"## {L['candidates']}"] + (proposals(lambda p: p["type"] == "candidate") + [f"- {c}" for c in preview] or [L["none"]]) + [""]
-    out += [f"## {L['unfiled']}"] + (proposals(lambda p: p["type"] == "file") or [L["none"]]) + [""]
-    out += [f"## {L['carried']}"] + (proposals(lambda p: True) or [L["none"]]) + [""]
     out += [f"## {L['ops']}"] + ([f"- {o}" for o in ops] or [L["none"]]) + [""]
     return "\n".join(out)

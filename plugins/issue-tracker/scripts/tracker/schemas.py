@@ -20,11 +20,12 @@ URLS = _arr(_obj(["ref", "url"], ref=S, url=S))
 CHECK = _obj(["providers"], providers=_arr(_obj(["name", "reachable"], name=S, reachable=B, fresh_until=S)))
 
 DISCOVER = _obj(
-    ["active_units", "candidates", "covered"],
+    ["active_units", "new_issues", "covered"],
     active_units=_arr(_obj(["unit"], unit=S, title=S)),
     link_hints=_arr(_obj(["unit", "issue", "via"], unit=S, issue=S, via={"enum": ["anchor", "judgment"]}, reason=S)),
-    candidates=_arr(_obj(["title", "units"], title=S, summary=S, units=_arr(S), anchors=_arr(S))),
-    unfiled=_arr(_obj(["unit", "title"], unit=S, title=S)),
+    new_issues=_arr(_obj(["title", "units"], title=S, summary=S, units=_arr(S), anchors=_arr(S))),
+    reopen=_arr(_obj(["issue"], issue=S, reason=S)),
+    requests=_arr(_obj(["unit", "title", "ts"], unit=S, title=S, ts=S)),
     urls=URLS,
     covered=_arr(S),
 )

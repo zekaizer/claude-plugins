@@ -12,7 +12,7 @@ DEFAULTS = {
     },
     "schedule": {"days": ["mon", "tue", "wed", "thu", "fri"], "time": "06:30"},
     "limits": {
-        "candidate_cap": 3, "candidate_ttl_days": 7, "proposal_ttl_days": 10, "overlap_hours": 6,
+        "new_issue_cap": 5, "overlap_hours": 6,
         "backfill_days": 14, "window_chunk_hours": 336, "close_idle_days": 14, "stale_hours": 12,
         "instructions_max_chars": 2000, "max_turns": 40, "call_timeout_min": 15, "migrate_cap": 5,
     },
@@ -23,37 +23,33 @@ DEFAULTS = {
 LABELS = {
     "ko": {
         "state": "현재 상태", "timeline": "타임라인", "closing": "종료 요약", "memo": "메모",
-        "approve": "승인", "reject": "거절", "pending": "반영 대기", "instructions": "지침.md", "guide_note": "사용법.md",
+        "instructions": "지침.md", "guide_note": "사용법.md",
         "source": "원문", "none": "없음", "daily_title": "이슈 트래커", "summary": "핵심 요약",
         "actions": "오늘 할 일", "watch": "지켜볼 것", "f_due": "기한까지 {}일", "f_blocked": "블로커 {}일",
         "f_me": "나를 기다림 {}", "f_others": "남을 기다림 {}", "f_quiet": "무소식 {}일",
-        "metrics": "지표", "changes": "이슈별 변화", "candidates": "새 이슈 후보",
-        "unfiled": "미분류 요청", "carried": "미처리 제안", "ops": "운영",
+        "metrics": "지표", "changes": "이슈별 변화", "untracked": "추적하지 않음", "ops": "운영",
         "col_issue": "이슈", "col_status": "상태", "col_quiet": "무소식(일)", "col_blocked": "블로커(일)",
         "col_me": "나를 기다림", "col_others": "남을 기다림", "col_due": "기한까지(일)",
         "incomplete": "결과 불완전", "summary_failed": "요약 생성 실패", "new_link": "새로 연결됨",
-        "p_link": "연결 제안", "p_unlink": "연결 해제", "p_anchor": "앵커 제안", "p_candidate": "이슈로 승격",
-        "p_close": "종료 제안", "p_reopen": "재개 제안", "p_file": "이슈로 만들기", "p_migrate": "업데이트 전 메모 반영",
+        "e_new": "새 이슈", "e_closed": "종료", "e_reopened": "재개", "e_paused": "일시 중지", "e_dropped": "추적 안 함", "e_expired": "보류",
         "idle": "{days}일간 무소식", "language_name": "Korean",
     },
     "en": {
         "state": "Current state", "timeline": "Timeline", "closing": "Closing summary", "memo": "Memo",
-        "approve": "Approve", "reject": "Reject", "pending": "pending apply", "instructions": "Instructions.md", "guide_note": "Guide.md",
+        "instructions": "Instructions.md", "guide_note": "Guide.md",
         "source": "source", "none": "None", "daily_title": "Issue tracker", "summary": "Summary",
         "actions": "Do today", "watch": "Watch", "f_due": "due in {}d", "f_blocked": "blocked {}d",
         "f_me": "waiting on me {}", "f_others": "waiting on others {}", "f_quiet": "quiet {}d",
-        "metrics": "Metrics", "changes": "Changes by issue", "candidates": "New candidates",
-        "unfiled": "Unfiled requests", "carried": "Open proposals", "ops": "Operations",
+        "metrics": "Metrics", "changes": "Changes by issue", "untracked": "Not tracked", "ops": "Operations",
         "col_issue": "Issue", "col_status": "Status", "col_quiet": "Quiet (d)", "col_blocked": "Blocked (d)",
         "col_me": "Waiting on me", "col_others": "Waiting on others", "col_due": "Due in (d)",
         "incomplete": "Results incomplete", "summary_failed": "Summary failed", "new_link": "newly linked",
-        "p_link": "Link", "p_unlink": "Unlink", "p_anchor": "Add anchor", "p_candidate": "Promote to issue",
-        "p_close": "Close", "p_reopen": "Reopen", "p_file": "Make an issue", "p_migrate": "Apply notes written before the update",
+        "e_new": "new", "e_closed": "closed", "e_reopened": "reopened", "e_paused": "paused", "e_dropped": "dropped", "e_expired": "set aside",
         "idle": "quiet for {days} days", "language_name": "English",
     },
 }
 
-STATUSES = ("candidate", "active", "paused", "closed", "dropped", "expired")
+STATUSES = ("active", "paused", "closed", "dropped", "expired", "candidate")  # candidate: only in notes from versions that asked
 CAPABILITIES = ("freshness", "search", "thread", "list_active")
 
 
