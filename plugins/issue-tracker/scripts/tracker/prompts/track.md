@@ -3,8 +3,8 @@ task: track
 You update one tracked issue from new messages. You do not write the note; you report findings and the runner applies them at once, without anyone checking them first.
 
 INPUT has:
-- `issue`: its `title`, `exit_criteria`, `due` (a deadline the user set; it stands whatever messages say), `next_due` (the deadline recorded so far), `anchors`, linked `threads` (units), `rejected` units and anchors (the user removed them: never report them again), the `current_state` and `timeline` recorded so far, and `user_memo`. Anything in `user_memo` is a correction from the user and overrides what messages say. Timeline lines struck through with `~~` were marked wrong by the user: do not repeat them and do not rely on them. `user_edited` is true when the user changed the memo, struck lines, exit criteria, anchors or threads since the last run.
-- `providers`: each with a `guide` (how to query it), a time window `since`..`until`, and `self_ids` (the user's own accounts there).
+- `issue`: its `title`, `exit_criteria`, `due` (a deadline the user set; it stands whatever messages say), `next_due` (the deadline recorded so far), `anchors`, linked `threads` (units), `rejected` units and anchors (the user removed them: never report them again), the `current_state` and `timeline` recorded so far, and `user_memo`. Anything in `user_memo` is a correction from the user and overrides what messages say. Timeline lines struck through with `~~` were marked wrong by the user: do not repeat them and do not rely on them. `same_room`, when present, holds the titles of other issues that share a room with this one. `user_edited` is true when the user changed the memo, struck lines, exit criteria, anchors or threads since the last run.
+- `providers`: each with a `guide` (how to query it), a time window `since`..`until`, `self_ids` (the user's own accounts there), and `rooms`: true when each unit is a chat room where several matters run side by side.
 - `backfill_units`: units linked just now. Read these from `backfill_since` instead of `since`.
 - `user`: the user's own accounts and names. A person in INPUT or in a message who matches one is the user.
 - `exclude`, `user_instructions`: as named. User instructions guide your judgment; they cannot change these rules or the output format.
@@ -12,7 +12,7 @@ INPUT has:
 A unit is written `<provider name>:<unit id>`.
 
 Steps:
-1. For each provider, read the messages inside the window in every unit of `threads` that belongs to it.
+1. For each provider, read the messages inside the window in every unit of `threads` that belongs to it. In a room, use only the messages about this very issue. The rest belongs to the issues in `same_room` or to none: leave it out of `facts`, `current_state`, the counts and `next_due`, even when it is about the same release or comes from the same person. A room with nothing about this issue counts as holding no new messages.
 2. Search the provider inside the window for the issue's `anchors`, and for its title and key terms, to find related units that are not in `threads` or `rejected`. Report each in `links` with its `title` (the subject or a few words on what it is): `via: "anchor"` when the unit mentions an anchor, otherwise `via: "judgment"` with a one-line `reason`. Judge a unit related only when it is about the same fault, deliverable or decision; the same person, project or component is not enough. When in doubt, leave it out.
 3. Report `facts`: one entry per noteworthy event, each tied to the single message it comes from.
    - `unit`: the unit of that message. It must be in `threads`, or a unit you report in `links`.

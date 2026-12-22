@@ -508,7 +508,7 @@ class DiscoveryTest(unittest.TestCase):
         w.reply("discover", self.asked(), {**NO_DISCOVERY, "settled_requests": ["mail:u1"]}, NO_DISCOVERY)
         w.run(9)
         w.run(10)
-        self.assertEqual(w.calls("discover")[1]["args"].get("open_requests"), [{"unit": "mail:u1", "title": "Kim asks for a review"}])
+        self.assertEqual(w.calls("discover")[1]["args"].get("open_requests"), [{"id": "mail:u1", "unit": "mail:u1", "title": "Kim asks for a review"}])
         self.assertNotIn("Kim asks", w.daily(10))
         w.run(11)
         self.assertNotIn("Kim asks", w.daily(11))
@@ -1351,6 +1351,121 @@ class UserEditTest(unittest.TestCase):
         self.drop_baseline()
         w.run(11)
         self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+
+class RoomTest(unittest.TestCase):
+    """A provider whose units are chat rooms, where several matters run side by side."""
+
+    def setUp(self):
+        self.w = w = World()
+        cfg = w.home / "config.toml"
+        cfg.write_text(cfg.read_text().replace("new_issue_cap = 1", "new_issue_cap = 5") + "rooms = true\n")
+        w.reply("track", track())
+
+    def issue(self, title, *messages, **more):
+        return {"title": title, "units": ["mail:r1"], "messages": list(messages), "role": "owner", "impact": "fault", "favored": False, **more}
+
+    def request(self, mid, title, ts="2026-12-08T10:00:00+09:00", **more):
+        return {"unit": "mail:r1", "message_id": mid, "title": title, "ts": ts, "impact": "progress", "favored": False, **more}
+
+    def found(self, *issues, verdict="new", **more):
+        return {**NO_DISCOVERY, "active_units": [{"unit": "mail:r1", "about": "", "verdict": verdict}], "new_issues": list(issues), **more}
+
+    def stems(self):
+        return sorted(p.stem for p in (self.w.vault / "Tracker" / "Issues").iterdir())
+
+    def test_matters_of_one_room_become_issues_of_their_own_and_are_all_followed(self):
+        w = self.w
+        w.reply("discover", self.found(self.issue("Crash", "m1"), self.issue("Copy", "m2")), self.found(verdict="known"))
+        w.run(9)
+        self.assertEqual(self.stems(), ["Copy", "Crash"])
+        self.assertTrue(w.calls("discover")[0]["args"]["providers"][0].get("rooms"))
+        w.run(10)
+        second = w.calls("track")[2:]
+        self.assertEqual({c["args"]["issue"]["title"]: c["args"]["issue"].get("same_room") for c in second},
+                         {"Crash": ["Copy"], "Copy": ["Crash"]})
+
+    def test_a_new_matter_in_a_room_that_an_issue_already_holds_is_tracked(self):
+        w = self.w
+        w.reply("discover", self.found(self.issue("Crash", "m1")), self.found(self.issue("Copy", "m2")), self.found(verdict="known"))
+        w.run(9)
+        w.run(10)
+        self.assertEqual(self.stems(), ["Copy", "Crash"])
+        self.assertIn("[[Copy]] (new)", w.daily(10))
+
+    def test_a_matter_read_again_in_the_overlap_is_not_opened_twice_nor_reopened(self):
+        w = self.w
+        w.reply("discover", self.found(self.issue("Crash", "m1")), self.found(self.issue("App crashes", "m1")), self.found(self.issue("The crash", "m1")))
+        w.reply("track", track([fact("m1", unit="mail:r1")]), track(close={"met": True, "reason": "fixed"}))
+        w.run(9)
+        w.run(10)
+        self.assertIn("status: closed", w.note("Issues/Crash.md"))
+        w.run(11)
+        self.assertEqual(self.stems(), ["Crash"])
+        self.assertIn("status: closed", w.note("Issues/Crash.md"))
+
+    def test_a_ticket_key_still_tells_that_a_matter_is_known(self):
+        w = self.w
+        w.reply("discover", self.found(self.issue("Crash", "m1", anchors=["APP-7"])), self.found(self.issue("App crashes", "m5", anchors=["APP-7"])))
+        w.run(9)
+        w.run(10)
+        self.assertEqual(self.stems(), ["Crash"])
+
+    def test_requests_of_one_room_are_kept_apart(self):
+        w = self.w
+        w.reply("discover", self.found(self.issue("Crash", "m1"), requests=[self.request("m2", "Kim wants the build"), self.request("m3", "Park wants a review")]),
+                self.found(verdict="known", settled_requests=["mail:r1#m2"]), self.found(verdict="known"))
+        w.run(9)
+        self.assertIn("Kim wants the build", w.daily(9))
+        self.assertIn("Park wants a review", w.daily(9))
+        w.run(10)
+        self.assertEqual(w.calls("discover")[1]["args"]["open_requests"], [
+            {"id": "mail:r1#m2", "unit": "mail:r1", "title": "Kim wants the build"}, {"id": "mail:r1#m3", "unit": "mail:r1", "title": "Park wants a review"}])
+        self.assertNotIn("Kim wants the build", w.daily(10))
+        self.assertIn("Park wants a review", w.daily(10))
+
+    def test_a_request_asked_again_stays_one_and_one_that_grew_into_an_issue_goes(self):
+        w = self.w
+        w.reply("discover", self.found(requests=[self.request("m2", "Kim wants the build")], verdict="request"),
+                self.found(requests=[self.request("m8", "Kim still wants the build", "2026-12-09T10:00:00+09:00", id="mail:r1#m2")], verdict="request"),
+                self.found(self.issue("Build broken", "m2", "m9")))
+        w.run(9)
+        w.run(10)
+        self.assertIn("Kim still wants the build", w.daily(10))
+        self.assertEqual(w.daily(10).count("wants the build"), 1)
+        w.run(11)
+        self.assertNotIn("wants the build", w.daily(11))
+        self.assertIn("[[Build broken]]", w.daily(11))
+
+    def test_a_room_can_be_linked_to_a_second_issue(self):
+        w = self.w
+        w.write("Issues/A.md", "---\ntitle: A\nstatus: active\nthreads:\n  - mail:r1\n---\n\n## Memo\n")
+        w.write("Issues/B.md", "---\ntitle: B\nstatus: active\n---\n\n## Memo\n")
+        w.write("Issues/C.md", "---\ntitle: C\nstatus: active\n---\n\n## Memo\n")
+        w.write("Issues/D.md", "---\ntitle: D\nstatus: active\n---\n\n## Memo\n")
+        w.reply("track", track(), track(links=[{"unit": "mail:r1", "via": "judgment", "reason": "same fault"}]), track())
+        w.run(9)
+        ids = {s: re.search(r"^id: (\S+)", w.note(f"Issues/{s}.md"), re.M).group(1) for s in "ABCD"}
+        self.assertIn("- mail:r1", w.note("Issues/B.md"))
+        w.reply("discover", self.found(verdict="known", link_hints=[{"unit": "mail:r1", "issue": ids["C"], "via": "judgment", "reason": "same"}]))
+        w.run(10)
+        self.assertIn("- mail:r1", w.note("Issues/C.md"))
+        self.assertEqual(w.cli("edit", ids["D"], stdin=json.dumps({"threads_add": ["mail:r1"]})), 0, w.err)
+        self.assertIn("- mail:r1", w.note("Issues/D.md"))
+
+    def test_a_room_called_new_is_asked_about_again_though_an_issue_holds_it(self):
+        w = self.w
+        w.reply("discover", self.found(self.issue("Crash", "m1")), self.found(), self.found(self.issue("Copy", "m2")))
+        w.run(9)
+        w.run(10)
+        self.assertEqual(w.calls("discover")[2]["args"].get("unreported"), ["mail:r1"])
+        self.assertEqual(self.stems(), ["Copy", "Crash"])
+
+    def test_rooms_must_be_true_or_false(self):
+        cfg = self.w.home / "config.toml"
+        cfg.write_text(cfg.read_text().replace("rooms = true", 'rooms = "yes"'))
+        self.assertNotEqual(self.w.run(9), 0)
+        self.assertIn("rooms must be true or false", self.w.out)
 
 
 class EditCommandTest(unittest.TestCase):

@@ -48,6 +48,7 @@ migrate_cap = 5                 # after an update, issues with older memos appli
 # tools = ["mcp__mail__search", "mcp__mail__get_thread"]
 # capabilities = ["freshness", "search", "thread", "list_active"]
 # self_ids = ["me@example.com", "Your Name"]   # accounts there, and the name others write
+# rooms = true   # a unit is a chat room where several matters run side by side
 # link_template = "https://mail.example/thread/{unit_id}#msg-{message_id}"
 
 [exclude]

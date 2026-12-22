@@ -148,7 +148,7 @@ def _actions(L, issues, day, today, requests, urls):
     for unit, r in requests.items():
         due = _day(r["due"])
         days = (due - today).days if due else None
-        text = r["title"] + _marks(_reasons(L, r["impact"], days)) + (f" ([{L['source']}]({urls[unit]}))" if unit in urls else "")
+        text = r["title"] + _marks(_reasons(L, r["impact"], days)) + (f" ([{L['source']}]({urls[r.get('unit', unit)]}))" if r.get("unit", unit) in urls else "")
         if r["impact"] == "chore":
             chores.append((_order(0, days), text))
         else:
@@ -175,7 +175,8 @@ def build(L, today, issues, state, problems, unit_md, days_covered=1):
     day = state.day(today)
     linked = {u for i in issues for u in i.note.get_list("threads")}
 
-    requests = {u: r for u, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"] and u not in linked}
+    requests = {u: r for u, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"]
+                and ("unit" in r or u not in linked)}  # only a request from a room names its unit, and a room is never one issue's alone
     acts, more, chores, acted = _actions(L, issues, day, today, requests, state.data["urls"])
 
     told, named = headliners(issues, day, today)
@@ -194,7 +195,7 @@ def build(L, today, issues, state, problems, unit_md, days_covered=1):
     for i in named:
         links = day[i.id].get("links", [])
         rest.append(_head(i, [_event_mark(L, day[i.id]), due_mark(i)]) + (f": {L['linked'].format(', '.join(map(unit_md, links)))}" if links else ""))
-    untracked = [unit_md(r["unit"], r["title"]) for r in day.get("_untracked", []) if r["unit"] not in linked]
+    untracked = [unit_md(r["unit"], r["title"]) for r in day.get("_untracked", []) if r.get("room") or r["unit"] not in linked]
     if untracked:
         rest.append(f"{L['untracked']}: {', '.join(untracked)}")
 

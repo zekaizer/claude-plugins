@@ -112,6 +112,8 @@ def load(path):
         p.setdefault("capabilities", list(CAPABILITIES))
         p.setdefault("self_ids", [])
         p.setdefault("link_template", "")
+        if not isinstance(p.setdefault("rooms", False), bool):
+            raise ValueError(f"provider {p['name']}: rooms must be true or false")
         bad = set(p["capabilities"]) - set(CAPABILITIES)
         if bad:
             raise ValueError(f"provider {p['name']}: unknown capabilities {sorted(bad)}")

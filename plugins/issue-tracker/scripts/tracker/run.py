@@ -505,8 +505,8 @@ class Runner:
         for unit in lists["threads_add"]:
             if not self.valid_unit(unit) or unit in threads:
                 raise EditError(f"threads_add: {unit!r} is not a '<provider>:<unit id>' of a configured provider, or is already linked")
-            owner = next((i for i in self.issues.values() if i is not issue and unit in i.note.get_list("threads")), None)
-            if owner:
+            owner = self._owners().get(unit)
+            if owner and not self._free(unit):
                 raise EditError(f"threads_add: {unit!r} is linked to {owner.id} ({owner.note.get('title')}); remove it there first")
         for unit in lists["threads_remove"]:
             if unit not in threads:
@@ -619,7 +619,7 @@ class Runner:
                 **({"current_state": i.note.section(self.L["state"]).strip()} if i.status == "active" else {}),
             } for i in self.issues.values()],
             "history_since": (self.now - timedelta(days=self.lim["backfill_days"])).isoformat(),
-            "open_requests": [{"unit": u, "title": r["title"]} for u, r in self._open_requests().items()],
+            "open_requests": [{"id": k, "unit": r.get("unit", k), "title": r["title"]} for k, r in self._open_requests().items()],
         }
         try:
             out = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(spans))
@@ -647,12 +647,9 @@ class Runner:
                 for key in ("new_issues", "link_hints", "requests", "urls"):
                     out[key] = out.get(key, []) + more.get(key, [])
         self.record_urls(out.get("urls", []))
-        owner = self._owners()
         for row in out["active_units"]:
             self.record_title(row["unit"], row.get("title", ""))
-            issue = owner.get(row["unit"])
-            if issue and issue.status == "active":
-                self.targets.add(issue.id)
+            self.targets |= {i.id for i in self.issues.values() if i.status == "active" and row["unit"] in i.note.get_list("threads")}
         changed = {}
         for row in out.get("reopen", []):
             issue = self.issues.get(row["issue"])
@@ -661,7 +658,7 @@ class Runner:
                 changed[issue.id] = issue
         for hint in out.get("link_hints", []):
             issue = self.issues.get(hint["issue"])
-            if issue and issue.status == "active" and hint["unit"] not in owner and self._linkable(issue, hint["unit"]):
+            if issue and issue.status == "active" and self._free(hint["unit"]) and self._linkable(issue, hint["unit"]):
                 self.link(issue, hint["unit"])
                 changed[issue.id] = issue
         saved = all([self.save(i) for i in changed.values()])
@@ -675,15 +672,24 @@ class Runner:
         """Units discovery judged to matter without saying where they belong."""
         reported = {h["unit"] for h in out.get("link_hints", [])} | {u for c in out["new_issues"] for u in c["units"]}
         requests = {r["unit"] for r in out.get("requests", [])}
+        asked = {r.get("unit", k) for k, r in self.state.data["requests"].items()}
         held = {u for i in self.issues.values() for u in i.note.get_list("threads") + i.note.get_list("rejected")}
-        placed = {"new": reported | requests | held, "known": reported | held | set(self.state.data["requests"]),
-                  "request": reported | requests | held | set(self.state.data["requests"])}
+        # An issue that holds a room says nothing about a new matter in it.
+        placed = {"new": reported | requests | {u for u in held if not self._is_room(u)}, "known": reported | held | asked,
+                  "request": reported | requests | held | asked}
         return [r["unit"] for r in out["active_units"] if r["unit"] not in placed.get(r.get("verdict"), {r["unit"]})]
 
     def _provider_arg(self, name, since, until):
         p = self.providers[name]
         return {"name": name, "guide": self.guide(p["guide"]), "capabilities": p["capabilities"],
-                "self_ids": p["self_ids"], "since": since.isoformat(), "until": until.isoformat()}
+                "self_ids": p["self_ids"], "rooms": p["rooms"], "since": since.isoformat(), "until": until.isoformat()}
+
+    def _is_room(self, unit):
+        return self.providers.get(unit.split(":", 1)[0], {}).get("rooms", False)
+
+    def _free(self, unit):
+        """Whether one more issue may take the unit: a room serves several, a thread only one."""
+        return self._is_room(unit) or unit not in self._owners()
 
     def _linkable(self, issue, unit):
         note = issue.note
@@ -695,9 +701,15 @@ class Runner:
     def _known(self, units, anchors):
         """The issue a reported one already belongs to: it holds one of the threads, or one of the ticket keys."""
         owner = self._owners()
-        held = next((owner[u] for u in units if u in owner), None)
+        held = next((owner[u] for u in units if not self._free(u)), None)
         return held or next((i for i in self.issues.values() if set(anchors) & set(i.note.get_list("anchors"))
-                             and any(self._linkable(i, u) for u in units)), None)
+                             and any(self._linkable(i, u) or self._is_room(u) and u in i.note.get_list("threads") for u in units)), None)
+
+    def _recorded(self, units, messages):
+        """Whether one issue already tells of all these messages of a room: the matter was read again in the overlap."""
+        rooms = {u for u in units if self._is_room(u)}
+        refs = [{r.split(" ")[1] for r in i.note.refs(self.L) if r.split(" ")[0] in rooms} for i in self.issues.values()]
+        return bool(rooms and messages) and any(set(messages) <= ids for ids in refs)
 
     def _new_issues(self, found):
         """Track what discovery found, most important first, up to the daily cap. Returns False when a note could not be written."""
@@ -707,15 +719,14 @@ class Runner:
             units = [u for u in dict.fromkeys(c["units"]) if self.valid_unit(u)]
             title = sanitize_line(c["title"])
             anchors = [a for a in map(sanitize_line, c.get("anchors", [])) if _is_anchor(a)]
-            if not units or any(k in title.lower() for k in keywords):
+            if not units or any(k in title.lower() for k in keywords) or self._recorded(units, c.get("messages", [])):
                 continue
             known = self._known(units, anchors)
             if known and known.status in ("active", *_RESTING):
                 if known.status in _RESTING:
                     self.reopen(known, title)
-                owner = self._owners()
                 for u in units:
-                    if u not in owner and self._linkable(known, u):
+                    if self._free(u) and self._linkable(known, u):
                         self.link(known, u)
                 saved &= self.save(known)
             elif known:
@@ -725,28 +736,41 @@ class Runner:
             elif day.get("_created", 0) < self.lim["new_issue_cap"]:
                 if self.create_issue(title, units, anchors, c.get("summary", ""), c):
                     day["_created"] = day.get("_created", 0) + 1
+                    for r in self.state.data["requests"].values():
+                        if r.get("unit") in units and set(r["messages"]) & set(c.get("messages", [])):
+                            r["done"] = True  # the issue speaks for it from now on
                 else:
                     saved = False
-            elif units[0] not in [r["unit"] for r in day.get("_untracked", [])]:
-                day.setdefault("_untracked", []).append({"unit": units[0], "title": title})
+            elif not any(r["unit"] == units[0] and (not r.get("room") or r["title"] == title) for r in day.get("_untracked", [])):
+                day.setdefault("_untracked", []).append({"unit": units[0], "title": title, "room": self._is_room(units[0])})
         return saved
 
     def _requests(self, found, settled):
-        """Take in requests to the user that are no issue. A known one counts as new only with a newer message."""
+        """Take in requests to the user that are no issue. A known one counts as new only with a newer message.
+
+        A thread holds one request, under the unit; a room holds several, each under the unit and the message that asked first.
+        """
         known = self.state.data["requests"]
-        for unit in settled:
-            if unit in known:
-                known[unit]["done"] = True
+        for key in settled:
+            if key in known:
+                known[key]["done"] = True
         for r in found[:_MAX_REQUESTS]:
             unit, title = r["unit"], sanitize_line(r["title"])
             try:
                 ts = self.parse_ts(r["ts"]).isoformat()
             except ValueError:
                 ts = ""
-            if not title or not self.valid_unit(unit) or unit in known and (not ts or ts <= known[unit]["ts"]):
+            if not title or not self.valid_unit(unit):
+                continue
+            key, room = unit, {}
+            if self._is_room(unit):
+                message = r.get("message_id") or ts
+                key = r["id"] if r.get("id") in known else f"{unit}#{message}"
+                room = {"unit": unit, "messages": [*known.get(key, {}).get("messages", []), message]}
+            if key in known and (not ts or ts <= known[key]["ts"]):
                 continue
             due = parse_date(r.get("due", ""))
-            known[unit] = {"ts": ts or self.now.isoformat(), "title": title, "impact": r.get("impact", ""),
+            known[key] = {**room, "ts": ts or self.now.isoformat(), "title": title, "impact": r.get("impact", ""),
                            "favored": r.get("favored") is True, "due": due.isoformat() if due else "", "days": [], "done": False}
         oldest = (self.now - timedelta(days=60)).isoformat()
         self.state.data["requests"] = {u: r for u, r in known.items() if r["ts"] >= oldest}
@@ -792,6 +816,9 @@ class Runner:
             part = {n: w[i] for n, w in spans.items() if len(w) > i}
             sent = [u for u in rec.get("backfill", []) if u.split(":", 1)[0] in part]
             note = issue.note
+            rooms = {u for u in note.get_list("threads") if self._is_room(u)}
+            others = [i.note.get("title") for i in self.issues.values()
+                      if i is not issue and i.status == "active" and rooms & set(i.note.get_list("threads"))]
             args = {
                 **self.common_args(),
                 "issue": {
@@ -802,6 +829,7 @@ class Runner:
                     "timeline": note.section(self.L["timeline"]).strip()[-8000:],
                     "user_memo": note.section(self.L["memo"]).strip(),
                     "user_edited": bool(rec.get("edited")),
+                    **({"same_room": others} if others else {}),
                 },
                 "providers": [self._provider_arg(n, *part[n]) for n in part],
                 "backfill_units": sent,
@@ -839,7 +867,7 @@ class Runner:
         for l in out.get("links", []):
             self.record_title(l["unit"], l.get("title", ""))
             # A thread that names the ticket may belong to two issues; one that only looks related stays where it is.
-            if self._linkable(issue, l["unit"]) and (l["via"] == "anchor" or l["unit"] not in self._owners()):
+            if self._linkable(issue, l["unit"]) and (l["via"] == "anchor" or self._free(l["unit"])):
                 self.link(issue, l["unit"])
         threads = set(note.get_list("threads"))
         items, dates = [], []
