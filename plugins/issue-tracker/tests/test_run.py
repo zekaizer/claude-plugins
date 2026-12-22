@@ -381,13 +381,22 @@ class AutomaticTest(unittest.TestCase):
 
     def test_quiet_issue_is_closed_and_the_daily_note_says_why(self):
         w = self.w
-        w.reply("track", track([fact("m1", ts="2026-11-25T10:00:00+09:00")], waiting_on_me=1))
+        w.reply("track", track([fact("m1", ts="2026-11-25T10:00:00+09:00")]))
         w.run(9)
         self.assertIn("status: active", w.note("Issues/SMMU.md"))
         w.run(23)
         self.assertIn("status: closed", w.note("Issues/SMMU.md"))
         self.assertIn("- [[SMMU]] (closed): no news for 14 days", w.daily(23))
         self.assertIn("fixed by patch", w.note("Issues/SMMU.md"))
+
+    def test_quiet_issue_the_user_still_owes_an_answer_on_stays_open(self):
+        w = self.w
+        w.reply("track", track([fact("m1", ts="2026-12-01T10:00:00+09:00")], waiting_on_me=1, next_due="2026-12-18"))
+        w.reply("summary", summary((ISS, "Send Kim the result.")))
+        w.run(9)
+        w.run(30)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        self.assertIn("1. Send Kim the result. — [[SMMU]] (12 days late)", w.daily(30))
 
     def test_quiet_issue_with_a_deadline_ahead_stays_open(self):
         w = self.w
