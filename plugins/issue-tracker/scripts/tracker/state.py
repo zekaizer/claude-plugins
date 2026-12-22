@@ -34,7 +34,7 @@ def parse_decisions(text):
 class State:
     def __init__(self, path):
         self.path = path
-        self.data = {"format": 1, "issues": {}, "discover": {}, "proposals": {}, "days": {}, "requests": {}, "urls": {}}
+        self.data = {"format": 1, "issues": {}, "discover": {}, "proposals": {}, "days": {}, "requests": {}, "urls": {}, "titles": {}}
         if path.exists():
             self.data.update(json.loads(path.read_text(encoding="utf-8")))
 

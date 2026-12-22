@@ -6,14 +6,13 @@ At a set time (weekday mornings by default) the tracker reads your mail, chat an
 
 ## Morning: read the daily note
 
-| Section | What it holds | What to do |
-|---|---|---|
-| Summary | `Do today`: open requests to you and what you promised. A one-off request that is no issue shows up once. `Watch`: issues tied together, a ticket status that disagrees with reports, a deadline nearing on a blocked issue. The numbers next to an issue name are its metrics | Read it first and work from the top |
-| Metrics | Per issue: quiet days, blocked days, requests waiting on you and on others, days until due | Look at issues that are long quiet or close to due |
-| Changes by issue | Facts recorded since yesterday, and issues the tracker created, grouped, closed or reopened. `Not tracked` names what fell outside the daily cap | If something is wrong, see "Correcting a mistake" |
-| Operations | Failures, delays and anything skipped | Run `/issue-tracker:doctor` if a problem repeats |
+| Section | What it holds |
+|---|---|
+| Do today | Open requests to you and what you promised, most urgent first, with the days left when there is a deadline. A one-off request that is no issue shows up once |
+| What changed | What is different per issue since the last note. An issue the tracker created, closed or reopened is marked next to its name, and threads it grouped follow `Linked`. `Seen but not tracked` names what fell outside the daily cap |
+| Not completed | A source that could not be reached or an issue that could not be read. The section is absent when there is nothing. Run `/issue-tracker:doctor` if a problem repeats |
 
-Tickets and threads are shown as links when the tracker knows their address.
+Where an ongoing issue stands is in the `Current state` of its note; open it when you need it. Tickets and threads are shown as links when the tracker knows their address.
 
 ## What the tracker does by itself
 

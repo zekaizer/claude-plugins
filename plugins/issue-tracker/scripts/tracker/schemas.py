@@ -34,7 +34,7 @@ TRACK = _obj(
     ["facts", "current_state", "covered"],
     facts=_arr(_obj(["unit", "message_id", "kind", "text", "ts"], unit=S, message_id=S, kind={"enum": list(KINDS)}, text=S, ts=S)),
     current_state=S, waiting_on_me=I, waiting_on_others=I, blocked=B, next_due=S,
-    links=_arr(_obj(["unit", "via"], unit=S, via={"enum": ["anchor", "judgment"]}, reason=S)),
+    links=_arr(_obj(["unit", "via"], unit=S, title=S, via={"enum": ["anchor", "judgment"]}, reason=S)),
     anchors=_arr(_obj(["anchor"], anchor=S, reason=S)),
     close=_obj(["met"], met=B, reason=S),
     urls=URLS,
@@ -43,7 +43,7 @@ TRACK = _obj(
 
 CLOSE = _obj(["summary"], summary=S)
 SUMMARY = _obj(
-    ["actions", "watch"],
+    ["actions", "changes"],
     actions=_arr(_obj(["issue", "do"], issue=S, do=S)),
-    watch=_arr(_obj(["issues", "note"], issues=_arr(S), note=S)),
+    changes=_arr(_obj(["issue", "text"], issue=S, text=S)),
 )

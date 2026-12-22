@@ -3,6 +3,7 @@ import re
 
 REF_RE = re.compile(r"<!--ref:(.+?)-->")
 _DATE_BLOCK_RE = re.compile(r"^### (\d{4}-\d{2}-\d{2})\s*$")
+_KIND_TAG_RE = re.compile(r"^(- (?:~~)?)\[(\w+)\] (?=.*<!--ref:[^>]* \2-->)", re.M)
 _PLAIN_RE = re.compile(r"^[^\s\[\]{}\"'&*!|>%@`#,?-][^\n]*$")
 
 
@@ -204,6 +205,13 @@ class Note:
         if added:
             self._write_timeline(labels, pre, blocks)
         return added
+
+    def drop_kind_tags(self, labels):
+        """Take off the `[kind]` earlier versions wrote before a timeline line; the line's ref still holds it."""
+        old = self.section(labels["timeline"])
+        new = _KIND_TAG_RE.sub(r"\1", old)
+        if new != old:
+            self.set_section(labels["timeline"], new)
 
     def remove_unit_lines(self, labels, unit):
         pre, blocks = self._timeline_blocks(labels)

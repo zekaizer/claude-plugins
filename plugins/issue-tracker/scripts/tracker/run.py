@@ -23,7 +23,7 @@ _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add",
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
-_MAX_ACTIONS, _MAX_WATCH = 5, 4  # the caps prompts/summary.md states
+_MAX_ACTIONS = 5  # the cap prompts/summary.md states
 _MAX_REQUESTS = 5
 _FRONT_KEYS = (
     "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
@@ -91,16 +91,20 @@ class Runner:
         self.issues = {}
         self.dailies = {}
         self.instructions = ""
-        self.ops = []
+        self.ops = []  # everything worth a line in the log
+        self.problems = []  # the part of it the daily note tells the user, in their language
         self.fresh = {}
         self.targets = set()
         self.track_all = False
-        self.incomplete = False
         self.plan = []
         self.registered = set()
         self.migrating = []
         self.unsettled = set()
-        self.settled = [0, 0]
+        self.settled = []
+
+    def problem(self, detail, key, *args):
+        self.ops.append(detail)
+        self.problems.append(self.L[key].format(*args))
 
     # ---- vault helpers
 
@@ -125,7 +129,7 @@ class Runner:
         try:
             self.put(issue.path, text)
         except VaultError as e:
-            self.ops.append(f"{issue.stem}: {e}")
+            self.problem(f"{issue.stem}: {e}", "n_write", f"[[{issue.stem}]]")
             return False
         issue.original = text
         self._remember(issue)
@@ -168,7 +172,7 @@ class Runner:
         self.instructions = texts.get(self.L["instructions"], "")
         if len(self.instructions) > cap:
             self.instructions = self.instructions[:cap]
-            self.ops.append(f"{self.L['instructions']}: truncated to {cap} chars")
+            self.problem(f"{self.L['instructions']}: truncated to {cap} chars", "n_instructions", cap, self.L["instructions"])
         self.dailies = {p: texts[p] for p in daily_paths if p in texts}
         self.taken_stems = {PurePosixPath(p).stem for p in issue_paths}
         self.taken_ids = {m for t in texts.values() for m in re.findall(r"^id:\s*[\"']?(iss-\d{8}-\d{2})", t, re.M)}
@@ -185,18 +189,18 @@ class Runner:
         try:
             issue = Issue(path, Note(text), text)
         except ValueError as e:
-            self.ops.append(f"{path}: skipped, {e}")
+            self.problem(f"{path}: skipped, {e}", "n_skipped", path)
             return
         note = issue.note
         if not note.get("status"):
             note.set("status", "active")
         if note.get("status").lower() not in STATUSES:
-            self.ops.append(f"{path}: skipped, unknown status {note.get('status')!r}")
+            self.problem(f"{path}: skipped, unknown status {note.get('status')!r}", "n_skipped", path)
             return
         if not note.get("id"):
             self._register(issue)
         if issue.id in self.issues:
-            self.ops.append(f"{path}: skipped, duplicate id {issue.id}")
+            self.problem(f"{path}: skipped, duplicate id {issue.id}", "n_skipped", path)
             return
         self.issues[issue.id] = issue
 
@@ -235,7 +239,7 @@ class Runner:
         keep = note.get("waiting_on_me") not in ("", "0") or note.get("blocked_since") or self._due_ahead(note)
         note.set("status", "active" if keep else "expired")
         self.state.issue(issue.id)["status"] = note.get("status")
-        self.settled[not keep] += 1
+        self.settled.append(issue)
 
     def _due_ahead(self, note):
         due = parse_date(note.get("due")) or parse_date(note.get("next_due"))
@@ -377,6 +381,7 @@ class Runner:
         entry = self.state.day(self.today).get(issue.id, {})
         entry["lines"] = [l for l in entry.get("lines", []) if f"<!--ref:{unit} " not in l]
         entry["links"] = [u for u in entry.get("links", []) if u != unit]
+        self.state.day(self.today).get("_changes", {}).pop(issue.id, None)  # the sentence may tell of this thread
         rec = self.state.issue(issue.id)
         rec["backfill"] = [u for u in rec.get("backfill", []) if u != unit]
         rec["force"] = True
@@ -534,7 +539,7 @@ class Runner:
 
     def check_providers(self):
         if not self.providers:
-            self.ops.append("no providers configured")
+            self.problem("no providers configured", "n_no_providers")
             return
         args = {"now": self.now.isoformat(), "providers": [
             {"name": p["name"], "guide": self.guide(p["guide"]), "freshness": "freshness" in p["capabilities"]}
@@ -542,15 +547,13 @@ class Runner:
         try:
             out = self.claude.call("check", args, schemas.CHECK, self.provider_tools(self.providers))
         except AgentError as e:
-            self.ops.append(f"provider check failed: {e}")
-            self.incomplete = True
+            self.problem(f"provider check failed: {e}", "n_check")
             return
         seen = {r["name"]: r for r in out["providers"]}
         for name, p in self.providers.items():
             r = seen.get(name)
             if not r or not r["reachable"]:
-                self.ops.append(f"{name}: unreachable, skipped")
-                self.incomplete = True
+                self.problem(f"{name}: unreachable, skipped", "n_unreachable", name)
                 continue
             fresh = self.now
             if "freshness" in p["capabilities"]:
@@ -560,8 +563,7 @@ class Runner:
                 except ValueError:
                     self.ops.append(f"{name}: no usable fresh_until, assuming now")
             if self.now - fresh > timedelta(hours=self.lim["stale_hours"]):
-                self.ops.append(f"{name}: data is stale, last ingested {fresh:%Y-%m-%d %H:%M}")
-                self.incomplete = True
+                self.problem(f"{name}: data is stale, last ingested {fresh:%Y-%m-%d %H:%M}", "n_stale", name, f"{fresh:%Y-%m-%d %H:%M}")
             self.fresh[name] = fresh
 
     def valid_unit(self, unit):
@@ -572,7 +574,7 @@ class Runner:
 
     def common_args(self):
         return {
-            "language": self.L["language_name"], "today": self.today.isoformat(),
+            "language": self.L["language_name"], "style": self.L["style"], "today": self.today.isoformat(),
             "exclude": self.cfg["exclude"], "user_instructions": self.instructions,
         }
 
@@ -602,12 +604,13 @@ class Runner:
         try:
             out = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(spans))
         except AgentError as e:
-            self.ops.append(f"discovery failed: {e}")
+            self.problem(f"discovery failed: {e}", "n_discover")
             self.track_all = True
             return
         self.record_urls(out.get("urls", []))
         owner = self._owners()
         for row in out["active_units"]:
+            self.record_title(row["unit"], row.get("title", ""))
             issue = owner.get(row["unit"])
             if issue and issue.status == "active":
                 self.targets.add(issue.id)
@@ -740,7 +743,7 @@ class Runner:
             try:
                 out = self.claude.call("track", args, schemas.TRACK, self.provider_tools(part))
             except AgentError as e:
-                self.ops.append(f"{issue.stem}: tracking failed: {e}")
+                self.problem(f"{issue.stem}: tracking failed: {e}", "n_track", f"[[{issue.stem}]]")
                 rec["force"] = True
                 return
             self.apply_track(issue, out)
@@ -767,6 +770,7 @@ class Runner:
         note = issue.note
         self.record_urls(out.get("urls", []))
         for l in out.get("links", []):
+            self.record_title(l["unit"], l.get("title", ""))
             # A thread that names the ticket may belong to two issues; one that only looks related stays where it is.
             if self._linkable(issue, l["unit"]) and (l["via"] == "anchor" or l["unit"] not in self._owners()):
                 self.link(issue, l["unit"])
@@ -786,9 +790,10 @@ class Runner:
             if not text:
                 continue
             ref = f"{f['unit']} {mid} {f['kind']}"
-            shown = f"- [{f['kind']}] {text}{self._link(f['unit'], mid)}"
+            shown = f"- {text}{self._link(f['unit'], mid)}"
             items.append((day, f"{shown} <!--ref:{ref}-->", ref))
             dates.append(day)
+        note.drop_kind_tags(self.L)
         before = note.refs(self.L)
         if note.add_timeline(self.L, items):
             for day, line, ref in items:
@@ -830,14 +835,26 @@ class Runner:
             if len(url) <= 500 and _URL_RE.fullmatch(url) and "%%" not in url and "~~" not in url:
                 self.state.data["urls"][ref] = url
 
-    def ref_md(self, ref):
+    def record_title(self, unit, title):
+        title = sanitize_line(title).replace("[", "(").replace("]", ")")[:80]
+        if title and self.valid_unit(unit):
+            self.state.data["titles"][unit] = title
+
+    def unit_md(self, ref, title=""):
+        """A thread by its title, a ticket key as it is; linked when the address is known. Never the raw thread id."""
+        if self.valid_unit(ref):
+            title = title.replace("[", "(").replace("]", ")")
+            text = title or self.state.data["titles"].get(ref) or self.L["thread"].format(ref.split(":", 1)[0])
+        else:
+            text = ref
         url = self.state.data["urls"].get(ref)
-        return f"[`{ref}`]({url})" if url else f"`{ref}`"
+        return f"[{text}]({url})" if url else text
 
     def linkable(self):
-        """Units and anchors of known issues that have a URL - the only refs the summary may turn into links."""
-        refs = {r for i in self.issues.values() for r in i.note.get_list("threads") + i.note.get_list("anchors")}
-        return sorted(refs & set(self.state.data["urls"]))
+        """What the summary may point at: every thread of a known issue, and every ticket key with an address."""
+        issues = self.issues.values()
+        anchors = {a for i in issues for a in i.note.get_list("anchors")}
+        return sorted(set(self._owners()) | anchors & set(self.state.data["urls"]))
 
     def close_pending(self):
         for issue in self.issues.values():
@@ -874,27 +891,30 @@ class Runner:
                 self.save(issue)
 
     def summarize(self):
-        """Ask for today's actions and cross-issue risks and store them rendered, with counts the runner prints itself."""
+        """Ask what to do today and what is new per issue, and keep the answers rendered for the daily note."""
         day = self.state.day(self.today)
-        counts, issues = {}, []
+
+        def told(line):
+            kind = line.rsplit("-->", 1)[0].rsplit(" ", 1)[-1]
+            return f"[{kind}] " + _SOURCE_LINK_RE.sub("", line[13:].split(" <!--ref:")[0])
+        issues, changed = {}, {}
         for i in sorted(self.issues.values(), key=lambda i: i.id):
-            if i.status != "active":
-                continue
             entry = day.get(i.id, {})
-            counts[i.id] = daily.counts(i.note, self.today)
-            issues.append({
-                "id": i.id, "title": i.note.get("title"), **counts[i.id], "exit_criteria": i.note.get("exit_criteria"),
-                "current_state": i.note.section(self.L["state"]).strip(),
-                "changes_today": [daily.event(self.L, e) for e in entry.get("events", [])]
-                + [_SOURCE_LINK_RE.sub("", l[13:].split(" <!--ref:")[0]) for l in sorted(entry.get("lines", []))]
-                + [f"new link: {u}" for u in entry.get("links", [])],
-            })
-        args = {**self.common_args(), "issues": issues, "linkable": self.linkable()}
+            news = [daily.event(self.L, e) for e in entry.get("events", [])] + [told(l) for l in sorted(entry.get("lines", []))]
+            if entry.get("lines"):
+                changed[i.id] = len(entry["lines"])
+            if i.status == "active" or i.status == "closed" and i.id in changed:
+                due = daily.due_in(i.note, self.today)
+                issues[i.id] = {
+                    "id": i.id, "title": i.note.get("title"), "status": i.status, "waiting_on_me": i.note.get("waiting_on_me") or "0",
+                    "due_in_days": "" if due is None else str(due), "exit_criteria": i.note.get("exit_criteria"),
+                    "current_state": i.note.section(self.L["state"]).strip(), "changes_today": news,
+                }
+        args = {**self.common_args(), "issues": list(issues.values()), "linkable": self.linkable()}
         try:
             out = self.claude.call("summary", args, schemas.SUMMARY)
         except AgentError as e:
-            self.ops.append(f"summary failed: {e}")
-            day["_top"] = {"failed": True}
+            self.problem(f"summary failed: {e}", "n_summary")
             return
         refs = "|".join(map(re.escape, sorted(args["linkable"], key=len, reverse=True)))
         # One pass, so nothing written is scanned again: a ref must not match inside a wikilink, nor an id inside a URL.
@@ -902,30 +922,26 @@ class Runner:
 
         def link(m):
             if m.lastgroup == "ref":
-                return self.ref_md(m.group())
+                return self.unit_md(m.group())
             return f"[[{self.issues[m.group()].stem}]]" if m.group() in self.issues else m.group()
 
         def clean(text):
             return re.sub(pattern, link, sanitize_block(" ".join(str(text).split())))
 
         acts = [(a["issue"], clean(a["do"])) for a in out["actions"]]
-        notes = [([i for i in dict.fromkeys(w["issues"]) if i in counts], clean(w["note"])) for w in out["watch"]]
-        kept_acts = [(i, t) for i, t in acts if i in counts and t]
-        kept_notes = [(ids, t) for ids, t in notes if ids and t]
-        dropped = len(acts) - len(kept_acts) + len(notes) - len(kept_notes)
+        news = [(c["issue"], clean(c["text"])) for c in out["changes"]]
+        kept_acts = [(i, t) for i, t in acts if t and i in issues and self.issues[i].status == "active"]
+        kept_news = {i: t for i, t in news if t and i in changed}
+        dropped = len(acts) - len(kept_acts) + len(news) - len(kept_news)
         if dropped:
             self.ops.append(f"summary: entries dropped for naming no known issue or saying nothing: {dropped}")
-        seen = set()
-
-        def name(issue_id):
-            shown = "" if issue_id in seen else daily.facts(self.L, counts[issue_id])
-            seen.add(issue_id)
-            return f"[[{self.issues[issue_id].stem}]]" + (f" ({shown})" if shown else "")
-
-        day["_top"] = {
-            "actions": [f"{t} — {name(i)}" for i, t in kept_acts[:_MAX_ACTIONS]],
-            "watch": [f"{t} — {', '.join(name(i) for i in ids)}" for ids, t in kept_notes[:_MAX_WATCH]],
-        }
+        rows, dated = [], set()
+        for i, text in kept_acts[:_MAX_ACTIONS]:
+            due = "" if i in dated else daily.due_text(self.L, daily.due_in(self.issues[i].note, self.today))
+            dated.add(i)
+            rows.append(f"{text} — [[{self.issues[i].stem}]]" + (f" ({due})" if due else ""))
+        day["_actions"] = rows
+        day["_changes"] = {i: {"text": t, "n": changed[i]} for i, t in kept_news.items()}
 
     def write_guide_note(self):
         """The usage guide in the vault, rewritten whenever its version is not this plugin's.
@@ -940,7 +956,7 @@ class Runner:
             if not note or not note.has("guide_version"):
                 if self.state.data.get("guide_skipped") != __version__:
                     self.state.data["guide_skipped"] = __version__
-                    self.ops.append(f"{self.L['guide_note']}: a note of yours has this name, so the usage guide was not written; rename it to get the guide")
+                    self.problem(f"{self.L['guide_note']}: a note of yours has this name, so the usage guide was not written", "n_guide", self.L["guide_note"])
                 return
             if note.get("guide_version") == __version__:
                 return
@@ -953,16 +969,18 @@ class Runner:
         try:
             self.put(self.L["guide_note"], note.render())
         except VaultError as e:
-            self.ops.append(f"{self.L['guide_note']}: {e}")
+            self.problem(f"{self.L['guide_note']}: {e}", "n_write", self.L["guide_note"])
             return
         self.ops.append(f"{self.L['guide_note']}: written for version {__version__}")
 
     def write_daily(self):
         path = f"Daily/{self.today.isoformat()}.md"
         slow = sorted(self.claude.calls, key=lambda c: -c[1])[:3]
-        ops = [sanitize_line(o) for o in self.ops] + [f"model {s} for the rest of this run" for s in self.claude.switched] + [f"{len(self.claude.calls)} agent calls, {sum(c[1] for c in self.claude.calls):.0f}s total"
-                          + "".join(f"; {t} {s:.0f}s" for t, s, _ in slow)]
-        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, ops, self.incomplete, self.ref_md)
+        self.ops += [f"model {s} for the rest of this run" for s in self.claude.switched]
+        self.ops.append(f"{len(self.claude.calls)} agent calls, {sum(c[1] for c in self.claude.calls):.0f}s total" + "".join(f"; {t} {s:.0f}s" for t, s, _ in slow))
+        for o in self.ops:
+            self.log(o)
+        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, self.problems, self.unit_md)
         old = self.dailies.get(path, "")
         key = self.cfg["vault"]["modified_key"]
         new_front = self.front() or (key and f"{key}:")
@@ -989,8 +1007,9 @@ class Runner:
                 raise VaultError(self.ops[-1])
         self._migrate()
         self.apply_old_answers()
-        if any(self.settled):
-            self.ops.append(f"candidates left from an earlier version: {self.settled[0]} now tracked, {self.settled[1]} set aside")
+        if self.settled:
+            kept = sum(i.status == "active" for i in self.settled)
+            self.problem(f"candidates left from an earlier version: {kept} now tracked, {len(self.settled) - kept} not", "n_settled", kept, len(self.settled) - kept)
         for issue in self.issues.values():
             self.save(issue)
         self._checkpoint()
@@ -1004,7 +1023,7 @@ class Runner:
                     self.track(issue)
                 except Exception as e:  # one issue's failure must not cost the user the daily note
                     self.log(f"{issue.id} crashed:\n{traceback.format_exc()}")
-                    self.ops.append(f"{issue.stem}: tracking crashed ({type(e).__name__}), see the log")
+                    self.problem(f"{issue.stem}: tracking crashed ({type(e).__name__}), see the log", "n_track", f"[[{issue.stem}]]")
                     self.state.issue(issue.id)["force"] = True
                 self._checkpoint()
         if refresh is None:

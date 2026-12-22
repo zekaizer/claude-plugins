@@ -45,7 +45,7 @@ If the timer should use a different model or endpoint than this session, set `cl
 
 Ask for rooms, people or keywords the tracker must ignore and put them in `[exclude]`.
 
-Create the instructions note at `<tracker_dir>/지침.md` (`Instructions.md` when `language = "en"`). Ask two or three questions - what counts as an issue, whose requests come first, the tone of the summary - and write the answers as a few short lines. Tell the user they can edit this note in their vault whenever they like; the next run picks it up.
+Create the instructions note at `<tracker_dir>/지침.md` (`Instructions.md` when `language = "en"`). Ask two or three questions - what counts as an issue, whose requests come first, the tone of the daily note - and write the answers as a few short lines. Tell the user they can edit this note in their vault whenever they like; the next run picks it up.
 
 ## 5. Schedule and first run
 

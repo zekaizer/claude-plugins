@@ -1,93 +1,76 @@
 """Daily note assembly. Deterministic: same state in, same note out."""
 from datetime import date
 
-_QUIET_SHOWN = 3  # quiet days are printed next to an issue from here on - a day or two of silence is the norm
+_MAX_CHANGED = 10  # issues told in full; the rest is named on one line
+_MAX_FACTS = 3
 
 
-def _days(a, b):
+def _day(value):
     try:
-        return str((date.fromisoformat(b[:10]) - date.fromisoformat(a[:10])).days)
+        return date.fromisoformat(value[:10])
     except ValueError:
+        return None
+
+
+def due_in(note, today):
+    """Days until the deadline, the user's own first; None without one."""
+    due = _day(note.get("due")) or _day(note.get("next_due"))
+    return (due - today).days if due else None
+
+
+def due_text(L, days):
+    if days is None:
         return ""
-
-
-def counts(note, today):
-    """One issue's metrics as strings, in table column order; "" where a count does not apply."""
-    t = today.isoformat()
-    return {
-        "status": note.get("status"), "quiet_days": _days(note.get("last_event"), t), "blocked_days": _days(note.get("blocked_since"), t),
-        "waiting_on_me": note.get("waiting_on_me") or "0", "waiting_on_others": note.get("waiting_on_others") or "0",
-        "due_in_days": _days(t, note.get("due")) or _days(t, note.get("next_due")),
-    }
-
-
-def facts(L, c):
-    """The counts printed next to an issue name in the summary - the agent is told not to write numbers itself."""
-    quiet = c["quiet_days"]
-    shown = [
-        ("f_due", c["due_in_days"]), ("f_blocked", c["blocked_days"]),
-        ("f_me", "" if c["waiting_on_me"] == "0" else c["waiting_on_me"]),
-        ("f_others", "" if c["waiting_on_others"] == "0" else c["waiting_on_others"]),
-        ("f_quiet", quiet if quiet.isdigit() and int(quiet) >= _QUIET_SHOWN else ""),
-    ]
-    return " · ".join(L[k].format(v) for k, v in shown if v)
-
-
-def metrics_rows(issues, today):
-    return [[f"[[{it.stem}]]", *counts(it.note, today).values()]
-            for it in sorted(issues, key=lambda i: i.id) if it.note.get("status") == "active"]
-
-
-def _table(L, rows):
-    head = [L[k] for k in ("col_issue", "col_status", "col_quiet", "col_blocked", "col_me", "col_others", "col_due")]
-    out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
-    return out + ["| " + " | ".join(r) + " |" for r in rows]
+    return L["due_today"] if days == 0 else L["due_in" if days > 0 else "due_late"].format(abs(days))
 
 
 def event(L, e):
     return L[f"e_{e['kind']}"] + (f": {e['why']}" if e["why"] else "")
 
 
-def _top(L, top, requests, incomplete):
-    """What to do and what to watch. Requests the user got outside any issue continue the numbered list."""
-    acts = top.get("actions", []) + requests
-    blocks = [L["incomplete"]] if incomplete else []
-    if top.get("failed"):
-        blocks.append(L["summary_failed"])
-    if acts:
-        blocks.append("\n".join([f"### {L['actions']}"] + [f"{n}. {t}" for n, t in enumerate(acts, 1)]))
-    if top.get("watch"):
-        blocks.append("\n".join([f"### {L['watch']}"] + [f"- {t}" for t in top["watch"]]))
-    if not acts and not top.get("watch") and not top.get("failed"):
-        blocks.append(L["none"])
-    return "\n\n".join(blocks)
+def _change(L, issue, entry, told, unit_md):
+    """One issue's news: what the summary agent told, or the recorded facts where it told nothing."""
+    events, links = entry.get("events", []), entry.get("links", [])
+    # Lines are logged in the order they were recorded; the sentence covers the first told["n"].
+    lines = entry.get("lines", [])[told["n"] if told else 0:]
+    if not (events or links or lines or told):
+        return []
+    head = f"- [[{issue.stem}]]" + (f" ({L['e_' + events[-1]['kind']]})" if events else "")
+    text = told["text"] if told else events[-1]["why"] if events else ""
+    if links and (not events or events[-1]["kind"] != "new"):
+        text = f"{text} {L['linked'].format(', '.join(map(unit_md, links)))}".strip()
+    facts = [l[11:].split(" <!--ref:")[0] for l in sorted(lines)[-_MAX_FACTS:]]
+    return [head + (f": {text}" if text else "")] + [f"  {f}" for f in facts]
 
 
-def build(L, today, issues, state, ops, incomplete, ref_md):
-    """Body of the daily note. ref_md renders a unit as markdown."""
+def build(L, today, issues, state, problems, unit_md):
+    """Body of the daily note: what to do, what changed, and what could not be done if anything. unit_md renders a thread."""
     day = state.day(today)
-    by_id = {i.id: i for i in issues}
     linked = {u for i in issues for u in i.note.get_list("threads")}
+    urls = state.data["urls"]
 
-    def rows(key):
-        return [f"{r['title']} ({ref_md(r['unit'])})" for r in day.get(key, []) if r["unit"] not in linked]
+    acts = list(day.get("_actions", []))
+    for r in day.get("_requests", []):
+        if r["unit"] not in linked:
+            acts.append(r["title"] + (f" ([{L['source']}]({urls[r['unit']]}))" if r["unit"] in urls else ""))
 
-    out = [f"# {L['daily_title']} {today.isoformat()}", "", f"## {L['summary']}", _top(L, day.get("_top", {}), rows("_requests"), incomplete), ""]
-    out += [f"## {L['metrics']}"] + (_table(L, metrics_rows(issues, today)) or [L["none"]]) + [""]
+    def urgency(issue):
+        due = due_in(issue.note, today)
+        return issue.note.get("waiting_on_me") in ("", "0"), due is None, due or 0, issue.id
 
-    out += [f"## {L['changes']}"]
-    changed = [i for i in sorted(day) if not i.startswith("_") and i in by_id]
-    for iid in changed:
-        entry = day[iid]
-        out += [f"### [[{by_id[iid].stem}]]"] + [f"- {event(L, e)}" for e in entry.get("events", [])]
-        out += [f"{l[11:].split(' <!--ref:')[0]} ({l[:10]})" for l in sorted(entry.get("lines", []))]
-        out += [f"- {L['new_link']}: {ref_md(u)}" for u in entry.get("links", [])]
-        out += [""]
-    untracked = rows("_untracked")
+    told = day.get("_changes", {})
+    news = [(i, _change(L, i, day[i.id], told.get(i.id), unit_md)) for i in sorted(issues, key=urgency) if i.id in day]
+    news = [(i, rows) for i, rows in news if rows]
+    changes = [r for _, rows in news[:_MAX_CHANGED] for r in rows]
+    if news[_MAX_CHANGED:]:
+        changes.append(f"- {L['also']}: " + ", ".join(f"[[{i.stem}]]" for i, _ in news[_MAX_CHANGED:]))
+    untracked = [unit_md(r["unit"], r["title"]) for r in day.get("_untracked", []) if r["unit"] not in linked]
     if untracked:
-        out += [f"{L['untracked']}: {', '.join(untracked)}", ""]
-    if not changed and not untracked:
-        out += [L["none"], ""]
+        changes.append(f"- {L['untracked']}: {', '.join(untracked)}")
 
-    out += [f"## {L['ops']}"] + ([f"- {o}" for o in ops] or [L["none"]]) + [""]
+    out = [f"# {L['daily_title']} {today.isoformat()}", ""]
+    out += [f"## {L['actions']}"] + ([f"{n}. {t}" for n, t in enumerate(acts, 1)] or [L["none"]]) + [""]
+    out += [f"## {L['changes']}"] + (changes or [L["none"]]) + [""]
+    if problems:
+        out += [f"## {L['problems']}"] + [f"- {p}" for p in problems] + [""]
     return "\n".join(out)

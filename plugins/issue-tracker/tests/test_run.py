@@ -17,12 +17,12 @@ from tracker.vault import DirVault, VaultError
 FAKE = str(Path(__file__).parent / "fake" / "claude")
 CHECK_OK = {"providers": [{"name": "mail", "reachable": True, "fresh_until": "2030-01-01T00:00:00+09:00"}]}
 NO_DISCOVERY = {"active_units": [], "new_issues": [], "covered": ["mail"]}
-SUMMARY = {"actions": [], "watch": []}
+SUMMARY = {"actions": [], "changes": []}
 ISS = "iss-20261209-01"
 
 
-def summary(*actions, watch=()):
-    return {"actions": [{"issue": i, "do": d} for i, d in actions], "watch": [{"issues": list(i), "note": n} for i, n in watch]}
+def summary(*actions, changes=()):
+    return {"actions": [{"issue": i, "do": d} for i, d in actions], "changes": [{"issue": i, "text": t} for i, t in changes]}
 
 
 def track(facts=(), state="- waiting", links=(), **more):
@@ -120,16 +120,13 @@ class ManualIssueTest(unittest.TestCase):
         self.assertIn("mine", note)
         self.assertIn("## Current state\n- blocked on vendor", note)
         self.assertLess(note.index("### 2026-12-07"), note.index("### 2026-12-08"))
-        self.assertIn("- [status] reproduced after resume ([source](https://mail.example/t/t1#m=m1)) <!--ref:mail:t1 m1 status-->", note)
+        self.assertIn("- reproduced after resume ([source](https://mail.example/t/t1#m=m1)) <!--ref:mail:t1 m1 status-->", note)
         self.assertIn("last_event: 2026-12-08", note)
         self.assertIn("blocked_since: 2026-12-09", note)
         self.assertIn("waiting_on_me: 2", note)
         self.assertIn("modified: 2026-12-09 06:30", note)
         daily = w.daily(9)
-        self.assertIn("### [[SMMU]]", daily)
-        self.assertIn("decided to limit repro", daily)
-        self.assertIn("| [[SMMU]] | active | 1 | 0 | 2 | 0 | 3 |", daily)
-        self.assertIn("## Summary\n### Do today\n1. Answer the vendor. — [[SMMU]] (due in 3d · blocked 0d · waiting on me 2)\n\n## Metrics", daily)
+        self.assertIn("## Do today\n1. Answer the vendor. — [[SMMU]] (3 days left)\n\n## What changed\n- [[SMMU]]\n  - decided to limit repro", daily)
         self.assertTrue(daily.startswith("---\ntags: [issue-tracker]\ncreated: 2026-12-09 06:30"))
 
     def test_first_track_backfills_and_agents_get_only_provider_tools(self):
@@ -141,6 +138,8 @@ class ManualIssueTest(unittest.TestCase):
         self.assertEqual(call["args"]["issue"]["user_memo"], "mine")
         self.assertIn("mcp__mail__search", call["argv"])
         self.assertEqual(w.calls("summary")[0]["argv"][w.calls("summary")[0]["argv"].index("--tools") + 1], "")
+        for task in ("discover", "track", "summary"):
+            self.assertIn('"you"', w.calls(task)[0]["args"]["style"])
 
     def test_next_day_window_starts_at_last_success_minus_overlap(self):
         w = self.w
@@ -172,17 +171,31 @@ class ManualIssueTest(unittest.TestCase):
         self.assertNotIn("other thread", note)
         self.assertNotIn("bad id", note)
 
+    def test_kind_tags_of_earlier_versions_go_with_the_next_tracking(self):
+        w = self.w
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("track", track([fact("m1"), fact("m2", "second")]))
+        w.run(9)
+        old = w.note("Issues/SMMU.md").replace("- reproduced after resume", "- [status] reproduced after resume").replace("- second", "- [blocker] second")
+        w.write("Issues/SMMU.md", old)
+        w.run(10, "--refresh", ISS)
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("- reproduced after resume", note)
+        self.assertIn("- [blocker] second", note)
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), 2)
+
     def test_struck_line_is_kept_and_not_added_again(self):
         w = self.w
         w.issue(extra="threads:\n  - mail:t1\n")
         w.reply("track", track([fact("m1")]))
         w.run(9)
         note = w.note("Issues/SMMU.md")
-        w.write("Issues/SMMU.md", note.replace("- [status] reproduced", "- ~~[status] reproduced~~"))
+        w.write("Issues/SMMU.md", note.replace("- reproduced", "- ~~reproduced~~"))
         w.run(9, "--refresh", "iss-20261209-01", hour=12)
         after = w.note("Issues/SMMU.md")
         self.assertEqual(after.count("m1 status-->"), 1)
-        self.assertIn("~~[status] reproduced~~", after)
+        self.assertIn("~~reproduced~~", after)
 
 
 class AutomaticTest(unittest.TestCase):
@@ -256,7 +269,7 @@ class AutomaticTest(unittest.TestCase):
         self.assertEqual(w.cli("edit", ISS, stdin=json.dumps({"threads_remove": ["mail:t3"]}), day=9), 0, w.err)
         daily = w.daily(9)
         self.assertNotIn("anchor hit", daily)
-        self.assertNotIn("newly linked", daily)
+        self.assertNotIn("Linked", daily)
         self.assertIn("kept line", daily)
 
     def test_daily_lists_changes_in_event_order(self):
@@ -274,7 +287,7 @@ class AutomaticTest(unittest.TestCase):
         self.assertIn("closed: 2026-12-09", note)
         self.assertIn("## Closing summary\n### 2026-12-09\nfixed by patch", note)
         self.assertLess(note.index("## Closing summary"), note.index("## Memo"))
-        self.assertIn("closed: fix merged", w.daily(9))
+        self.assertIn("- [[SMMU]] (closed): fix merged", w.daily(9))
         w.run(10)
         self.assertEqual(len(w.calls("track")), 1)
         self.assertNotIn("SMMU", w.daily(10))
@@ -351,7 +364,7 @@ class AutomaticTest(unittest.TestCase):
         w.run(11)
         self.assertIn("status: active", w.note("Issues/SMMU.md"))
         self.assertIn("closed:\n", w.note("Issues/SMMU.md"))
-        self.assertIn("reopened: fails again", w.daily(11))
+        self.assertIn("- [[SMMU]] (reopened): fails again", w.daily(11))
         self.assertEqual(w.calls("track")[-1]["args"]["issue"]["id"], ISS)
 
     def test_paused_and_dropped_issues_are_never_reopened(self):
@@ -373,7 +386,7 @@ class AutomaticTest(unittest.TestCase):
         self.assertIn("status: active", w.note("Issues/SMMU.md"))
         w.run(23)
         self.assertIn("status: closed", w.note("Issues/SMMU.md"))
-        self.assertIn("closed: quiet for 14 days", w.daily(23))
+        self.assertIn("- [[SMMU]] (closed): no news for 14 days", w.daily(23))
         self.assertIn("fixed by patch", w.note("Issues/SMMU.md"))
 
     def test_quiet_issue_with_a_deadline_ahead_stays_open(self):
@@ -428,7 +441,7 @@ class DiscoveryTest(unittest.TestCase):
         self.assertIn("  - mail:c1", note)
         self.assertIn("  - BT-1", note)
         self.assertEqual(len(w.calls("track")), 1)
-        self.assertIn("Not tracked: Second", w.daily(9))
+        self.assertIn("- Seen but not tracked: Second\n", w.daily(9))
         w.run(10)
         self.assertEqual(self.stems(), ["Boot hang"])
         self.assertNotIn("Second", w.daily(10))
@@ -486,7 +499,7 @@ class DiscoveryTest(unittest.TestCase):
         w.reply("discover", {**NO_DISCOVERY, "requests": [{"unit": "mail:u1", "title": "Send Lee the log", "ts": "2026-12-08T10:00:00+09:00"}]})
         w.reply("summary", summary((ISS, "Answer the vendor.")))
         w.run(9)
-        self.assertIn("1. Answer the vendor. — [[SMMU]]\n2. Send Lee the log", w.daily(9))
+        self.assertIn("## Do today\n1. Answer the vendor. — [[SMMU]]\n2. Send Lee the log\n", w.daily(9))
 
     def test_anchor_hint_from_discovery_links_and_tracks(self):
         w = self.w
@@ -570,6 +583,7 @@ class UpgradeTest(unittest.TestCase):
         w.run(10)
         self.assertEqual({s: self.status(s) for s in ("Ask", "Idle", "Yes", "No", "Due")},
                          {"Ask": "active", "Idle": "expired", "Yes": "active", "No": "dropped", "Due": "active"})
+        self.assertIn("Candidates waiting for approval were settled: 3 are tracked, 2 are not.", w.daily(10))
         w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:Idle"}], "reopen": [{"issue": self.ids["Idle"], "reason": "moving"}]})
         w.run(11)
         self.assertEqual(self.status("Idle"), "active")
@@ -594,7 +608,8 @@ class ResilienceTest(unittest.TestCase):
         w.reply("track", "FAIL")
         self.assertEqual(w.run(9), 0)
         self.assertNotIn("mail", w.state()["issues"]["iss-20261209-01"]["last_ok"])
-        self.assertIn("tracking failed", w.daily(9))
+        self.assertIn("## Not completed\n- No news could be read for [[SMMU]]. The next run tries again.\n", w.daily(9))
+        self.assertIn("tracking failed", w.out)
         w.reply("track", track([fact("m1")]))
         w.run(10)
         self.assertEqual(w.calls("track")[-1]["args"]["providers"][0]["since"], "2026-11-26T06:30:00+09:00")
@@ -606,13 +621,13 @@ class ResilienceTest(unittest.TestCase):
         w.run(9)
         self.assertNotIn("mail", w.state()["issues"]["iss-20261209-01"]["last_ok"])
 
-    def test_unreachable_provider_marks_the_day_incomplete(self):
+    def test_unreachable_provider_is_named_in_plain_words(self):
         w = self.w
         w.reply("check", {"providers": [{"name": "mail", "reachable": False}]})
         self.assertEqual(w.run(9), 0)
-        self.assertIn("mail: unreachable", w.daily(9))
+        self.assertIn("## Not completed\n- mail could not be reached, so nothing from it is in this note.\n", w.daily(9))
+        self.assertIn("mail: unreachable", w.out)
         self.assertEqual(w.calls("track"), [])
-        self.assertIn("## Summary\nResults incomplete\n\nNone\n\n## Metrics", w.daily(9))
 
     def test_failed_discovery_tracks_every_active_issue(self):
         w = self.w
@@ -621,63 +636,94 @@ class ResilienceTest(unittest.TestCase):
         w.run(10)
         self.assertEqual(len(w.calls("track")), 2)
 
-    def test_failed_summary_leaves_a_marker_and_the_rest(self):
+    def test_failed_summary_falls_back_to_the_recorded_facts(self):
         w = self.w
         w.reply("summary", "FAIL")
-        w.reply("track", track([fact("m1")]))
+        w.reply("track", track([fact(f"m{n}", f"news {n}", ts=f"2026-12-0{n}T10:00:00+09:00") for n in range(1, 6)]))
         w.run(9)
-        self.assertIn("Summary failed", w.daily(9))
-        self.assertIn("### [[SMMU]]", w.daily(9))
+        daily = w.daily(9)
+        self.assertIn("- [[SMMU]]\n  - news 3", daily)
+        self.assertIn("  - news 5", daily)
+        self.assertNotIn("news 2", daily)
+        self.assertIn("What to do today could not be worked out", daily)
 
     def test_summary_entries_are_inert_lines_and_unknown_issues_are_dropped(self):
         w = self.w
         ghost = "iss-20000101-01"
+        w.reply("track", track([fact("m1")]))
         w.reply("summary", summary((ISS, "# Reply\nto [Kim](https://x.example) [x]"), (ghost, "ghost act"), (ISS, "  "),
-                                   watch=[((ISS, ghost), "<b>tied</b> to the vendor"), ((ghost,), "ghost note")]))
+                                   changes=[(ISS, "<b>It</b>\n- came back"), (ghost, "ghost note")]))
         w.run(9)
         daily = w.daily(9)
-        self.assertIn("## Summary\n### Do today\n1. Reply to Kim — [[SMMU]]\n\n### Watch\n- tied to the vendor — [[SMMU]]\n\n## Metrics", daily)
+        self.assertIn("## Do today\n1. Reply to Kim — [[SMMU]]\n\n## What changed\n- [[SMMU]]: It - came back\n", daily)
         self.assertNotIn("ghost", daily)
-        self.assertIn("summary: entries dropped for naming no known issue or saying nothing: 3", daily)
+        self.assertIn("summary: entries dropped for naming no known issue or saying nothing: 3", w.out)
 
-    def test_summary_with_nothing_to_report_says_so(self):
+    def test_quiet_day_is_two_empty_sections(self):
         w = self.w
         w.run(9)
-        self.assertIn("## Summary\nNone\n\n## Metrics", w.daily(9))
+        w.run(10)
+        self.assertTrue(w.daily(10).endswith("# Issue tracker 2026-12-10\n\n## Do today\nNone\n\n## What changed\nNone\n"), w.daily(10))
 
-    def test_summary_prints_an_issues_counts_once(self):
-        w = self.w
-        w.reply("track", track([fact("m1", ts="2026-12-01T10:00:00+09:00")], waiting_on_me=1, waiting_on_others=2))
-        w.reply("summary", summary((ISS, "Answer Kim."), watch=[((ISS,), "Ticket and mail disagree.")]))
-        w.run(9)
-        self.assertIn("1. Answer Kim. — [[SMMU]] (waiting on me 1 · waiting on others 2 · quiet 8d)\n\n"
-                      "### Watch\n- Ticket and mail disagree. — [[SMMU]]\n", w.daily(9))
+    def test_deadline_is_the_only_number_next_to_an_action(self):
+        for due, shown in (("2026-12-12", " (3 days left)"), ("2026-12-09", " (due today)"), ("2026-12-07", " (2 days late)"), ("", "")):
+            w = World()
+            w.issue(extra="threads:\n  - mail:t1\n")
+            w.reply("track", track([fact("m1", ts="2026-12-01T10:00:00+09:00")], waiting_on_me=1, waiting_on_others=2, next_due=due))
+            w.reply("summary", summary((ISS, "Answer Kim."), (ISS, "Send the log.")))
+            w.run(9)
+            self.assertIn(f"1. Answer Kim. — [[SMMU]]{shown}\n2. Send the log. — [[SMMU]]\n", w.daily(9))
 
-    def test_summary_lists_are_capped(self):
-        w = self.w
-        w.reply("summary", summary(*[(ISS, f"act {n}") for n in range(8)], watch=[((ISS,), f"note {n}") for n in range(8)]))
+    def test_long_days_are_capped(self):
+        w = World()
+        (w.home / "config.toml").write_text((w.home / "config.toml").read_text().replace("new_issue_cap = 1", "new_issue_cap = 20"))
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": f"T{n:02d}", "units": [f"mail:c{n}"]} for n in range(12)]})
+        w.reply("summary", summary(*[(ISS, f"act {n}") for n in range(8)]))
         w.run(9)
         daily = w.daily(9)
         self.assertIn("5. act 4", daily)
         self.assertNotIn("act 5", daily)
-        self.assertIn("note 3", daily)
-        self.assertNotIn("note 4", daily)
+        self.assertEqual(daily.count("(new)"), 10)
+        self.assertIn("- Also changed: [[T10]], [[T11]]\n", daily)
 
     def test_summary_agent_gets_each_issue_joined_with_its_state_and_changes(self):
         w = World()
         w.issue(extra="threads:\n  - mail:t1\nexit_criteria: patch merged\n")
         w.write("Issues/Zclosed.md", "---\ntitle: Old one\nstatus: closed\n---\n\n## Memo\n")
-        w.reply("track", track([fact("m1")], "- blocked on vendor", links=[{"unit": "mail:t3", "via": "anchor", "reason": "ABC-1"}],
-                               waiting_on_me=2))
+        w.reply("track", track([fact("m1")], "- blocked on vendor", waiting_on_me=2, links=[{"unit": "mail:t3", "via": "anchor", "title": "BSP-1 log"}]))
         w.run(9)
         args = w.calls("summary")[0]["args"]
         self.assertEqual(args.get("issues"), [{
-            "id": ISS, "title": "SMMU fault", "status": "active", "quiet_days": "1", "blocked_days": "",
-            "waiting_on_me": "2", "waiting_on_others": "0", "due_in_days": "", "exit_criteria": "patch merged",
-            "current_state": "- blocked on vendor", "changes_today": ["[status] reproduced after resume", "new link: mail:t3"],
+            "id": ISS, "title": "SMMU fault", "status": "active", "waiting_on_me": "2", "due_in_days": "", "exit_criteria": "patch merged",
+            "current_state": "- blocked on vendor", "changes_today": ["[status] reproduced after resume"],
         }])
-        for gone in ("changes", "metrics", "recent_summaries", "incomplete", "incomplete_label"):
-            self.assertNotIn(gone, args)
+
+    def test_summary_agent_also_gets_issues_closed_today(self):
+        w = self.w
+        w.reply("track", track([fact("m1", "fix merged")], close={"met": True, "reason": "fix merged"}))
+        w.reply("summary", summary((ISS, "ghost act"), changes=[(ISS, "The fix is in.")]))
+        w.run(9)
+        row = w.calls("summary")[0]["args"]["issues"][0]
+        self.assertEqual((row["status"], row["changes_today"]), ("closed", ["closed: fix merged", "[status] fix merged"]))
+        self.assertIn("## Do today\nNone\n\n## What changed\n- [[SMMU]] (closed): The fix is in.\n", w.daily(9))
+
+    def test_news_after_the_summary_is_added_below_it(self):
+        w = self.w
+        w.reply("track", track([fact("m1", "morning news")]), track([fact("m2", "noon news")]))
+        w.reply("summary", summary(changes=[(ISS, "It was reproduced.")]))
+        w.run(9)
+        w.run(9, "--refresh", ISS, hour=12)
+        self.assertIn("- [[SMMU]]: It was reproduced.\n  - noon news", w.daily(9))
+        self.assertNotIn("morning news", w.daily(9))
+
+    def test_detaching_a_thread_drops_the_sentence_that_told_of_it(self):
+        w = self.w
+        w.reply("track", track([fact("m1", "kept"), fact("m7", "wrong", unit="mail:t3")], links=[{"unit": "mail:t3", "via": "anchor"}]), track())
+        w.reply("summary", summary(changes=[(ISS, "Something wrong happened.")]))
+        w.run(9)
+        self.assertEqual(w.cli("edit", ISS, stdin=json.dumps({"threads_remove": ["mail:t3"]}), day=9), 0, w.err)
+        self.assertNotIn("wrong", w.daily(9))
+        self.assertIn("- [[SMMU]]\n  - kept", w.daily(9))
 
     def test_daily_note_is_stamped_even_without_note_frontmatter(self):
         w = World(front="")
@@ -717,9 +763,9 @@ class ResilienceTest(unittest.TestCase):
         w.write("Issues/broken.md", "no frontmatter here")
         w.write("Issues/odd.md", "---\ntitle: x\nstatus: banana\n---\n")
         self.assertEqual(w.run(9), 0)
-        self.assertIn("Issues/broken.md: skipped", w.daily(9))
-        self.assertIn("unknown status 'banana'", w.daily(9))
-        self.assertIn("### [[SMMU]]", w.daily(9) + "### [[SMMU]]")
+        self.assertIn("- Issues/broken.md was skipped: check its frontmatter, status and id.", w.daily(9))
+        self.assertIn("- Issues/odd.md was skipped", w.daily(9))
+        self.assertIn("unknown status 'banana'", w.out)
 
     def test_long_gap_is_split_into_chunks(self):
         w = World(chunk_hours=48)
@@ -739,7 +785,7 @@ class ResilienceTest(unittest.TestCase):
         w.run(9)
         self.assertTrue(w.calls("track")[0]["args"]["user_instructions"].startswith("Ignore bot alerts."))
         self.assertEqual(len(w.calls("track")[0]["args"]["user_instructions"]), 2000)
-        self.assertIn("truncated", w.daily(9))
+        self.assertIn("Only the first 2000 characters of Instructions.md were read.", w.daily(9))
 
 
 class ReviewRegressionTest(unittest.TestCase):
@@ -751,8 +797,9 @@ class ReviewRegressionTest(unittest.TestCase):
         w = self.w
         w.run(9)
         w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("last_event:", "last_event: 2026/12/01").replace("next_due:", "next_due: 2026-12-20T10:00"))
+        w.reply("summary", summary((ISS, "Answer Kim.")))
         self.assertEqual(w.run(10), 0, w.out)
-        self.assertIn("[[SMMU]]", w.daily(10))
+        self.assertIn("1. Answer Kim. — [[SMMU]] (10 days left)", w.daily(10))
 
     def test_out_of_range_times_are_dropped_not_fatal(self):
         w = self.w
@@ -834,30 +881,33 @@ class ContextLinkTest(unittest.TestCase):
         self.w = World()
         self.w.issue(extra="threads:\n  - mail:t1\n")
 
-    def test_reported_urls_link_every_mention(self):
+    def test_threads_are_shown_by_title_and_linked_when_an_address_is_known(self):
         w = self.w
-        w.reply("discover", {"active_units": [], "covered": ["mail"], "new_issues": [{"title": "Boot", "units": ["mail:c1"]}, {"title": "Late", "units": ["mail:c2"]}],
-                             "requests": [{"unit": "mail:u1", "title": "please review", "ts": "2026-12-08T10:00:00+09:00"}],
+        w.reply("discover", {"active_units": [{"unit": "mail:t1", "title": "Re: SMMU [urgent"}], "covered": ["mail"],
+                             "new_issues": [{"title": "Boot", "units": ["mail:c1"]}, {"title": "Late", "units": ["mail:c2"]}],
+                             "requests": [{"unit": "mail:u1", "title": "Kim asks for a review", "ts": "2026-12-08T10:00:00+09:00"}],
                              "urls": [{"ref": "mail:u1", "url": "https://tix.example/u1"}, {"ref": "mail:c2", "url": "https://tix.example/c2"}]})
-        w.reply("track", track([fact("m7", "anchor hit", unit="mail:t3")], links=[{"unit": "mail:t3", "via": "anchor", "reason": "ABC-1"}],
-                               urls=[{"ref": "mail:t1", "url": "https://tix.example/t1"},
+        w.reply("track", track([fact("m7", "anchor hit", unit="mail:t3")],
+                               links=[{"unit": "mail:t3", "via": "anchor", "title": "BSP-1 log"}, {"unit": "mail:t4", "via": "anchor"}],
+                               anchors=[{"anchor": "BSP-1"}],
+                               urls=[{"ref": "mail:t1", "url": "https://tix.example/t1"}, {"ref": "BSP-1", "url": "https://tix.example/BSP-1"},
                                      {"ref": "mail:t3", "url": "https://tix.example/t3?a=1&b=%20"}]), track())
-        w.reply("summary", summary((ISS, "Reply on mail:t1 and mail:t10, not on mail:t1x."), watch=[((ISS,), "iss-20261209-01 hangs on mail:t1.")]))
+        w.reply("summary", summary((ISS, "Reply on mail:t1 and mail:t10, see BSP-1."), changes=[(ISS, "iss-20261209-01 moved on mail:t4.")]))
         w.run(9)
         daily = w.daily(9)
-        self.assertIn("newly linked: [`mail:t3`](https://tix.example/t3?a=1&b=%20)", daily)
-        self.assertIn("please review ([`mail:u1`](https://tix.example/u1))", daily)
-        self.assertIn("Not tracked: Late ([`mail:c2`](https://tix.example/c2))", daily)
-        self.assertIn("1. Reply on [`mail:t1`](https://tix.example/t1) and mail:t10, not on mail:t1x. — [[SMMU]]", daily)
-        self.assertIn("- [[SMMU]] hangs on [`mail:t1`](https://tix.example/t1). — [[SMMU]]", daily)
-        self.assertIn("mail:t1", w.calls("summary")[0]["args"]["linkable"])
+        self.assertIn("1. Reply on [Re: SMMU (urgent](https://tix.example/t1) and mail:t10, see [BSP-1](https://tix.example/BSP-1). — [[SMMU]]", daily)
+        self.assertIn("2. Kim asks for a review ([source](https://tix.example/u1))", daily)
+        self.assertIn("- [[SMMU]]: [[SMMU]] moved on mail thread. Linked: [BSP-1 log](https://tix.example/t3?a=1&b=%20), mail thread\n", daily)
+        self.assertIn("- Seen but not tracked: [Late](https://tix.example/c2)\n", daily)
+        self.assertNotIn("mail:t1]", daily)
+        self.assertEqual(w.calls("summary")[0]["args"]["linkable"], ["BSP-1", "mail:c1", "mail:t1", "mail:t3", "mail:t4"])
 
     def test_unit_url_stands_in_for_a_missing_message_link(self):
         w = World(link="")
         w.issue(extra="threads:\n  - mail:t1\n")
         w.reply("track", track([fact("m1")], urls=[{"ref": "mail:t1", "url": "https://tix.example/t1"}]))
         w.run(9)
-        self.assertIn("reproduced after resume ([source](https://tix.example/t1)) <!--ref:", w.note("Issues/SMMU.md"))
+        self.assertIn("- reproduced after resume ([source](https://tix.example/t1)) <!--ref:", w.note("Issues/SMMU.md"))
 
     def test_url_is_remembered_across_runs(self):
         w = self.w
@@ -865,7 +915,7 @@ class ContextLinkTest(unittest.TestCase):
         w.run(9)
         w.reply("summary", summary((ISS, "Reply on mail:t1.")))
         w.run(10)
-        self.assertIn("1. Reply on [`mail:t1`](https://tix.example/t1). — [[SMMU]]", w.daily(10))
+        self.assertIn("1. Reply on [mail thread](https://tix.example/t1). — [[SMMU]]", w.daily(10))
 
     def test_unsafe_urls_and_refs_are_dropped(self):
         w = self.w
@@ -876,7 +926,7 @@ class ContextLinkTest(unittest.TestCase):
                                + [{"ref": "mail:t1](https://e.example)", "url": "https://e.example/ok"}]))
         w.run(9)
         self.assertNotIn("e.example", w.daily(9))
-        self.assertIn("newly linked: `mail:t3`", w.daily(9))
+        self.assertIn("Linked: mail thread\n", w.daily(9))
         self.assertNotIn("e.example", json.dumps(w.state()))
 
 
@@ -915,7 +965,7 @@ class UserEditTest(unittest.TestCase):
         w = self.w
         w.reply("track", track([fact("m1")]))
         w.run(10, "--refresh", "iss-20261209-01")
-        self.edit("- [status] reproduced", "- ~~[status] reproduced~~")
+        self.edit("- reproduced", "- ~~reproduced~~")
         w.run(11)
         self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
         self.edit("exit_criteria:", "exit_criteria: patch merged")
@@ -989,8 +1039,7 @@ class UserEditTest(unittest.TestCase):
         w.reply("discover", NO_DISCOVERY)
         w.run(10)
         self.assertEqual(len(w.calls("track")), 1)
-        self.assertNotIn("before the update", w.daily(10))
-
+        
     def drop_baseline_of(self, w):
         state = w.state()
         for rec in state["issues"].values():
@@ -1002,7 +1051,7 @@ class UserEditTest(unittest.TestCase):
         w.reply("track", track([fact("m1")]))
         w.run(10, "--refresh", "iss-20261209-01")
         self.edit("mine", "")
-        self.edit("- [status] reproduced", "- ~~[status] reproduced~~")
+        self.edit("- reproduced", "- ~~reproduced~~")
         self.drop_baseline()
         w.run(11)
         self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
@@ -1075,7 +1124,9 @@ class EditCommandTest(unittest.TestCase):
         self.assertIn("due: 2026-12-15", note)
         self.assertIn("next_due: 2026-12-20", note)
         self.assertEqual(w.calls("track")[-1]["args"]["issue"]["due"], "2026-12-15")
-        self.assertIn("| [[SMMU]] | active | 2 |  | 0 | 0 | 5 |", w.daily(10))
+        w.reply("summary", summary((ISS, "Answer Kim.")))
+        w.run(10)
+        self.assertIn("(5 days left)", w.daily(10))
         self.assertEqual(json.loads((w.cli("issues", self.ID), w.out)[1])["due"], "2026-12-15")
 
     def test_edit_tracks_only_its_issue_and_leaves_other_edits_for_later(self):
@@ -1120,8 +1171,10 @@ class EditCommandTest(unittest.TestCase):
         w.reply("track", track(next_due="2026-12-13"))
         w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("due:", "due: soon", 1) if "\ndue:" in w.note("Issues/SMMU.md")
                 else w.note("Issues/SMMU.md").replace("next_due:", "due: soon\nnext_due:"))
-        w.run(10, "--refresh", self.ID)
-        self.assertIn("| [[SMMU]] | active | 2 |  | 0 | 0 | 3 |", w.daily(10))
+        w.reply("summary", summary((ISS, "Answer Kim.")))
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]})
+        w.run(10)
+        self.assertIn("(3 days left)", w.daily(10))
 
     def test_paused_issue_edited_by_hand_keeps_its_flag_through_an_edit(self):
         w = self.w
@@ -1212,7 +1265,9 @@ class FallbackRunTest(unittest.TestCase):
         w.run(9)
         argv = w.calls("summary")[0]["argv"]
         self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
-        self.assertIn("model opus -> sonnet for the rest of this run", w.daily(9))
+        self.assertIn("model opus -> sonnet for the rest of this run", w.out)
+        self.assertNotIn("sonnet", w.daily(9))
+        self.assertIn("model opus -> sonnet", (w.home / "log" / "2026-12-09.log").read_text())
 
 
 class GuideNoteTest(unittest.TestCase):
@@ -1226,7 +1281,7 @@ class GuideNoteTest(unittest.TestCase):
         self.assertIn(f"guide_version: {__version__}", guide)
         self.assertIn("modified: 2026-12-09 06:30", guide)
         self.assertIn("/issue-tracker:update", guide)
-        self.assertIn(f"Guide.md: written for version {__version__}", w.daily(9))
+        self.assertIn(f"Guide.md: written for version {__version__}", w.out)
         w.write("Guide.md", guide + "\nmy own line\n")
         w.run(10)
         self.assertIn("my own line", w.note("Guide.md"))
@@ -1246,15 +1301,14 @@ class GuideNoteTest(unittest.TestCase):
             w.write("Guide.md", mine)
             w.run(day)
             self.assertEqual(w.note("Guide.md"), mine)
-        self.assertIn("Guide.md: a note of yours has this name", w.daily(9))
+        self.assertIn("Guide.md is a note of yours, so the usage guide was not written.", w.daily(9))
         self.assertNotIn("Guide.md", w.daily(10))
         (w.vault / "Tracker" / "Guide.md").unlink()
         w.run(10)
         self.assertIn(f"guide_version: {__version__}", w.note("Guide.md"))
 
     def test_guides_name_every_section_the_user_sees(self):
-        keys = ("state", "timeline", "closing", "memo", "summary", "actions", "watch", "metrics", "changes", "untracked",
-                "ops", "instructions")
+        keys = ("state", "timeline", "closing", "memo", "actions", "changes", "untracked", "problems", "instructions")
         for lang, labels in LABELS.items():
             text = (Path(__file__).parent.parent / "scripts" / "tracker" / "templates" / f"guide.{lang}.md").read_text()
             for key in keys:
@@ -1351,7 +1405,7 @@ class AgentVaultRunTest(unittest.TestCase):
         w.reply("track", track([fact("m1")]))
         self.assertEqual(w.run(9), 0, w.out)
         self.assertIn("m1 status-->", w.note("Issues/SMMU.md"))
-        self.assertIn("### [[SMMU]]", w.daily(9))
+        self.assertIn("- [[SMMU]]\n  - reproduced", w.daily(9))
         ops = [c["args"]["op"] for c in w.calls("vault")]
         self.assertEqual(ops[:2], ["list", "read"])
         self.assertNotIn("mcp__mail__search", w.calls("vault")[0]["argv"])
