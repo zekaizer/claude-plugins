@@ -651,8 +651,7 @@ class Runner:
             except AgentError as e:
                 self.ops.append(f"discovery: the second ask failed: {e}")
             else:
-                for key in ("new_issues", "link_hints", "requests", "urls"):
-                    out[key] = out.get(key, []) + more.get(key, [])
+                self._add_unreported(out, more, set(unreported))
         self.record_urls(out.get("urls", []))
         for row in out["active_units"]:
             self.record_title(row["unit"], row.get("title", ""))
@@ -674,6 +673,23 @@ class Runner:
         for name in out["covered"]:
             if name in spans and saved:
                 self.state.set_last_ok("discover", name, min(spans[name][1], self.fresh[name]))
+
+    @staticmethod
+    def _add_unreported(out, more, asked):
+        """Add what the second answer says of the units asked about. It may tell the whole period again, worded anew."""
+        for c in more["new_issues"]:
+            if not asked & set(c["units"]):
+                continue
+            same = next((f for f in out["new_issues"] if set(f["units"]) & set(c["units"])
+                         and set(f.get("messages", [])) & set(c.get("messages", []))), None)
+            if same:
+                for key in ("units", "messages", "anchors"):
+                    same[key] = list(dict.fromkeys(same.get(key, []) + c.get(key, [])))
+            else:
+                out["new_issues"].append(c)
+        for key in ("link_hints", "requests"):
+            out[key] = out.get(key, []) + [r for r in more.get(key, []) if r["unit"] in asked]
+        out["urls"] = out.get("urls", []) + more.get("urls", [])
 
     def _unreported(self, out):
         """Units discovery judged to matter without saying where they belong."""

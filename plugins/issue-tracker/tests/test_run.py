@@ -1503,6 +1503,21 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(w.calls("discover")[2]["args"].get("unreported"), ["mail:r1"])
         self.assertEqual(self.stems(), ["Copy", "Crash"])
 
+    def test_a_second_answer_that_repeats_the_first_opens_nothing_twice(self):
+        w = self.w
+        left_out = {"unit": "mail:t2", "about": "", "verdict": "known"}
+        first = self.found(self.issue("Crash", "m1", "m2"), requests=[self.request("m7", "Kim wants the log")])
+        first["active_units"].append(left_out)
+        w.reply("discover", first, self.found(
+            self.issue("Crash again", "m1", "m2", "m3"),
+            self.issue("Crash with its ticket", "m2", "m4", units=["mail:r1", "mail:t2"]),
+            requests=[self.request("m8", "Kim asks for the log")]))
+        w.run(9)
+        self.assertEqual(w.calls("discover")[1]["args"]["unreported"], ["mail:t2"])
+        self.assertEqual(self.stems(), ["Crash"])
+        self.assertIn("- mail:t2", w.note("Issues/Crash.md"))
+        self.assertEqual([r["title"] for r in w.state()["requests"].values()], ["Kim wants the log"])
+
     def test_rooms_must_be_true_or_false(self):
         cfg = self.w.home / "config.toml"
         cfg.write_text(cfg.read_text().replace("rooms = true", 'rooms = "yes"'))
