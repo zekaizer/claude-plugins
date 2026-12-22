@@ -568,6 +568,7 @@ class UpgradeTest(unittest.TestCase):
         self.assertFalse((w.vault / "Tracker" / "Issues" / "Waiting.md").exists())
         self.assertFalse(w.state().get("proposals"))
         self.assertNotIn("[ ]", w.daily(10))
+        self.assertIn("- [[Yes]] (new)", w.daily(10))
 
     def test_an_old_refusal_does_not_undo_what_the_user_attached_since(self):
         w = self.w

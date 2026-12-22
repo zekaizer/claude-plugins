@@ -345,7 +345,12 @@ class Runner:
 
     def _apply_old_answer(self, issue, kind, target, yes, applied):
         if kind == "candidate" and not applied and issue.status in ("active", "expired"):
-            self.set_status(issue, "active" if yes else "dropped")
+            if yes:
+                issue.note.set("status", "active")
+                self.state.issue(issue.id)["status"] = "active"
+                self.log_event(issue, "new")
+            else:
+                self.set_status(issue, "dropped")
         elif kind in ("link", "anchor") and not yes:
             if target not in issue.note.get_list("threads") + issue.note.get_list("anchors"):
                 self.reject(issue, target)
