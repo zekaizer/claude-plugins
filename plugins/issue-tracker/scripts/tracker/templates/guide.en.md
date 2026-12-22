@@ -8,14 +8,15 @@ At a set time (weekday mornings by default) the tracker reads your mail, chat an
 
 | Section | What it holds |
 |---|---|
-| Do today | Open requests to you and what you promised, most urgent first, with the days left when there is a deadline. A one-off request that is no issue shows up once |
-| What changed | What is different per issue since the last note. An issue the tracker created, closed or reopened is marked next to its name, and threads it grouped follow `Linked`. `Seen but not tracked` names what fell outside the daily cap |
+| Do today | Open requests to you and what you promised: up to five, what matters most for your work first, with the reason in brackets. The rest is named under the folded `Also to do`. A one-off request that is no issue shows up once |
+| What changed | Up to five changes that touch your work since the last note, and issues whose deadline comes before the next one. The rest is named under the folded `Also changed`. An issue the tracker created, closed or reopened is marked next to its name, and threads it grouped follow `Linked`. `Seen but not tracked` names what fell outside the daily cap |
 | Not completed | A source that could not be reached or an issue that could not be read. The section is absent when there is nothing. Run `/issue-tracker:doctor` if a problem repeats |
 
 Where an ongoing issue stands is in the `Current state` of its note; open it when you need it. Tickets and threads are shown as links when the tracker knows their address.
 
 ## What the tracker does by itself
 
+- It judges your part in each issue (`role`) and what is at stake for the work (`impact`) and orders the note by them. Ordinary progress you are only copied on is not tracked.
 - It makes an issue of anything you have a part in that takes more than a day. There is a daily cap; what falls outside it is found again when it gets new messages.
 - It groups threads and tickets about the same problem into that issue.
 - It closes issues that are finished, and issues that have been quiet for long (14 days by default) with no answer owed by you and no deadline ahead. It reopens them when they move again.
@@ -29,6 +30,7 @@ A correction is final; the tracker does not undo it.
 | It is not an issue | `status: dropped` | Never created or reopened again |
 | A thread does not belong | Remove it from `threads` | The lines that came from it go, and it is not linked again |
 | A ticket key does not belong | Remove it from `anchors` | It is not added again |
+| It matters but ranks low, or the other way round | Add a line to the memo ("this is my decision") | Judged again with the memo at the next tracking. For a whole kind of matter, write it in `Instructions.md` |
 | Closed but not finished | `status: active` | Not closed on the tracker's judgment again, only by you or after a long silence |
 
 You can also just tell `/issue-tracker:update`.
@@ -62,7 +64,7 @@ You can also edit the note yourself. For a tracked (`active`) issue, a change to
 
 ## Changing how the tracker judges
 
-Write in `Instructions.md` what counts as an issue, whose requests come first and how the summary should read. The next run follows it.
+Write in `Instructions.md` what counts as an issue, which people and projects matter most and how the summary should read. The next run follows it.
 
 ## Skills
 

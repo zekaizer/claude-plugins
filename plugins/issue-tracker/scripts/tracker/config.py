@@ -26,8 +26,9 @@ LABELS = {
         "instructions": "지침.md", "guide_note": "사용법.md", "source": "원문", "none": "없음", "daily_title": "이슈 트래커",
         "actions": "오늘 할 일", "changes": "바뀐 것", "problems": "처리하지 못한 것",
         "due_in": "{}일 남음", "due_today": "오늘까지", "due_late": "{}일 지남",
-        "linked": "함께 묶은 것: {}", "thread": "{} 스레드", "also": "그 밖에 바뀐 이슈", "untracked": "보았지만 추적하지 않는 것",
+        "linked": "함께 묶은 것: {}", "thread": "{} 스레드", "also": "그 밖에 바뀐 것 {}건", "also_do": "그 밖에 할 일 {}건", "more": "외 {}건", "untracked": "보았지만 추적하지 않는 것",
         "e_new": "새 이슈", "e_closed": "종료", "e_reopened": "재개", "e_paused": "일시 중지", "e_dropped": "추적 안 함", "e_expired": "보류",
+        "why": {"schedule": "일정 위험", "fault": "장애·재발", "blocking": "다른 사람의 일이 막힘", "direction": "방향 결정", "favored": "지침에서 우선"},
         "idle": "{days}일 동안 새 소식이 없음", "language_name": "Korean",
         "style": 'Call the user "나", never "사용자" and never by account name or address. End every sentence in the plain style (-다), including what the user has to do ("김도윤에게 로그를 보낸다").',
         "n_no_providers": "읽을 메시지 출처가 없습니다. `/issue-tracker:setup`으로 추가하세요.",
@@ -48,8 +49,9 @@ LABELS = {
         "instructions": "Instructions.md", "guide_note": "Guide.md", "source": "source", "none": "None", "daily_title": "Issue tracker",
         "actions": "Do today", "changes": "What changed", "problems": "Not completed",
         "due_in": "{} days left", "due_today": "due today", "due_late": "{} days late",
-        "linked": "Linked: {}", "thread": "{} thread", "also": "Also changed", "untracked": "Seen but not tracked",
+        "linked": "Linked: {}", "thread": "{} thread", "also": "Also changed ({})", "also_do": "Also to do ({})", "more": "and {} more", "untracked": "Seen but not tracked",
         "e_new": "new", "e_closed": "closed", "e_reopened": "reopened", "e_paused": "paused", "e_dropped": "dropped", "e_expired": "set aside",
+        "why": {"schedule": "schedule at risk", "fault": "fault or recurrence", "blocking": "others are blocked", "direction": "direction to decide", "favored": "named in your instructions"},
         "idle": "no news for {days} days", "language_name": "English",
         "style": 'Call the user "you", never "the user" and never by account name or address. Tell what the user has to do as an instruction ("Send Kim the log").',
         "n_no_providers": "There is no message source to read. Add one with `/issue-tracker:setup`.",
@@ -68,6 +70,7 @@ LABELS = {
 }
 
 STATUSES = ("active", "paused", "closed", "dropped", "expired", "candidate")  # candidate: only in notes from versions that asked
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # in date.weekday() order
 CAPABILITIES = ("freshness", "search", "thread", "list_active")
 
 

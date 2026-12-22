@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from . import __version__, daily, schemas
 from .agent import AgentError
-from .config import STATUSES
+from .config import DAYS, STATUSES
 from .notes import Note, sanitize_block, sanitize_line
 from .state import State, parse_decisions, windows
 from .vault import VaultError
@@ -23,11 +23,10 @@ _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add",
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
-_MAX_ACTIONS = 5  # the cap prompts/summary.md states
 _MAX_REQUESTS = 5
 _FRONT_KEYS = (
     "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
-    "blocked_since", "waiting_on_me", "waiting_on_others", "due", "next_due",
+    "role", "impact", "favored", "blocked_since", "waiting_on_me", "waiting_on_others", "due", "next_due",
 )
 
 
@@ -401,7 +400,15 @@ class Runner:
             self.state.log_change(self.today, issue.id, "links", unit)
         self.targets.add(issue.id)
 
-    def create_issue(self, title, units, anchors, summary):
+    def judge(self, issue, row):
+        """Take the agent's judgment of the user's part and the stakes; what it leaves out or misspells stays as it was."""
+        for key, known in (("role", schemas.ROLES), ("impact", schemas.IMPACTS)):
+            if row.get(key) in known:
+                issue.note.set(key, row[key])
+        if isinstance(row.get("favored"), bool):
+            issue.note.set("favored", "true" if row["favored"] else "")
+
+    def create_issue(self, title, units, anchors, summary, judgment=None):
         title = sanitize_line(title)[:120] or "issue"
         stem = file_stem(title)
         iid = self._next_id()
@@ -421,6 +428,7 @@ class Runner:
         if summary:
             note.set_section(self.L["state"], sanitize_block(summary))
         issue = Issue(f"Issues/{stem}.md", note, "")
+        self.judge(issue, judgment or {})
         if not self.save(issue):
             return None
         self.issues[iid] = issue
@@ -660,7 +668,7 @@ class Runner:
         """Track what discovery found, most important first, up to the daily cap. Returns False when a note could not be written."""
         day, saved = self.state.day(self.today), True
         keywords = [k.lower() for k in self.cfg["exclude"]["keywords"]]
-        for c in found:
+        for c in sorted(found, key=lambda c: -daily.weight(c.get("role"), c.get("impact"), c.get("favored"))):
             units = [u for u in dict.fromkeys(c["units"]) if self.valid_unit(u)]
             title = sanitize_line(c["title"])
             anchors = [a for a in map(sanitize_line, c.get("anchors", [])) if _is_anchor(a)]
@@ -675,12 +683,16 @@ class Runner:
                     if u not in owner and self._linkable(known, u):
                         self.link(known, u)
                 saved &= self.save(known)
-            elif not known and day.get("_created", 0) < self.lim["new_issue_cap"]:
-                if self.create_issue(title, units, anchors, c.get("summary", "")):
+            elif known:
+                continue
+            elif c.get("role") == "informed" and daily.is_minor("informed", c.get("impact"), c.get("favored")):
+                self.ops.append(f"not tracked, little to do with the user: {title}")
+            elif day.get("_created", 0) < self.lim["new_issue_cap"]:
+                if self.create_issue(title, units, anchors, c.get("summary", ""), c):
                     day["_created"] = day.get("_created", 0) + 1
                 else:
                     saved = False
-            elif not known and units[0] not in [r["unit"] for r in day.get("_untracked", [])]:
+            elif units[0] not in [r["unit"] for r in day.get("_untracked", [])]:
                 day.setdefault("_untracked", []).append({"unit": units[0], "title": title})
         return saved
 
@@ -736,7 +748,8 @@ class Runner:
                 "issue": {
                     "id": issue.id, "title": note.get("title"), "exit_criteria": note.get("exit_criteria"), "due": note.get("due"),
                     "next_due": note.get("next_due"), "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
-                    "rejected": note.get_list("rejected"), "current_state": note.section(self.L["state"]).strip(),
+                    "rejected": note.get_list("rejected"), "role": note.get("role"), "impact": note.get("impact"),
+                    "favored": note.get("favored") == "true", "current_state": note.section(self.L["state"]).strip(),
                     "timeline": note.section(self.L["timeline"]).strip()[-8000:],
                     "user_memo": note.section(self.L["memo"]).strip(),
                     "user_edited": bool(rec.get("edited")),
@@ -816,6 +829,7 @@ class Runner:
                 note.set("blocked_since", self.today.isoformat())
         else:
             note.set("blocked_since", "")
+        self.judge(issue, out)
         due = parse_date(out.get("next_due", ""))
         note.set("next_due", due.isoformat() if due else "")
         for a in out.get("anchors", []):
@@ -906,8 +920,9 @@ class Runner:
             kind = line.rsplit("-->", 1)[0].rsplit(" ", 1)[-1]
             return f"[{kind}] " + _SOURCE_LINK_RE.sub("", line[13:].split(" <!--ref:")[0])
         issues, changed = {}, {}
+        headliners = {i.id for i in daily.headliners(self.issues.values(), day, self.today)[0]}
         for i in sorted(self.issues.values(), key=lambda i: i.id):
-            entry = day.get(i.id, {})
+            entry = day.get(i.id, {}) if i.id in headliners else {}
             news = [daily.event(self.L, e) for e in entry.get("events", [])] + [told(l) for l in sorted(entry.get("lines", []))]
             if entry.get("lines"):
                 changed[i.id] = len(entry["lines"])
@@ -943,12 +958,9 @@ class Runner:
         dropped = len(acts) - len(kept_acts) + len(news) - len(kept_news)
         if dropped:
             self.ops.append(f"summary: entries dropped for naming no known issue or saying nothing: {dropped}")
-        rows, dated = [], set()
-        for i, text in kept_acts[:_MAX_ACTIONS]:
-            due = "" if i in dated else daily.due_text(self.L, daily.due_in(self.issues[i].note, self.today))
-            dated.add(i)
-            rows.append(f"{text} — [[{self.issues[i].stem}]]" + (f" ({due})" if due else ""))
-        day["_actions"] = rows
+        day["_acts"] = {}
+        for i, text in kept_acts:
+            day["_acts"][i] = f"{day['_acts'][i]} {text}" if i in day["_acts"] else text
         day["_changes"] = {i: {"text": t, "n": changed[i]} for i, t in kept_news.items()}
 
     def write_guide_note(self):
@@ -981,6 +993,11 @@ class Runner:
             return
         self.ops.append(f"{self.L['guide_note']}: written for version {__version__}")
 
+    def days_covered(self):
+        """Days until the next scheduled note."""
+        days = self.cfg["schedule"]["days"]
+        return next((n for n in range(1, 8) if DAYS[(self.today + timedelta(days=n)).weekday()] in days), 1)
+
     def write_daily(self):
         path = f"Daily/{self.today.isoformat()}.md"
         slow = sorted(self.claude.calls, key=lambda c: -c[1])[:3]
@@ -988,7 +1005,7 @@ class Runner:
         self.ops.append(f"{len(self.claude.calls)} agent calls, {sum(c[1] for c in self.claude.calls):.0f}s total" + "".join(f"; {t} {s:.0f}s" for t, s, _ in slow))
         for o in self.ops:
             self.log(o)
-        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, self.problems, self.unit_md)
+        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, self.problems, self.unit_md, self.days_covered())
         old = self.dailies.get(path, "")
         key = self.cfg["vault"]["modified_key"]
         new_front = self.front() or (key and f"{key}:")

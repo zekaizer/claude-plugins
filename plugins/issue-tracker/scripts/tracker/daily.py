@@ -1,8 +1,13 @@
 """Daily note assembly. Deterministic: same state in, same note out."""
+import re
 from datetime import date
 
-_MAX_CHANGED = 10  # issues told in full; the rest is named on one line
+_MAX_TOLD = 5  # entries told in full per section; the rest is named in a folded callout
+_MAX_NAMED = 10
 _MAX_FACTS = 3
+_ROLE = {"owner": 2, "decider": 2, "asked": 2, "affected": 1, "informed": 0}
+_IMPACT = {"schedule": 2, "fault": 2, "blocking": 2, "direction": 2, "progress": 1, "chore": 0}
+_UNJUDGED = 1  # notes from versions that did not ask for role and impact
 
 
 def _day(value):
@@ -28,49 +33,144 @@ def event(L, e):
     return L[f"e_{e['kind']}"] + (f": {e['why']}" if e["why"] else "")
 
 
-def _change(L, issue, entry, told, unit_md):
+def weight(role, impact, favored):
+    """How much a matter counts for the user's work, 0 to 6."""
+    return _ROLE.get(role, _UNJUDGED) + _IMPACT.get(impact, _UNJUDGED) + 2 * bool(favored)
+
+
+def is_minor(role, impact, favored):
+    """Not worth a sentence: a chore, or ordinary progress the user has little to do with."""
+    return not favored and (impact == "chore" or weight(role, impact, favored) <= 1)
+
+
+def judged(note):
+    """(role, impact, favored) of an issue. One the user opened by hand is favored whatever the agents say."""
+    return note.get("role"), note.get("impact"), note.get("favored") == "true" or note.get("origin") == "manual"
+
+
+def _pressure(days):
+    """A deadline long past counts no more than none, or forgotten issues would hold the top for good."""
+    return 0 if days is None or days < -7 or days > 7 else 2 if days <= 3 else 1
+
+
+def _ranked(issues, today, extra=lambda issue: 0):
+    """Most important first; then the nearer deadline, then the one that moved last."""
+    def key(issue):
+        days = due_in(issue.note, today)
+        return -weight(*judged(issue.note)) - _pressure(days) - extra(issue), not _pressure(days), days or 0
+    recent = sorted(sorted(issues, key=lambda i: i.id), key=lambda i: i.note.get("last_event"), reverse=True)
+    return sorted(recent, key=key)
+
+
+def _has_news(entry):
+    return any(entry.get(k) for k in ("events", "links", "lines"))
+
+
+def _kinds(entry):
+    return {line.rsplit("-->", 1)[0].rsplit(" ", 1)[-1] for line in entry.get("lines", [])}
+
+
+def headliners(issues, day, today):
+    """(told, named): the changed issues that get their own entry, and the ones only named."""
+    changed = _ranked([i for i in issues if _has_news(day.get(i.id, {}))], today,
+                      lambda i: bool(day[i.id].get("events") or _kinds(day[i.id]) & {"decision", "blocker"}))
+    told = [i for i in changed if not is_minor(*judged(i.note))][:_MAX_TOLD]
+    return told, [i for i in changed if i not in told]
+
+
+def _head(issue, marks):
+    marks = ", ".join(m for m in marks if m)
+    return f"[[{issue.stem}]]" + (f" ({marks})" if marks else "")
+
+
+def _event_mark(L, entry):
+    events = entry.get("events", [])
+    return L["e_" + events[-1]["kind"]] if events else ""
+
+
+def _change(L, issue, entry, told, unit_md, due):
     """One issue's news: what the summary agent told, or the recorded facts where it told nothing."""
     events, links = entry.get("events", []), entry.get("links", [])
     # Lines are logged in the order they were recorded; the sentence covers the first told["n"].
     lines = entry.get("lines", [])[told["n"] if told else 0:]
-    if not (events or links or lines or told):
-        return []
-    head = f"- [[{issue.stem}]]" + (f" ({L['e_' + events[-1]['kind']]})" if events else "")
     text = told["text"] if told else events[-1]["why"] if events else ""
     if links and (not events or events[-1]["kind"] != "new"):
         text = f"{text} {L['linked'].format(', '.join(map(unit_md, links)))}".strip()
     facts = [l[11:].split(" <!--ref:")[0] for l in sorted(lines)[-_MAX_FACTS:]]
-    return [head + (f": {text}" if text else "")] + [f"  {f}" for f in facts]
+    return [f"- {_head(issue, [_event_mark(L, entry), due])}" + (f": {text}" if text else "")] + [f"  {f}" for f in facts]
 
 
-def build(L, today, issues, state, problems, unit_md):
-    """Body of the daily note: what to do, what changed, and what could not be done if anything. unit_md renders a thread."""
+def _folded(title, rows):
+    """A callout Obsidian shows closed; other viewers show a quote. Nothing without rows."""
+    return [f"> [!note]- {title}"] + [f"> - {r}" for r in rows] if rows else []
+
+
+def _section(L, title, *blocks):
+    """Blocks are kept apart by a blank line - a callout right below a list would join its last item."""
+    body = "\n\n".join("\n".join(b) for b in blocks if b)
+    return [f"## {title}", body or L["none"], ""]
+
+
+def _actions(L, issues, day, today):
+    """(numbered entries, folded names, issues told). Without an answer from the summary agent the issues speak by name."""
+    acts = day.get("_acts")
+    owed = _ranked([i for i in issues if i.status == "active" and (
+        i.id in (acts or {}) or i.note.get("waiting_on_me") not in ("", "0"))], today)
+
+    def head(issue):
+        favored = L["why"]["favored"] if issue.note.get("favored") == "true" else ""
+        return _head(issue, [L["why"].get(issue.note.get("impact"), ""), favored, due_text(L, due_in(issue.note, today))])
+    told = [i for i in owed if acts is None or i.id in acts][:_MAX_TOLD]
+    rest = [head(i) for i in owed if i not in told]
+    if rest[_MAX_NAMED:]:
+        rest = rest[:_MAX_NAMED] + [L["more"].format(len(rest) - _MAX_NAMED)]
+    named = len(owed) - len(told)
+    return [f"{acts[i.id]} — {head(i)}" if acts else head(i) for i in told], _folded(L["also_do"].format(named), rest), told
+
+
+def _due_now(issues, today, days_covered):
+    """Issues whose deadline falls before the next note."""
+    return [i for i in _ranked([i for i in issues if i.status == "active"], today)
+            if (d := due_in(i.note, today)) is not None and 0 <= d < days_covered]
+
+
+def build(L, today, issues, state, problems, unit_md, days_covered=1):
+    """Body of the daily note: what to do, what changed, and what could not be done if anything.
+
+    unit_md renders a thread; days_covered is how many days pass until the next note.
+    """
     day = state.day(today)
     linked = {u for i in issues for u in i.note.get_list("threads")}
     urls = state.data["urls"]
 
-    acts = list(day.get("_actions", []))
+    acts, more, acted = _actions(L, issues, day, today)
     for r in day.get("_requests", []):
         if r["unit"] not in linked:
             acts.append(r["title"] + (f" ([{L['source']}]({urls[r['unit']]}))" if r["unit"] in urls else ""))
 
-    def urgency(issue):
-        due = due_in(issue.note, today)
-        return issue.note.get("waiting_on_me") in ("", "0"), due is None, due or 0, issue.id
+    told, named = headliners(issues, day, today)
+    due_now = _due_now(issues, today, days_covered)
 
-    told = day.get("_changes", {})
-    news = [(i, _change(L, i, day[i.id], told.get(i.id), unit_md)) for i in sorted(issues, key=urgency) if i.id in day]
-    news = [(i, rows) for i, rows in news if rows]
-    changes = [r for _, rows in news[:_MAX_CHANGED] for r in rows]
-    if news[_MAX_CHANGED:]:
-        changes.append(f"- {L['also']}: " + ", ".join(f"[[{i.stem}]]" for i, _ in news[_MAX_CHANGED:]))
+    def due_mark(issue):
+        return due_text(L, due_in(issue.note, today)) if issue in due_now and issue not in acted else ""
+    changes = []
+    for i in due_now:
+        if i not in told and i not in acted and i not in named:
+            state_line = re.sub(r"^- ", "", i.note.section(L["state"]).strip().split("\n")[0])
+            changes.append(f"- {_head(i, [due_mark(i)])}" + (f": {state_line}" if state_line else ""))
+    for i in told:
+        changes += _change(L, i, day[i.id], day.get("_changes", {}).get(i.id), unit_md, due_mark(i))
+    rest = []
+    for i in named:
+        links = day[i.id].get("links", [])
+        rest.append(_head(i, [_event_mark(L, day[i.id]), due_mark(i)]) + (f": {L['linked'].format(', '.join(map(unit_md, links)))}" if links else ""))
     untracked = [unit_md(r["unit"], r["title"]) for r in day.get("_untracked", []) if r["unit"] not in linked]
     if untracked:
-        changes.append(f"- {L['untracked']}: {', '.join(untracked)}")
+        rest.append(f"{L['untracked']}: {', '.join(untracked)}")
 
     out = [f"# {L['daily_title']} {today.isoformat()}", ""]
-    out += [f"## {L['actions']}"] + ([f"{n}. {t}" for n, t in enumerate(acts, 1)] or [L["none"]]) + [""]
-    out += [f"## {L['changes']}"] + (changes or [L["none"]]) + [""]
+    out += _section(L, L["actions"], [f"{n}. {t}" for n, t in enumerate(acts, 1)], more)
+    out += _section(L, L["changes"], changes, _folded(L["also"].format(len(named) + len(untracked)), rest))
     if problems:
-        out += [f"## {L['problems']}"] + [f"- {p}" for p in problems] + [""]
+        out += _section(L, L["problems"], [f"- {p}" for p in problems])
     return "\n".join(out)

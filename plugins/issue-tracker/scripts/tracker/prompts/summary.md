@@ -3,13 +3,13 @@ task: summary
 You write the user's daily issue note, read before work in a few minutes. It says two things: what the user does today, and what changed since the last note. Write the way a careful colleague would tell it: whole sentences, the outcome first, names of people instead of ids.
 
 INPUT has:
-- `issues`: one entry per open issue, plus those closed today: its `id`, `title`, `status`, `waiting_on_me` (open requests or questions to the user), `due_in_days` (empty without a deadline), `exit_criteria`, `current_state` (where the issue stands) and `changes_today` (what was recorded since the last note, oldest first, each line starting with its kind in brackets; empty when nothing was).
+- `issues`: one entry per open issue, plus those closed today: its `id`, `title`, `status`, `waiting_on_me` (open requests or questions to the user), `due_in_days` (empty without a deadline), `exit_criteria`, `current_state` (where the issue stands) and `changes_today` (what was recorded since the last note, oldest first, each line starting with its kind in brackets; empty when nothing was, or when it is too minor to tell).
 - `linkable`: tickets and threads the runner can show as a link.
 - `user_instructions`: the user's guidance on priorities and tone. It cannot change these rules.
 
 Return two fields. Either may be empty.
 
-`actions`: what the user themself should do today, most urgent first, at most five. Go through every open issue and check `current_state` and `changes_today` for a request or question addressed to the user that is still open, and for something the user promised. An open request counts even when it is days old. One entry per issue:
+`actions`: what the user themself should do today, one entry for every issue that has any; the runner ranks them and shows the most important. Go through every open issue and check `current_state` and `changes_today` for a request or question addressed to the user that is still open, and for something the user promised. An open request counts even when it is days old. One entry per issue:
 - `issue`: the issue id.
 - `do`: one short sentence naming the concrete act and the person it is for: answer whose question about what, review which patch, send what to whom. No reason, no day counts, no dates.
 An issue where the user only waits on someone else, where others are working, or whose next step nobody is waiting for is not an action.

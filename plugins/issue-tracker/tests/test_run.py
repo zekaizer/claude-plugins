@@ -450,7 +450,7 @@ class DiscoveryTest(unittest.TestCase):
         self.assertIn("  - mail:c1", note)
         self.assertIn("  - BT-1", note)
         self.assertEqual(len(w.calls("track")), 1)
-        self.assertIn("- Seen but not tracked: Second\n", w.daily(9))
+        self.assertIn("> - Seen but not tracked: Second\n", w.daily(9))
         w.run(10)
         self.assertEqual(self.stems(), ["Boot hang"])
         self.assertNotIn("Second", w.daily(10))
@@ -519,6 +519,113 @@ class DiscoveryTest(unittest.TestCase):
         w.run(10)
         self.assertIn("  - mail:t8", w.note("Issues/SMMU.md"))
         self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:t8"])
+
+
+class PriorityTest(unittest.TestCase):
+    """The agents judge role and impact; the runner ranks by them, so the same answers always give the same note."""
+
+    def setUp(self):
+        self.w = World()
+        c = self.w.home / "config.toml"
+        c.write_text(c.read_text().replace("new_issue_cap = 1", "new_issue_cap = 20"))
+
+    def find(self, *issues):
+        """issues: (title, role, impact) or (title, role, impact, favored)."""
+        self.w.reply("discover", {**NO_DISCOVERY, "new_issues": [
+            {"title": t, "units": [f"mail:{t}"], "role": r, "impact": i, "favored": bool(f)} for t, r, i, *f in issues]}, NO_DISCOVERY)
+
+    def stems(self):
+        return sorted(p.stem for p in (self.w.vault / "Tracker" / "Issues").iterdir())
+
+    def test_what_neither_involves_the_user_nor_matters_is_not_tracked(self):
+        self.find(("Copied", "informed", "progress"), ("Outage", "informed", "fault"), ("Named", "informed", "progress", True),
+                  ("Mine", "owner", "progress"))
+        self.w.run(9)
+        self.assertEqual(self.stems(), ["Mine", "Named", "Outage"])
+        self.assertNotIn("Copied", self.w.daily(9))
+        self.assertIn("not tracked, little to do with the user: Copied", self.w.out)
+
+    def test_the_cap_keeps_what_matters_most(self):
+        c = self.w.home / "config.toml"
+        c.write_text(c.read_text().replace("new_issue_cap = 20", "new_issue_cap = 1"))
+        self.find(("Minor", "affected", "progress"), ("Major", "owner", "schedule"))
+        self.w.run(9)
+        self.assertEqual(self.stems(), ["Major"])
+        self.assertIn("Seen but not tracked: Minor", self.w.daily(9))
+
+    def test_actions_are_ranked_and_say_why(self):
+        w = self.w
+        self.find(("Ordinary", "asked", "progress"), ("Release", "owner", "schedule"), ("Blocked", "asked", "blocking"))
+        w.reply("track", track(waiting_on_me=1, next_due="2026-12-11"), track(waiting_on_me=1), track(waiting_on_me=1))
+        w.reply("summary", summary(*[(f"iss-20261209-0{n}", f"act {n}") for n in (1, 2, 3)]))
+        w.run(9)
+        body = w.daily(9).split("## Do today\n")[1].split("\n\n")[0].split("\n")
+        self.assertEqual([l.split(" — ")[1] for l in body],
+                         ["[[Release]] (schedule at risk, 2 days left)", "[[Blocked]] (others are blocked)", "[[Ordinary]]"])
+
+    def test_news_that_does_not_touch_the_user_is_only_named(self):
+        w = self.w
+        self.find(("Chore", "asked", "chore"), ("Fault", "affected", "fault"))
+        w.run(9)
+        daily = w.daily(9)
+        self.assertIn("\n- [[Fault]] (new)", daily)
+        self.assertIn("> [!note]- Also changed (1)\n> - [[Chore]] (new)\n", daily)
+
+    def test_summary_agent_tells_only_the_news_that_is_shown(self):
+        w = self.w
+        self.find(("Chore", "asked", "chore"), ("Fault", "affected", "fault"))
+        w.reply("track", track([fact("m1", unit="mail:Chore"), fact("m1", unit="mail:Fault")]))
+        w.run(9)
+        rows = {r["title"]: r["changes_today"] for r in w.calls("summary")[0]["args"]["issues"]}
+        self.assertEqual((rows["Chore"], len(rows["Fault"])), ([], 2))
+
+    def test_tracking_may_change_the_judgment_and_keeps_it_when_silent(self):
+        w = self.w
+        self.find(("Fault", "affected", "progress"))
+        w.reply("track", track(role="owner", impact="fault", favored=True), track(role="boss", impact=""))
+        w.run(9)
+        for day in (9, 10):
+            note = w.note("Issues/Fault.md")
+            self.assertIn("role: owner\nimpact: fault\nfavored: true\n", note)
+            w.run(10, "--refresh", "iss-20261209-01")
+        self.assertEqual({k: w.calls("track")[-1]["args"]["issue"].get(k) for k in ("role", "impact", "favored")},
+                         {"role": "owner", "impact": "fault", "favored": True})
+
+    def test_a_deadline_is_told_on_its_day_even_without_news(self):
+        w = self.w
+        self.find(("Meeting", "decider", "direction"))
+        w.reply("track", track(state="- The board decides on 1.4.\n- Lee has the numbers.", next_due="2026-12-13"))
+        w.run(9)
+        w.run(10)
+        self.assertNotIn("Meeting", w.daily(10))
+        w.run(11)  # Friday: the next note is Monday's
+        self.assertIn("## What changed\n- [[Meeting]] (2 days left): The board decides on 1.4.\n", w.daily(11))
+        w.run(14)
+        self.assertNotIn("Meeting", w.daily(14))
+
+    def test_an_issue_the_user_owes_on_is_named_when_the_summary_fails_or_skips_it(self):
+        w = self.w
+        self.find(("Fault", "asked", "fault"))
+        w.reply("track", track(waiting_on_me=1))
+        w.reply("summary", "FAIL", "FAIL", SUMMARY)
+        w.run(9)
+        self.assertIn("## Do today\n1. [[Fault]] (fault or recurrence)\n", w.daily(9))
+        w.run(10)
+        self.assertIn("## Do today\n> [!note]- Also to do (1)\n> - [[Fault]] (fault or recurrence)\n", w.daily(10))
+
+    def test_forgotten_requests_do_not_push_new_ones_out_or_grow_the_note(self):
+        w = self.w
+        self.find(*[(f"Old{n:02d}", "asked", "progress") for n in range(16)])
+        w.reply("track", track(waiting_on_me=1))
+        w.run(9)
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": "Fresh", "units": ["mail:f"], "role": "asked", "impact": "progress"}]})
+        w.reply("track", track([fact("m1", unit="mail:f", ts="2026-12-29T10:00:00+09:00")], waiting_on_me=1))
+        w.reply("summary", summary(*[(f"iss-20261209-{n:02d}", "old act") for n in range(1, 17)], ("iss-20261230-01", "new act")))
+        w.run(30)
+        daily = w.daily(30)
+        self.assertIn("1. new act — [[Fresh]]", daily)
+        self.assertIn("> [!note]- Also to do (12)\n", daily)
+        self.assertIn("> - and 2 more\n", daily)
 
 
 class UpgradeTest(unittest.TestCase):
@@ -682,19 +789,20 @@ class ResilienceTest(unittest.TestCase):
             w.reply("track", track([fact("m1", ts="2026-12-01T10:00:00+09:00")], waiting_on_me=1, waiting_on_others=2, next_due=due))
             w.reply("summary", summary((ISS, "Answer Kim."), (ISS, "Send the log.")))
             w.run(9)
-            self.assertIn(f"1. Answer Kim. — [[SMMU]]{shown}\n2. Send the log. — [[SMMU]]\n", w.daily(9))
+            self.assertIn(f"1. Answer Kim. Send the log. — [[SMMU]]{shown}\n", w.daily(9))
 
     def test_long_days_are_capped(self):
         w = World()
         (w.home / "config.toml").write_text((w.home / "config.toml").read_text().replace("new_issue_cap = 1", "new_issue_cap = 20"))
         w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": f"T{n:02d}", "units": [f"mail:c{n}"]} for n in range(12)]})
-        w.reply("summary", summary(*[(ISS, f"act {n}") for n in range(8)]))
+        w.reply("summary", summary(*[(f"iss-20261209-{n:02d}", f"act {n}") for n in range(1, 9)]))
         w.run(9)
         daily = w.daily(9)
-        self.assertIn("5. act 4", daily)
-        self.assertNotIn("act 5", daily)
-        self.assertEqual(daily.count("(new)"), 10)
-        self.assertIn("- Also changed: [[T10]], [[T11]]\n", daily)
+        self.assertIn("5. act 5 — [[T04]]\n\n> [!note]- Also to do (3)\n> - [[T05]]\n> - [[T06]]\n> - [[T07]]\n\n## What changed", daily)
+        self.assertNotIn("act 6", daily)
+        self.assertEqual(daily.count("\n- [["), 5)
+        self.assertIn("\n\n> [!note]- Also changed (7)\n> - [[T05]] (new)\n", daily)
+        self.assertEqual(daily.count("(new)"), 12)
 
     def test_summary_agent_gets_each_issue_joined_with_its_state_and_changes(self):
         w = World()
