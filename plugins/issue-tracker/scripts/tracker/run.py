@@ -240,7 +240,8 @@ class Runner:
             self.problem(f"{self.L['instructions']}: truncated to {cap} chars", "n_instructions", cap, self.L["instructions"])
         self.dailies = {p: texts[p] for p in daily_paths if p in texts}
         self.taken_stems = {PurePosixPath(p).stem for p in issue_paths}
-        self.taken_ids = {m for t in texts.values() for m in re.findall(r"^id:\s*[\"']?(iss-\d{8}-\d{2})", t, re.M)}
+        # The news of an issue whose note is gone is still on record under its id.
+        self.taken_ids = set(self.state.data["issues"]) | {m for t in texts.values() for m in re.findall(r"^id:\s*[\"']?(iss-\d{8}-\d{2})", t, re.M)}
         unknown = False
         for path in issue_paths:
             if path in texts:

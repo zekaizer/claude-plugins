@@ -2105,6 +2105,21 @@ class ReviewRegressionTest(unittest.TestCase):
         self.assertIn("id: iss-20261209-02", w.note("Issues/A mine.md"))
         self.assertNotIn("duplicate", w.daily(9))
 
+    def test_the_id_of_a_deleted_note_is_not_given_to_another_issue(self):
+        w = World()
+        found = [{**NO_DISCOVERY, "new_issues": [{"title": t, "units": [f"mail:{t}"]}]} for t in ("Lunch", "Boot")]
+        w.reply("discover", *found, NO_DISCOVERY)
+        w.reply("track", track([fact("a1", "Kim proposes pizza", unit="mail:Lunch")]), track([fact("b1", "the board hangs", unit="mail:Boot")]))
+        config = w.home / "config.toml"
+        config.write_text(config.read_text().replace("new_issue_cap = 1", "new_issue_cap = 5"))
+        w.run(9)
+        (w.vault / "Tracker/Issues/Lunch.md").unlink()
+        w.issue()
+        w.run(9, hour=11)
+        self.assertEqual([re.search(r"^id: (.*)", w.note(f"Issues/{s}.md"), re.M)[1] for s in ("SMMU", "Boot")], ["iss-20261209-02", "iss-20261209-03"])
+        self.assertIn("the board hangs", w.daily(9))
+        self.assertNotIn("pizza", w.daily(9))
+
     def test_registration_keeps_user_frontmatter_blocks_and_foreign_keys(self):
         w = World()
         w.write("Issues/K.md", "---\ntitle: k\nstatus: active\n담당자: 홍길동\nDue Date: soon\nexit_criteria:\n  - patch merged\n---\n# Appendix kept\n")
