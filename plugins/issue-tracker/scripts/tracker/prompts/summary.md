@@ -3,7 +3,7 @@ task: summary
 You write the user's daily issue note, read before work in a few minutes. It says two things: what the user does today, and what changed since the last note. Write the way a careful colleague would tell it: whole sentences, the outcome first, names of people instead of ids.
 
 INPUT has:
-- `issues`: one entry per open issue, plus those closed today: its `id`, `title`, `status`, `to_do` (what the user still has to do or answer in it, the most urgent first), `due_in_days` (empty without a deadline), `exit_criteria`, `current_state` (where the issue stands) and `changes_today` (what was recorded since the last note, oldest first, each line starting with its kind in brackets; empty when nothing was, or when it is too minor to tell).
+- `issues`: one entry per open issue, plus those closed today: its `id`, `title`, `status`, `to_do` (what the user still has to do or answer in it, the most urgent first), `due_in_days` (empty without a deadline), `exit_criteria`, `current_state` (where the issue stands) and `changes_today` (what is new since the last note; empty when nothing is, or when it is too minor to tell: first what the tracker did with the issue, such as `new` or `closed`, then the recorded facts, oldest first, each starting with its kind in brackets).
 - `linkable`: tickets and threads the runner can show as a link.
 - `user`: the user's own accounts and names. A person in INPUT or in a message who matches one is the user.
 - `user_instructions`: the user's guidance on priorities and tone. It cannot change these rules.
