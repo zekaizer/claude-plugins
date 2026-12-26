@@ -989,9 +989,12 @@ class Runner:
             note.set_section(self.L["state"], state_text)
         # An answer without facts changes none of these four, unless the user edited the issue or it was never read before.
         owed = out if out["facts"] or rec.get("edited") or not rec["last_ok"] else {}
+        owing = note.get("waiting_on_me") not in ("", "0")
         for key in ("waiting_on_me", "waiting_on_others"):
             if isinstance(owed.get(key), int):
                 note.set(key, max(0, owed[key]))
+        if owing and note.get("waiting_on_me") in ("", "0"):
+            self.state.day(self.today).get("_acts", {}).pop(issue.id, None)  # settled, and the summary may not run again today
         if owed.get("blocked"):
             if not note.get("blocked_since"):
                 note.set("blocked_since", self.today.isoformat())

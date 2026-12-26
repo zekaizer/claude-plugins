@@ -2504,6 +2504,87 @@ class FactOrderTest(unittest.TestCase):
         self.assertEqual(self.told(), ["b: old", "z: old", "x: morning", "y: noon"])
 
 
+class SettledTodoTest(unittest.TestCase):
+    """What the user settled leaves today's note, though only a full run writes its sentences anew."""
+
+    def setUp(self):
+        self.w = w = World()
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.issue("Other", extra="threads:\n  - mail:o1\n")
+        w.reply("track", track([fact("m1", "Kim asks for the log", "request")], waiting_on_me=1))
+        w.reply("summary", summary(("iss-20261209-01", "Send Lee the plan."), ("iss-20261209-02", "Send Kim the log.")))
+        w.run(9)
+        self.id = re.search(r"^id: (\S+)", w.note("Issues/SMMU.md"), re.M)[1]
+        self.assertEqual(sorted(l[3:] for l in self.todo()), ["Send Kim the log. — [[SMMU]]", "Send Lee the plan. — [[Other]]"])
+        w.reply("track", track(waiting_on_me=0))
+
+    def todo(self):
+        return re.findall(r"^\d\. .*", self.w.daily(9), re.M)
+
+    def by_hand(self, old, new):
+        note = self.w.note("Issues/SMMU.md")
+        assert old in note, note
+        self.w.write("Issues/SMMU.md", note.replace(old, new))
+
+    def edit(self, **patch):
+        self.assertEqual(self.w.cli("edit", self.id, stdin=json.dumps(patch), day=9), 0, self.w.err)
+
+    def test_told_through_the_update_skill(self):
+        self.edit(memo_add=["I sent Kim the log"])
+        self.assertEqual(self.todo(), ["1. Send Lee the plan. — [[Other]]"])
+
+    def test_written_in_the_note_and_refreshed(self):
+        self.by_hand("mine", "I sent Kim the log")
+        self.w.run(9, "--refresh", hour=12)
+        self.assertEqual(self.todo(), ["1. Send Lee the plan. — [[Other]]"])
+
+    def test_read_from_a_message_by_a_refresh(self):
+        self.w.reply("track", track([fact("m2", "you sent the log")], waiting_on_me=0))
+        self.w.run(9, "--refresh", self.id, hour=12)
+        self.assertEqual(self.todo(), ["1. Send Lee the plan. — [[Other]]"])
+
+    def test_read_by_a_second_run_whose_summary_fails(self):
+        w = self.w
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]})
+        w.reply("track", track([fact("m2", "you sent the log")], waiting_on_me=0))
+        w.reply("summary", "FAIL")
+        w.run(9, hour=12)
+        self.assertEqual(self.todo(), ["1. Send Lee the plan. — [[Other]]"])
+
+    def test_a_todo_stays_until_nothing_is_owed(self):
+        for answer in (track(waiting_on_me=1), track(), "FAIL"):
+            self.setUp()
+            self.w.reply("track", answer)
+            self.edit(memo_add=["Kim called"])
+            self.assertIn("Send Kim the log. — [[SMMU]]", [l[3:] for l in self.todo()], answer)
+
+    def test_a_todo_the_count_never_told_of_stays(self):
+        self.edit(memo_add=["I sent Kim the log"])
+        self.w.reply("summary", summary((self.id, "Check the fix on the board.")))
+        self.w.run(9, hour=12)
+        self.edit(memo_add=["Kim called"])
+        self.assertIn("Check the fix on the board. — [[SMMU]]", [l[3:] for l in self.todo()])
+
+    def test_an_issue_that_is_no_longer_active_asks_for_nothing(self):
+        for status in ("closed", "dropped", "paused"):
+            for by_hand in (False, True):
+                with self.subTest(status=status, by_hand=by_hand):
+                    self.setUp()
+                    if by_hand:
+                        self.by_hand("status: active", f"status: {status}")
+                        self.w.run(9, "--refresh", hour=12)
+                    else:
+                        self.edit(set={"status": status})
+                    self.assertIn(f"status: {status}", self.w.note("Issues/SMMU.md"))
+                    self.assertEqual(self.todo(), ["1. Send Lee the plan. — [[Other]]"])
+
+    def test_an_issue_closed_by_a_refresh_asks_for_nothing(self):
+        self.w.reply("track", track([fact("m2", "you sent the log")], waiting_on_me=0, close={"met": True, "reason": "done"}))
+        self.w.run(9, "--refresh", self.id, hour=12)
+        self.assertIn("status: closed", self.w.note("Issues/SMMU.md"))
+        self.assertEqual(self.todo(), ["1. Send Lee the plan. — [[Other]]"])
+
+
 class GuideNoteTest(unittest.TestCase):
     """The usage guide in the vault is the runner's note, rewritten when the plugin version changes."""
 
