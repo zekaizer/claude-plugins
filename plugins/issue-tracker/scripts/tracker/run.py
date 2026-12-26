@@ -1098,7 +1098,7 @@ class Runner:
                 self.log_event(issue, "late", due)
 
     def close_idle(self):
-        """Close what has been quiet for limits.close_idle_days, counted from the last event or from when it was opened or resumed.
+        """Close what has been quiet for limits.close_idle_days.
 
         One the user still owes an answer on stays open: silence there means it was forgotten, not finished.
         So does one this run could not read: its tracking did not finish, or a source of its threads was down.
@@ -1107,13 +1107,12 @@ class Runner:
         down = set(self.providers) - set(self.fresh)
         for issue in self.issues.values():
             note, rec = issue.note, self.state.issue(issue.id)
-            dates = [parse_date(v) for v in (note.get("last_event"), note.get("opened"), rec.get("resumed", ""))]
-            if issue.status != "active" or not any(dates) or self._due_ahead(note) or note.get("waiting_on_me") not in ("", "0"):
+            quiet = daily.quiet_days(note, rec.get("resumed", ""), self.today)
+            if issue.status != "active" or quiet is None or self._due_ahead(note) or note.get("waiting_on_me") not in ("", "0"):
                 continue
             threads = set(note.get_list("threads"))
             if rec.get("force") or self.moved & threads or down & {u.split(":", 1)[0] for u in threads}:
                 continue
-            quiet = (self.today - max(d for d in dates if d)).days
             if quiet >= self.lim["close_idle_days"]:
                 self.close(issue, self.L["idle"].format(days=quiet))
                 rec["quiet"] = True  # not finished: any news reopens it
@@ -1225,7 +1224,8 @@ class Runner:
         self.ops.append(f"{len(self.claude.calls)} agent calls, {sum(c[1] for c in self.claude.calls):.0f}s total" + "".join(f"; {t} {s:.0f}s" for t, s, _ in slow))
         for o in self.ops:
             self.log(o)
-        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, self.problems, self.unit_md, self.days_covered())
+        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, self.problems, self.unit_md,
+                           self.lim["close_idle_days"], self.days_covered())
         old = self.dailies.get(path, "")
         key = self.cfg["vault"]["modified_key"]
         new_front = self.front() or (key and f"{key}:")

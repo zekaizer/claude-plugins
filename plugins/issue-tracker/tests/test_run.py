@@ -540,7 +540,7 @@ class AutomaticTest(unittest.TestCase):
         w.run(9)
         w.run(30)
         self.assertIn("status: active", w.note("Issues/SMMU.md"))
-        self.assertIn("1. Send Kim the result. — [[SMMU]] (12 days late)", w.daily(30))
+        self.assertIn("> [!note]- Unanswered for long (1)\n> - [[SMMU]] (12 days late): Send Kim the result.\n", w.daily(30))
 
     def test_quiet_issue_is_not_closed_on_a_day_it_could_not_be_read(self):
         w = self.w
@@ -1218,8 +1218,9 @@ class PriorityTest(unittest.TestCase):
         w.run(30)
         daily = w.daily(30)
         self.assertIn("1. new act — [[Fresh]]", daily)
-        self.assertIn("> [!note]- Also to do (12)\n", daily)
-        self.assertIn("> - and 2 more\n", daily)
+        self.assertNotIn("2. old act", daily)
+        self.assertIn("> [!note]- Unanswered for long (16)\n", daily)
+        self.assertIn("> - and 6 more\n", daily)
 
 
 class LayoutTest(unittest.TestCase):
@@ -1310,6 +1311,29 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(self.part(9, "Do today").split("\n\n")[1].split("\n"), [
             "> [!note]- Also to do (4)", "> - Kim asks for a review", "> - [[Act]] (others are blocked): Send Lee the log.",
             "> - [[Stands]]: Kim is away.", "> - [[Blank]]"])
+
+    def test_what_is_unanswered_for_two_weeks_makes_room(self):
+        old = {"waiting_on_me": 1, "impact": "fault", "opened": "2026-11-01", "last_event": "2026-12-01"}
+        ids = self.issues(("Quiet", "- Kim waits.", old), ("Late", "- Lee waits.", {**old, "due": "2026-12-14"}), ("Bare", "", {**old, "last_event": ""}),
+                          ("Yesterday", "- s", {**old, "last_event": "2026-12-02"}), ("Due", "- s", {**old, "next_due": "2026-12-15"}),
+                          ("Ahead", "- s", {**old, "due": "2027-03-01"}), ("Young", "- s", {**old, "opened": "2026-12-02"}))
+        self.w.reply("summary", summary((ids[1], "Answer Lee.")))
+        self.w.run(15)
+        self.assertEqual(sorted(re.findall(r"^\d\. \[\[(.*?)\]\]", self.w.daily(15), re.M)), ["Ahead", "Due", "Yesterday", "Young"])
+        self.assertTrue(self.part(15, "Do today").endswith(
+            "\n\n> [!note]- Unanswered for long (3)\n> - [[Late]] (fault or recurrence, 1 days late): Answer Lee.\n"
+            "> - [[Quiet]] (fault or recurrence): Kim waits.\n> - [[Bare]] (fault or recurrence)"), self.w.daily(15))
+
+    def test_an_issue_unanswered_for_long_comes_back_with_news_or_when_it_is_resumed(self):
+        old = {"waiting_on_me": 1, "opened": "2026-11-01", "last_event": "2026-11-20"}
+        self.issues(("News", "- s", old), ("Resumed", "- s", {**old, "status": "paused"}))
+        self.w.run(15)
+        self.assertIn("## Do today\n> [!note]- Unanswered for long (1)\n> - [[News]]: s\n", self.w.daily(15))
+        self.w.write("Issues/Resumed.md", self.w.note("Issues/Resumed.md").replace("status: paused", "status: active"))
+        self.w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:News"}]}, NO_DISCOVERY)
+        self.w.reply("track", track([fact("m1", "Kim asks again", unit="mail:News", ts="2026-12-15T10:00:00+09:00")], ""), track(state=""))
+        self.w.run(16)
+        self.assertEqual(self.part(16, "Do today"), "1. [[News]]\n   - Kim asks again\n2. [[Resumed]] (reopened)\n   - s")
 
     def test_folded_changes_say_what_happened_last(self):
         a, b, c = self.issues(("Facts", "- state", {"impact": "chore"}), ("Reason", "- state", {"status": "closed", "impact": "chore"}),

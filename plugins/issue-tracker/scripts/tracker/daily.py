@@ -15,7 +15,7 @@ _ASKS = ("request", "question", "commitment")
 
 def _day(value):
     try:
-        return date.fromisoformat(value[:10])
+        return date.fromisoformat(value.strip()[:10])
     except ValueError:
         return None
 
@@ -24,6 +24,12 @@ def due_in(note, today):
     """Days until the deadline, the user's own first; None without one."""
     due = _day(note.get("due")) or _day(note.get("next_due"))
     return (due - today).days if due else None
+
+
+def quiet_days(note, resumed, today):
+    """Days since the last event, or since the issue was opened or resumed when that is later; None without any date."""
+    dates = [d for d in map(_day, (note.get("last_event"), note.get("opened"), resumed)) if d]
+    return (today - max(dates)).days if dates else None
 
 
 def due_text(L, days):
@@ -171,20 +177,26 @@ def _section(L, title, *blocks):
     return [f"## {title}", body or L["none"], ""]
 
 
-def _actions(L, issues, day, today, requests, urls):
-    """(numbered entries, folded lines, folded chores, issues told).
+def _actions(L, issues, state, today, requests, idle_days):
+    """(blocks of the section, issues told): the numbered entries, then what is folded - the other to-dos, the long unanswered, the chores.
 
     An issue the summary agent said nothing about speaks by its name.
     """
+    day, urls = state.day(today), state.data["urls"]
     acts, changes = day.get("_acts", {}), day.get("_changes", {})
     owed = _ranked([i for i in issues if i.status == "active" and (i.id in acts or is_owed(i.note, today))], today)
-    entries, chores = [], []  # entries: (sort key, date of the last message, text and the lines below it, one-line text, issue)
+    entries, unanswered, chores = [], [], []  # entries: (sort key, date of the last message, text and the lines below it, one-line text, issue)
     for i in owed:
         days = due_in(i.note, today)
         entry, reasons = day.get(i.id, {}), _reasons(L, i.note.get("impact"), days)
+        line = _entry(i, reasons, acts.get(i.id) or _standing(L, i))
+        quiet = quiet_days(i.note, state.issue(i.id).get("resumed", ""), today)
+        if quiet is not None and quiet >= idle_days and (days is None or days < 0):
+            unanswered.append(line)
+            continue
         text = (f"{acts[i.id]} — " if i.id in acts else "") + _head(i, [_event_mark(L, entry), *reasons])
         told = "\n   - ".join([text, *_below(L, i, entry, changes.get(i.id))])
-        entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), told, _entry(i, reasons, acts.get(i.id) or _standing(L, i)), i))
+        entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), told, line, i))
     for unit, r in requests.items():
         due = _day(r["due"])
         days = (due - today).days if due else None
@@ -196,9 +208,12 @@ def _actions(L, issues, day, today, requests, urls):
     entries.sort(key=lambda e: e[1], reverse=True)
     entries.sort(key=lambda e: e[0])
     top, rest = entries[:_MAX_DO], [e[3] for e in entries[_MAX_DO:]]
-    more = rest[:_MAX_NAMED] + ([L["more"].format(len(rest) - _MAX_NAMED)] if rest[_MAX_NAMED:] else [])
-    return ([e[2] for e in top], _folded(L["also_do"].format(len(rest)), more),
-            _folded(L["chores"].format(len(chores)), [t for _, t in sorted(chores)]), [e[4] for e in top if e[4]])
+
+    def capped(label, rows):
+        return _folded(L[label].format(len(rows)), rows[:_MAX_NAMED] + ([L["more"].format(len(rows) - _MAX_NAMED)] if rows[_MAX_NAMED:] else []))
+    blocks = [[f"{n}. {e[2]}" for n, e in enumerate(top, 1)], capped("also_do", rest), capped("unanswered", unanswered),
+              _folded(L["chores"].format(len(chores)), [t for _, t in sorted(chores)])]
+    return blocks, [e[4] for e in top if e[4]]
 
 
 def _due_now(issues, today, days_covered):
@@ -207,10 +222,10 @@ def _due_now(issues, today, days_covered):
             if (d := due_in(i.note, today)) is not None and 0 <= d < days_covered]
 
 
-def build(L, today, issues, state, problems, unit_md, days_covered=1):
+def build(L, today, issues, state, problems, unit_md, idle_days, days_covered=1):
     """Body of the daily note: what to do, what changed, and what could not be done if anything.
 
-    unit_md renders a thread; days_covered is how many days pass until the next note.
+    unit_md renders a thread; an issue without an event for idle_days counts as unanswered for long; days_covered is how many days pass until the next note.
     """
     day = state.day(today)
     linked = {u for i in issues for u in i.note.get_list("threads")}
@@ -219,7 +234,7 @@ def build(L, today, issues, state, problems, unit_md, days_covered=1):
     spoken = {tuple(ref.split(" ")[:2]) for i in issues if i.status == "active" for ref in i.note.refs(L) if ref.endswith(_ASKS)}
     requests = {k: r for k, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"]
                 and not spoken & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
-    acts, more, chores, acted = _actions(L, issues, day, today, requests, state.data["urls"])
+    actions, acted = _actions(L, issues, state, today, requests, idle_days)
 
     changed, worth = _changed(issues, day, today)
     told = [i for i in worth if i not in acted][:_MAX_CHANGES]
@@ -251,7 +266,7 @@ def build(L, today, issues, state, problems, unit_md, days_covered=1):
         changes = [L["told_above"]]
 
     out = [f"# {L['daily_title']} {today.isoformat()}", ""]
-    out += _section(L, L["actions"], [f"{n}. {t}" for n, t in enumerate(acts, 1)], more, chores)
+    out += _section(L, L["actions"], *actions)
     out += _section(L, L["changes"], changes, _folded(L["also"].format(count + len(untracked)), rest))
     if problems:
         out += _section(L, L["problems"], [f"- {p}" for p in problems])
