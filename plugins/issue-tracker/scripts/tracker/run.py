@@ -76,6 +76,12 @@ def _shown(value):
     return s if len(s) <= 60 else s[:59] + "…"
 
 
+def _alike(*titles):
+    """Whether two titles tell of one request: they share five words, or over half of those of the shorter one. A Korean word may end differently."""
+    a, b = ({w if w.isascii() else w[:2] for w in re.findall(r"[^\W_]{2,}", t.lower()) if not w.isdigit()} for t in titles)
+    return len(a & b) >= 5 or 2 * len(a & b) > min(len(a), len(b))
+
+
 def _struck(note, labels):
     """Timeline lines the user struck through. Only the text before the source link and ref counts - ids live there."""
     return [l for l in note.section(labels["timeline"]).split("\n") if "~~" in l.split(" <!--ref:")[0].split(" ([")[0]]
@@ -1049,7 +1055,7 @@ class Runner:
                 if self._open(issue):
                     day["_created"] = day.get("_created", 0) + 1
                     for key in asked:
-                        self.state.data["requests"].get(key, {})["done"] = True  # the issue speaks for it from now on
+                        self._settle(key)  # the issue speaks for it from now on
                 else:
                     saved = False
             elif not any(r["unit"] == unit and (not r.get("room") or r["title"] == title) for r in day.get("_untracked", [])):
@@ -1073,8 +1079,7 @@ class Runner:
                 # The answer may stand in another unit. The message comes before the id: an agent may give one id to all requests of a thread.
                 asked = [k for k, q in known.items() if not q["done"] and q.get("unit", k) == r["unit"] and message in q.get("messages", [])]
                 key = r.get("id") if r.get("id") in asked or not asked else asked[0]
-                if key in known:
-                    known[key]["done"] = True
+                self._settle(key)
             elif sanitize_line(r["title"]) and self.valid_unit(r["unit"]):
                 rows.append((r, ts, message))
         for key, (r, ts, message) in zip(self._request_keys([(r["unit"], r.get("id"), m) for r, _, m in rows]), rows):
@@ -1086,14 +1091,27 @@ class Runner:
             unit, title = r["unit"], sanitize_line(r["title"])
             messages = [*old.get("messages", []), message] if self._is_room(unit) else [message]
             # A reminder may leave the date out, or be worded so lightly that it looks like less. What follows an answered request is a new one.
-            kept = {} if old.get("done") else old
+            # The one it repeats in another place lends the same: the agent names it by its id, the titles tell whether it is right.
+            twin = known.get(r.get("id"), {})
+            if twin.get("done", True) or twin.get("unit", r["id"]) == unit or not _alike(title, twin["title"]):
+                twin = {}
+            kept = {} if old.get("done") else old or twin
+            same = twin.get("same", r["id"]) if twin else kept.get("same", "")
             impacts = [i for i in (r.get("impact"), kept.get("impact")) if i in schemas.IMPACTS]
             known[key] = {"unit": unit, "messages": messages, "ts": ts or self.now.isoformat(), "title": title,
                            "impact": min(impacts, key=schemas.IMPACTS.index, default=""), "favored": r.get("favored") is True or kept.get("favored", False),
-                           "due": due.isoformat() if due else kept.get("due", ""), "days": [], "done": False}
+                           "due": due.isoformat() if due else kept.get("due", ""), "days": [], "done": False, **({"same": same} if same else {})}
         oldest = (self.now - timedelta(days=60)).isoformat()
         today = self.today.isoformat()
         self.state.data["requests"] = {u: r for u, r in known.items() if r["ts"] >= oldest or not r["done"] and r["due"] >= today}
+
+    def _settle(self, key):
+        """Mark a request as done, wherever it was asked."""
+        known = self.state.data["requests"]
+        same = known.get(key, {}).get("same", key)
+        for k, r in known.items():
+            if r.get("same", k) == same:
+                r["done"] = True
 
     def _request_keys(self, asked):
         """One key for each (unit, id, message) of an answer: that of the known request it repeats, else a new one.
@@ -1124,8 +1142,8 @@ class Runner:
     def _open_requests(self):
         """Requests not done yet that this note or a later one may show. Discovery watches them all, or one that is done would return."""
         today = self.today.isoformat()
-        return {u: r for u, r in self.state.data["requests"].items()
-                if not r["done"] and (today in r["days"] or len(r["days"]) < _REQUEST_NOTES or r["due"] >= today)}
+        return {u: r for u, r in daily.last_asked({u: r for u, r in self.state.data["requests"].items() if not r["done"]}).items()
+                if today in r["days"] or len(r["days"]) < _REQUEST_NOTES or r["due"] >= today}
 
     def show_requests(self):
         """Put into today's note what was shown in fewer than _REQUEST_NOTES notes, or falls due before the next one."""

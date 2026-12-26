@@ -3258,6 +3258,39 @@ class RoomTest(unittest.TestCase):
             self.assertIn("Kim wants the build", w.daily(day))
             self.assertIn("Lee wants a date", w.daily(day))
 
+    def asked_twice(self, *answers, **track_answer):
+        """A request of the 8th in r1, asked again on the 9th in r2 under its id; then the answers of the later days."""
+        w = self.w
+        first = self.request("m2", "Kim wants comments on the test plan", impact="blocking", due="2026-12-18")
+        again = self.request("m9", "Kim asks again for comments on the test plan", "2026-12-09T10:00:00+09:00", unit="mail:r2", id="mail:r1#m2")
+        w.reply("discover", self.found(requests=[first], verdict="request"), self.found(requests=[again], verdict="none"),
+                *(self.found(requests=[self.request(**{"mid": "m9", "title": "Kim wants comments", **a})], verdict="none") for a in answers))
+        w.run(9)
+        w.run(10)
+
+    def test_a_request_repeated_in_another_room_shows_once_with_the_stakes_and_date_of_the_first(self):
+        self.asked_twice({"mid": "m3", "ts": "2026-12-10T10:00:00+09:00", "id": "mail:r2#m9", "title": "Kim still wants comments on the test plan"})
+        w = self.w
+        self.assertEqual(re.findall(r"^1\. .*|^2\. .*", w.daily(10), re.M), ["1. Kim asks again for comments on the test plan (others are blocked, 8 days left)"])
+        w.run(11)
+        self.assertEqual([r["id"] for r in w.calls("discover")[-1]["args"]["open_requests"]], ["mail:r2#m9"])
+        self.assertEqual(re.findall(r"^1\. .*|^2\. .*", w.daily(11), re.M), ["1. Kim still wants comments on the test plan (others are blocked, 7 days left)"])
+
+    def test_a_request_repeated_in_another_room_is_done_in_both(self):
+        for where in ({"unit": "mail:r2", "id": "mail:r2#m9"}, {"mid": "m2", "id": "mail:r2#m9"}, {"unit": "mail:r3", "id": "mail:r2#m9"}):
+            with self.subTest(where=where):
+                self.setUp()
+                self.asked_twice({**where, "answer": "done"})
+                self.w.run(11)
+                self.assertNotIn("comments", self.w.daily(11))
+                self.assertEqual([r["done"] for r in self.w.state()["requests"].values()], [True, True])
+
+    def test_an_issue_that_tells_of_a_request_speaks_for_its_repetition_too(self):
+        self.w.issue(extra="threads:\n  - mail:r1\n")
+        self.w.reply("track", track([fact("m2", "Kim wants comments", "request", unit="mail:r1")]))
+        self.asked_twice()
+        self.assertNotIn("asks again", self.w.daily(10))
+
     def test_a_room_can_be_linked_to_a_second_issue(self):
         w = self.w
         w.write("Issues/A.md", "---\ntitle: A\nstatus: active\nthreads:\n  - mail:r1\n---\n\n## Memo\n")
