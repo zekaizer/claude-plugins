@@ -86,10 +86,10 @@ def _split_inline(v):
     return [_unquote(i) for i in items if i.strip()]
 
 
-def _is_blank(key, lines):
-    """Whether a property says nothing: no value, no items and nobody waiting. A line below it counts, a comment too."""
+def _is_blank(key, lines, above=()):
+    """Whether a property says nothing: no value, no items and nobody waiting. A line below it counts, and a comment on either side."""
     value = lines[0].split(":", 1)[1].strip()
-    return (value in ("", '""', "''", "[]") or value == "0" and key.startswith("waiting_on_")) and not any(l.strip() for l in lines[1:])
+    return not above and (value in ("", '""', "''", "[]") or value == "0" and key.startswith("waiting_on_")) and not any(l.strip() for l in lines[1:])
 
 
 class Note:
@@ -103,16 +103,27 @@ class Note:
             end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
         except StopIteration:
             raise ValueError("frontmatter is not closed") from None
-        self._fm = []
+        self._fm = []  # [key, its line and those below it, the comment lines directly above it]
         for line in lines[1:end]:
             m = re.match(r"^([^\s#-][^:]*):(\s.*|)$", line)
             if m:
-                self._fm.append([_unquote(m.group(1)), [line]])
+                self._fm.append([_unquote(m.group(1)), [line], self._take_comments()])
             elif self._fm and (not line.strip() or line[0] in " \t-#"):
                 self._fm[-1][1].append(line)
             else:
-                self._fm.append([None, [line]])
+                self._fm.append([None, [line], self._take_comments()])
         self._body = lines[end + 1:]
+
+    def _take_comments(self):
+        """Take the comment lines the last entry ends with: they belong to the entry that follows."""
+        if not self._fm:
+            return []
+        own = self._fm[-1][1]
+        n = next((n for n in range(len(own), 0, -1) if not own[n - 1].startswith("#")), 0)
+        comments, own[n:] = own[n:], []
+        if not own:
+            self._fm.pop()
+        return comments
 
     def _entry(self, key):
         return next((e for e in self._fm if e[0] == key), None)
@@ -138,15 +149,19 @@ class Note:
         return [_unquote(l.strip()[1:]) for l in e[1][1:] if l.strip().startswith("-")]
 
     def _put(self, key, lines):
-        """A blank value takes the key off; a key that is blank already stays, as dropping it is no reason to write the note."""
+        """A blank value takes the key off, unless a comment belongs to it. A key that is blank already stays, as dropping it is no reason to write the note."""
         e = self._entry(key)
+        if not e:
+            self._fm += [] if _is_blank(key, lines) else [[key, lines, []]]
+            return
+        comments = [l for l in e[1][1:] if l.lstrip().startswith("#")]
         if _is_blank(key, lines):
-            if e and not _is_blank(*e):
+            if _is_blank(key, [l for l in e[1] if l not in comments]):
+                return
+            if not comments and not e[2]:
                 self._fm.remove(e)
-        elif e:
-            e[1] = lines
-        else:
-            self._fm.append([key, lines])
+                return
+        e[1] = lines + comments
 
     def set(self, key, value):
         v = _quote(value)
@@ -174,7 +189,11 @@ class Note:
         self._fm = groups[0] + [e for g in ordered for e in g] + self._fm[end:]
 
     def render(self):
-        fm = [l for _, ls in self._fm for l in ls]
+        fm = []
+        for _, lines, above in self._fm:
+            if fm and fm[-1].startswith("#"):
+                fm.append("")  # or the comment below the last key would pass to this one
+            fm += above + lines
         return "\n".join(["---"] + fm + ["---"] + self._body)
 
     def _span(self, heading):

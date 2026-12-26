@@ -164,11 +164,43 @@ class FrontmatterTest(unittest.TestCase):
         n.tidy(("title", "due", "threads", "rejected", "id"))
         self.assertEqual(n.render(), "---\nfirst: 1\n\ntitle: x\nthreads:\n  - t\nmine:\nid: a\nunder id: 2\nunder due: 3\nlast: 4\n---\nbody\n")
 
-    def test_tidy_keeps_what_the_user_wrote_under_an_empty_key(self):
-        text = "---\ndue:\n# ask Kim\nexit_criteria:\n  - merged\nid:\n\n---\n"
+    def test_tidy_keeps_what_the_user_wrote_above_or_under_an_empty_key(self):
+        n = Note("---\n# ask Kim\ndue:\nblocked_since:\n  # no\nexit_criteria:\n  - merged\nid:\n\n---\n")
+        n.tidy(("due", "blocked_since", "exit_criteria", "id"))
+        self.assertEqual(n.render(), "---\n# ask Kim\ndue:\nblocked_since:\n  # no\nexit_criteria:\n  - merged\n---\n")
+
+    def test_a_comment_moves_with_the_key_below_it(self):
+        n = Note("---\n# mine\n# since May\nid: a\nbudget: 3\n# from the contract\ndue: 2026-12-20\n# what it is\ntitle: x\n# until then\nlast: 4\n---\nbody\n")
+        n.tidy(("title", "due", "id"))
+        want = "---\n# what it is\ntitle: x\n# from the contract\ndue: 2026-12-20\n# mine\n# since May\nid: a\nbudget: 3\n# until then\nlast: 4\n---\nbody\n"
+        self.assertEqual(n.render(), want)
+        n = Note(want)
+        n.tidy(("title", "due", "id"))
+        self.assertEqual(n.render(), want)
+
+    def test_a_comment_outlives_what_is_written_to_its_key(self):
+        text = "---\n# mine\nwaiting_on_me: 1\n  # Monday call\n# both\nthreads:\n  # vendor\n  - mail:t1\n# end\n---\n"
         n = Note(text)
-        n.tidy(("due", "exit_criteria", "id"))
-        self.assertEqual(n.render(), "---\ndue:\n# ask Kim\nexit_criteria:\n  - merged\n---\n")
+        n.set("waiting_on_me", 2)
+        n.set_list("threads", ["mail:t1", "mail:t2"])
+        self.assertEqual(n.render(), "---\n# mine\nwaiting_on_me: 2\n  # Monday call\n# both\nthreads:\n  - mail:t1\n  - mail:t2\n  # vendor\n# end\n---\n")
+        n.set("waiting_on_me", 0)
+        n.set_list("threads", [])
+        self.assertEqual(n.render(), "---\n# mine\nwaiting_on_me: 0\n  # Monday call\n# both\nthreads: []\n  # vendor\n# end\n---\n")
+        self.assertEqual((n.get("waiting_on_me"), n.get_list("threads")), ("0", []))
+
+    def test_a_comment_under_the_last_key_does_not_pass_to_a_key_added_later(self):
+        n = Note("---\nid: a\ndue: 2026-12-20\n# from the contract\n---\n")
+        for keys in (("due", "next_due", "id"), ("next_due", "due", "id")):
+            n.set("next_due", "2026-12-18")
+            n.tidy(keys)
+            n = Note(n.render())
+        self.assertEqual(n.render(), "---\nnext_due: 2026-12-18\ndue: 2026-12-20\n# from the contract\n\nid: a\n---\n")
+
+    def test_comments_and_odd_lines_render_as_they_were(self):
+        for front in ("# a\n\n# b\nid: 1", "id: 1\n# a\nodd line\n# b\nother line\n# c", "# only", "id: 1\n\n# a\n\ndue:\n# b\n\n# c\nx: 1\n#", ""):
+            text = f"---\n{front}\n---\nbody\n"
+            self.assertEqual(Note(text).render(), text)
 
     def test_a_note_with_half_a_frontmatter_can_still_be_read(self):
         for name, text in (("no last line", NOTE.replace("---\n# SMMU", "# SMMU")), ("no first line", NOTE.removeprefix("---\n")),

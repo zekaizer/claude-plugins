@@ -2239,6 +2239,20 @@ class PropertyTest(unittest.TestCase):
         self.assertEqual(properties(w.note("Issues/SMMU.md")),
                          ["title", "status", "role", "impact", "rejected", "last_event", "opened", "id", "origin", "modified"])
 
+    def test_what_the_user_noted_between_the_properties_stays_with_its_key(self):
+        w = self.w
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("track", track([fact("m1")], waiting_on_me=1), track([fact("m2", "second")], waiting_on_me=0))
+        w.run(9)
+        note = w.note("Issues/SMMU.md")
+        note = note.replace("waiting_on_me: 1\n", "# counted by hand\nwaiting_on_me: 1\n# from finance\nbudget: 3\n")
+        w.write("Issues/SMMU.md", with_property(note, "# date from the contract, do not move", "due: 2026-12-20"))
+        w.run(10, "--refresh", ISS)
+        front = w.note("Issues/SMMU.md").split("\n---\n")[0]
+        for pair in ("# counted by hand\nwaiting_on_me: 0\n", "# from finance\nbudget: 3\n", "# date from the contract, do not move\ndue: 2026-12-20\n"):
+            self.assertIn(pair, front)
+        self.assertLess(front.index("due: "), front.index("threads:"))
+
     def test_a_note_of_an_earlier_version_is_not_rewritten_only_to_tidy_it(self):
         w = self.w
         w.write("Issues/SMMU.md", self.OLD)
@@ -2255,11 +2269,11 @@ class PropertyTest(unittest.TestCase):
         self.track(fact("m2"))
         w.run(9)
         note = w.note("Issues/SMMU.md")
-        self.assertEqual(properties(note), ["tags", "created", "title", "status", "담당자", "role", "impact", "waiting_on_others", "exit_criteria", "threads",
+        self.assertEqual(properties(note), ["tags", "created", "title", "status", "담당자", "role", "impact", "waiting_on_others", "threads",
                                             "last_event", "opened", "id", "origin", "modified", "Due Date"])
-        self.assertIn("\nexit_criteria:\n# ask Kim for one\n", note)  # a comment of the user's hangs on the key above it
+        self.assertIn("\n# ask Kim for one\nlast_event: 2026-12-08\n", note)  # a comment of the user's belongs to the key below it
         self.assertEqual({l for l in self.OLD.split("\n") if l and not l.startswith("modified")} - set(note.split("\n")),
-                         {"closed:", "favored:", "blocked_since:", "waiting_on_me: 0", "due:", "next_due:", "anchors: []", "rejected: []"})
+                         {"closed:", "exit_criteria:", "favored:", "blocked_since:", "waiting_on_me: 0", "due:", "next_due:", "anchors: []", "rejected: []"})
         w.run(10)
         self.assertEqual(w.note("Issues/SMMU.md"), note)
         self.assertFalse(w.calls("track")[-1]["args"]["issue"]["user_edited"])
