@@ -2040,9 +2040,40 @@ class ResilienceTest(unittest.TestCase):
         w.write("Issues/broken.md", "no frontmatter here")
         w.write("Issues/odd.md", "---\ntitle: x\nstatus: banana\n---\n")
         self.assertEqual(w.run(9), 0)
-        self.assertIn("- Issues/broken.md was skipped: check its frontmatter, status and id, and that it can be read as UTF-8 text.", w.daily(9))
-        self.assertIn("- Issues/odd.md was skipped", w.daily(9))
+        self.assertIn("- [[broken]] has no properties, so it was not read as an issue. Move it out of `Issues/`, or give it a `title` property to have it tracked.\n",
+                      w.daily(9))
+        self.assertIn("- `status: banana` in [[odd]] is not known, so no news of this issue was read. Change it to `active`, `paused`, `closed` or `dropped`, "
+                      "and the next run reads on.\n", w.daily(9))
         self.assertIn("unknown status 'banana'", w.out)
+
+    def test_a_note_that_is_no_issue_is_named_once_a_week_and_an_issue_that_is_not_read_every_day(self):
+        w = self.w
+        w.write("Issues/Plan.md", "my plan")
+        w.write("Issues/odd.md", "---\ntitle: x\nstatus: `ban<!--x-->ana`\n---\n")
+        shown = []
+        for day in (*range(7, 12), *range(14, 19)):
+            w.run(day)
+            shown.append((day, w.daily(day).count("[[Plan]] has no properties"), w.daily(day).count("- `status: 'ban ana'` in [[odd]] is not known")))
+            self.assertIn("Issues/Plan.md: skipped", w.out)
+        self.assertEqual(shown, [(d, int(d in (7, 14)), 1) for d, _, _ in shown])
+        w.run(18, "--refresh", hour=9)
+        self.assertNotIn("[[Plan]]", w.daily(18))
+        w.run(21)
+        w.run(21, "--refresh", hour=9)
+        self.assertIn("[[Plan]]", w.daily(21))
+        (w.vault / "Tracker/Issues/Plan.md").unlink()
+        w.run(22)
+        w.write("Issues/Plan.md", "a new plan")
+        w.run(23)
+        self.assertIn("[[Plan]]", w.daily(23))
+
+    def test_a_reminder_counts_as_told_only_with_its_note(self):
+        w = self.w
+        w.write("Issues/Plan.md", "my plan")
+        with refusing("Daily/"):
+            self.assertEqual(w.run(9), 1)
+        w.run(10)
+        self.assertIn("[[Plan]]", w.daily(10))
 
     def test_half_an_emoji_in_a_title_does_not_end_the_run(self):
         w = self.w
@@ -2568,7 +2599,9 @@ class SkippedNoteTest(unittest.TestCase):
                 w.reply("track", track([fact("a2", "the vendor answered", unit="mail:a")]))
                 w.run(9)
                 self.assertEqual(self.stems(w), ["Boot hang"])
-                self.assertIn("- Issues/Boot hang.md was skipped", w.daily(9))
+                broken = "- The properties of [[Boot hang]] are broken, so no news of this issue was read. Make the note start with a `---` line and its properties "\
+                         "end with one, and the next run reads on.\n"
+                self.assertIn(broken if name.startswith("frontmatter") else "- `status: done` in [[Boot hang]] is not known", w.daily(9))
                 self.assertEqual(len(w.calls("track")), 1)
                 w.write("Issues/Boot hang.md", good)
                 w.run(10)
@@ -2612,7 +2645,8 @@ class SkippedNoteTest(unittest.TestCase):
                 self.assertEqual(w.run(9), 0, w.out)
                 self.assertEqual(self.stems(w), ["Boot hang", "SMMU"])
                 self.assertIn("SMMU news", w.daily(9))
-                self.assertIn("- Issues/Boot hang.md was skipped: check its frontmatter, status and id, and that it can be read as UTF-8 text.\n", w.daily(9))
+                self.assertIn("- [[Boot hang]] could not be read; the next run tries again. If this repeats, check that it is a UTF-8 text file "
+                              "and that it may be read.\n", w.daily(9))
                 mend()
                 w.run(10)
                 self.assertIn("the vendor answered", w.daily(10))
@@ -2684,7 +2718,7 @@ class SkippedNoteTest(unittest.TestCase):
         (tracker / "Issues" / "folder.md").mkdir()
         self.assertEqual(w.run(9), 0, w.out)
         for rel in ("Instructions.md", "Guide.md", "Daily/2026-12-07.md"):
-            self.assertIn(f"- {rel} was skipped", w.daily(9))
+            self.assertIn(f"- {rel} could not be read", w.daily(9))
             self.assertEqual((tracker / rel).read_bytes(), words)
         self.assertNotIn("folder.md", w.daily(9))
 
@@ -2696,7 +2730,7 @@ class SkippedNoteTest(unittest.TestCase):
         with mock.patch.object(AgentVault, "read", lambda vault, paths: {p: t for p, t in real(vault, paths).items() if p != "Issues/Boot hang.md"}):
             self.assertEqual(w.run(9), 0, w.out)
         self.assertEqual(self.stems(w), ["Boot hang"])
-        self.assertIn("- Issues/Boot hang.md was skipped", w.daily(9))
+        self.assertIn("- [[Boot hang]] could not be read", w.daily(9))
 
     def test_a_new_thread_of_its_matter_is_linked_once_it_is_mended(self):
         hint = {"unit": "mail:b", "issue": "iss-20261208-01", "via": "judgment", "reason": "same hang"}
@@ -2812,8 +2846,8 @@ class CopiedNoteTest(unittest.TestCase):
                 w.write(f"Issues/{name}.md", w.note("Issues/SMMU.md"))
                 w.run(10)
                 self.assertEqual(self.told("vendor answered"), ["SMMU"])
-                self.assertIn(f"{name}.md was skipped", w.daily(10))
-                self.assertNotIn("SMMU.md was skipped", w.daily(10))
+                self.assertIn(f"- [[{name}]] has the same `id` as [[SMMU]], so it was taken for a copy and not read. Delete it, or take its `id` out "
+                              "to have it tracked as an issue of its own.\n", w.daily(10))
                 self.assertEqual([i["path"] for i in json.loads((w.cli("issues"), w.out)[1])], ["Issues/SMMU.md"])
                 self.assertEqual(json.loads((w.cli("issues", ISS), w.out)[1])["path"], "Issues/SMMU.md")
 
@@ -2858,14 +2892,14 @@ class CopiedNoteTest(unittest.TestCase):
         (w.vault / "Tracker/Issues/SMMU.md").unlink()
         w.run(11)
         self.assertEqual(self.told("patch sent"), ["Copy"])
-        self.assertNotIn("skipped", w.daily(11))
+        self.assertNotIn("Not completed", w.daily(11))
 
     def test_a_copy_whose_id_is_taken_out_becomes_an_issue_of_its_own(self):
         w = self.w
         w.write("Issues/Copy.md", w.note("Issues/SMMU.md").replace(f"id: {ISS}\n", ""))
         w.run(10)
         self.assertIn("id: iss-20261210-01", w.note("Issues/Copy.md"))
-        self.assertNotIn("skipped", w.daily(10))
+        self.assertNotIn("Not completed", w.daily(10))
 
 
 class RoomTest(unittest.TestCase):

@@ -25,6 +25,7 @@ _USER_STATUSES = ("active", "paused", "closed", "dropped")
 _UNREAD_RUNS = 3  # runs in a row an issue may stay partly unread before the daily note says so
 _LATE_DAYS = 7  # a promised date that passed longer ago is old news, as on the first run of this version
 _UNREAD_AGAIN = 5  # runs until it says so again: a week of working days
+_REMIND_DAYS = 7  # until the daily note says again what the user has not put right
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _UNREADABLE = "it cannot be read as UTF-8 text"
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
@@ -63,6 +64,12 @@ def _user_line(text):
     """The user's own text as one line. Links stay; only what could break the note's structure goes."""
     s = re.sub(r"<!--.*?-->", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(text)), flags=re.S)
     return " ".join(s.replace("<!--", " ").replace("-->", " ").split())
+
+
+def _shown(value):
+    """What the user wrote as a value, fit to stand between backticks in the daily note."""
+    s = _user_line(value).replace("`", "'")
+    return s if len(s) <= 60 else s[:59] + "…"
 
 
 def _struck(note, labels):
@@ -109,6 +116,7 @@ class Runner:
         self.instructions = ""
         self.ops = []  # everything worth a line in the log
         self.problems = []  # the part of it the daily note tells the user, in their language
+        self.reminded = {}  # {line: day it was told last} of what this run would remind the user of
         self.fresh = {}
         self.targets = set()
         self.moved = set()  # units that brought news in this run, rooms left out: there only the agent knows which matter moved
@@ -125,6 +133,16 @@ class Runner:
         self.ops.append(detail)
         line = self.L[key].format(*args)
         if line not in self.problems:
+            self.problems.append(line)
+
+    def remind(self, detail, key, *args):
+        """A problem that lasts until the user puts it right: told on the day it is found, then once a week. One that keeps an issue unread is told daily."""
+        line, today = self.L[key].format(*args), self.today.isoformat()
+        last = self.state.data.get("reminded", {}).get(line, "")
+        again = last == today or last <= (self.today - timedelta(days=_REMIND_DAYS)).isoformat()
+        self.reminded[line] = today if again else last
+        self.ops.append(detail)
+        if again and line not in self.problems:
             self.problems.append(line)
 
     # ---- vault helpers
@@ -231,7 +249,7 @@ class Runner:
         texts = self.vault.read(issue_paths + daily_paths + extra)
         for path in daily_paths + extra:
             if path not in texts:
-                self._name_skipped(path, _UNREADABLE)
+                self.remind(f"{path}: skipped, {_UNREADABLE}", "n_unreadable", path)
         self.guide_note = texts.get(self.L["guide_note"], "") if self.L["guide_note"] in paths else None
         cap = self.lim["instructions_max_chars"]
         self.instructions = texts.get(self.L["instructions"], "")
@@ -253,7 +271,7 @@ class Runner:
                 issue = Issue(path, salvage(scraps), "")
                 if "\ufffd" in issue.note.get("title"):
                     issue.note.set("title", issue.stem)
-                self._skip(issue, _UNREADABLE)
+                self._skip(issue, self.problem, _UNREADABLE, "n_unreadable")
         self._hold(unknown)
         for issue in list(self.issues.values()):
             if issue.status == "candidate":
@@ -281,28 +299,31 @@ class Runner:
 
     def _index(self, path, text, originals):
         try:
-            issue = Issue(path, Note(text), text)
+            note, broken = Note(text), None
         except ValueError as e:
-            self._skip(Issue(path, salvage(text), text), e)
+            note, broken = salvage(text), e
+        issue = Issue(path, note, text)
+        original = originals.get(issue.id, path)
+        if original != path:
+            self._skip(issue, self.remind, f"duplicate id {issue.id}", "n_copy", f"[[{PurePosixPath(original).stem}]]")
             return
-        note = issue.note
-        if originals.get(issue.id, path) != path:
-            self._skip(issue, f"duplicate id {issue.id}")
+        if broken and not any(note.get(k) for k in ("id", "title", "status")):
+            self._skip(issue, self.remind, broken, "n_no_issue")
+            return
+        if broken:
+            self._skip(issue, self.problem, broken, "n_broken")
             return
         if not note.get("status"):
             note.set("status", "active")
         if note.get("status").lower() not in STATUSES:
-            self._skip(issue, f"unknown status {note.get('status')!r}")
+            self._skip(issue, self.problem, f"unknown status {note.get('status')!r}", "n_status", _shown(note.get("status")))
             return
         if not note.get("id"):
             self._register(issue)
         self.issues[issue.id] = issue
 
-    def _name_skipped(self, path, why):
-        self.problem(f"{path}: skipped, {why}", "n_skipped", path)
-
-    def _skip(self, issue, why):
-        self._name_skipped(issue.path, why)
+    def _skip(self, issue, tell, why, key, *args):
+        tell(f"{issue.path}: skipped, {why}", key, f"[[{issue.stem}]]", *args)
         self.skipped.append(issue)
 
     def _hold(self, unknown):
@@ -1401,6 +1422,7 @@ class Runner:
             note.set(key, self.now.strftime(self.cfg["vault"]["modified_format"]))
             text = note.render()
         self.put(path, text)
+        self.state.data["reminded"] = self.reminded
 
     # ---- entry points
 
