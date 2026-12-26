@@ -2416,6 +2416,94 @@ class UntoldNewsTest(unittest.TestCase):
         self.assertNotIn("Linked", self.changed(14))
 
 
+class FactOrderTest(unittest.TestCase):
+    """Facts are told and kept in the order of their messages' times, whatever their wording and whenever they were read."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+
+    def at(self, clock, text, unit="mail:t1", day=8, zone="+09:00"):
+        return fact(clock.replace(":", ""), text, unit=unit, ts=f"2026-12-{day:02d}T{clock}:00{zone}")
+
+    def told(self):
+        """What the last summary was told of the issue, without the kinds."""
+        return [l.split("] ", 1)[-1] for l in self.w.calls("summary")[-1]["args"]["issues"][0]["changes_today"]]
+
+    def timeline(self):
+        lines = self.w.note("Issues/SMMU.md").split("## Timeline\n")[1].split("\n## ")[0].split("\n")
+        return [re.sub(r"^- | \(\[source.*| <!--ref.*", "", l) for l in lines if l]
+
+    def shown(self, day):
+        """The recorded facts under the issue in the daily note."""
+        return re.findall(r"^  - (.*?) \(\[source", self.w.daily(day), re.M)
+
+    def test_facts_of_one_answer_from_several_sources(self):
+        w = self.w
+        cfg = w.home / "config.toml"
+        cfg.write_text(cfg.read_text() + '[[providers]]\nname = "chat"\nguide = "guides/mail.md"\ntools = ["mcp__chat__search"]\n'
+                       'link_template = "https://chat.example/{unit_id}#{message_id}"\n')
+        w.issue(extra="threads:\n  - mail:t1\n  - mail:t2\n  - chat:c1\n")
+        w.reply("check", {"providers": [{"name": n, "reachable": True, "fresh_until": "2030-01-01T00:00:00+09:00"} for n in ("mail", "chat")]})
+        w.reply("discover", {**NO_DISCOVERY, "covered": ["mail", "chat"]})
+        w.reply("track", {**track([self.at("22:00", "a: fixed"), self.at("09:00", "z: it fails"), self.at("03:00", "m: cause found", "chat:c1", zone="+00:00"),
+                                   self.at("10:30", "k: Kim looks", "mail:t2"), self.at("23:00", "x: day before", day=7)]), "covered": ["mail", "chat"]})
+        w.run(9)
+        order = ["x: day before", "z: it fails", "k: Kim looks", "m: cause found", "a: fixed"]
+        self.assertEqual(self.told(), order)
+        self.assertEqual(self.shown(9), order[-3:])
+        self.assertEqual(self.timeline(), ["### 2026-12-07", *order[:1], "### 2026-12-08", *order[1:]])
+
+    def test_two_facts_of_one_message_keep_the_order_of_the_answer(self):
+        self.w.reply("track", track([self.at("09:00", "z: decided"), {**self.at("09:00", "a: asked"), "kind": "request"}]))
+        self.w.run(9)
+        self.assertEqual(self.told(), ["z: decided", "a: asked"])
+        self.assertEqual(self.timeline()[1:], ["z: decided", "a: asked"])
+
+    def test_a_later_window_that_brings_an_earlier_fact(self):
+        self.w = w = World(chunk_hours=168)
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("track", track([self.at("12:00", "b: noon")]), track([self.at("18:00", "a: evening"), self.at("08:00", "c: morning")]))
+        w.run(9)
+        self.assertEqual(self.told(), ["c: morning", "b: noon", "a: evening"])
+        self.assertEqual(self.timeline()[1:], ["c: morning", "b: noon", "a: evening"])
+
+    def test_a_run_repeated_the_same_day(self):
+        w = self.w
+        w.reply("track", track([self.at("12:00", "b: noon")]), track([self.at("18:00", "a: evening"), self.at("08:00", "c: morning")]))
+        w.reply("summary", summary(changes=[(ISS, "It moved.")]))
+        w.run(9)
+        w.run(9, "--refresh", ISS, hour=10)
+        self.assertEqual(self.shown(9), ["c: morning", "a: evening"])
+        w.run(9, hour=12)
+        self.assertEqual(self.told(), ["c: morning", "b: noon", "a: evening"])
+        self.assertEqual(self.timeline()[1:], ["c: morning", "b: noon", "a: evening"])
+
+    def test_untold_facts_carried_to_a_later_day(self):
+        w = self.w
+        w.reply("track", track(), track([self.at("12:00", "b: noon", day=11)]), track([self.at("18:00", "a: evening", day=11), self.at("08:00", "c: morning", day=11)]))
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]})
+        w.run(9)
+        w.run(12)  # Saturday: its news is told on Monday
+        w.run(14)
+        self.assertEqual(self.told(), ["c: morning", "b: noon", "a: evening"])
+        self.assertEqual(self.timeline()[1:], ["c: morning", "b: noon", "a: evening"])
+
+    def test_lines_of_an_earlier_version_stay_where_they_are(self):
+        w = self.w
+        w.reply("track", track([self.at("20:00", "b: old"), self.at("21:00", "z: old")]), track([self.at("12:00", "y: noon"), self.at("08:00", "x: morning")]))
+        w.run(9)
+        state = (w.home / "state.json").read_text()
+        (w.home / "state.json").write_text(re.sub(r"--> 2026-12-08T[^\"]+", "-->", state))
+        self.assertTrue(all(l.endswith("-->") for l in w.state()["days"]["2026-12-09"][ISS]["lines"]))
+        note = w.note("Issues/SMMU.md")
+        w.write("Issues/SMMU.md", re.sub(r"(- b: old.*)\n(- z: old.*)", r"\2\n  my remark\n\1", note))
+        w.run(9, "--refresh", ISS, hour=8)
+        self.assertEqual(self.timeline()[1:], ["z: old", "  my remark", "b: old", "x: morning", "y: noon"])
+        w.run(9, hour=9)
+        self.assertEqual(self.told(), ["b: old", "z: old", "x: morning", "y: noon"])
+
+
 class GuideNoteTest(unittest.TestCase):
     """The usage guide in the vault is the runner's note, rewritten when the plugin version changes."""
 

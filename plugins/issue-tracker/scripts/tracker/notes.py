@@ -223,16 +223,23 @@ class Note:
                 out += ["", f"### {date}"] + blocks[date]
         self.set_section(labels["timeline"], "\n".join(out), before=labels["memo"])
 
-    def add_timeline(self, labels, items):
-        """items: (date, line, ref). Lines whose ref is already present are skipped. Returns count added."""
+    def add_timeline(self, labels, items, times):
+        """items: (ISO time, line, ref). Lines whose ref is already present are skipped. Returns count added.
+
+        times: {ref: ISO time} of lines already there. A line goes before the first one of its date known to be later; none is moved.
+        """
         seen = self.refs(labels)
         pre, blocks = self._timeline_blocks(labels)
+        times = dict(times)
         added = 0
-        for date, line, ref in items:
+        for time, line, ref in items:
             if ref in seen:
                 continue
             seen.add(ref)
-            blocks.setdefault(date, []).append(line)
+            times[ref] = time
+            block = blocks.setdefault(time[:10], [])
+            later = (i for i, l in enumerate(block) if any(times.get(r, "") > time for r in REF_RE.findall(l)))
+            block.insert(next(later, len(block)), line)
             added += 1
         if added:
             self._write_timeline(labels, pre, blocks)

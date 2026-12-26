@@ -74,6 +74,11 @@ def _ranked(issues, today, extra=lambda issue: 0):
     return sorted(recent, key=lambda i: _order(weight(*judged(i.note)) + extra(i), due_in(i.note, today)))
 
 
+def fact_time(line):
+    """Sort key of a logged fact, `<date> <timeline line> <ISO time>`. Earlier versions logged no time: such a line opens its day."""
+    return line.rpartition("-->")[2].strip() or line[:10]
+
+
 def _has_news(entry):
     return any(entry.get(k) for k in ("events", "links", "lines"))
 
@@ -126,7 +131,7 @@ def _change(L, issue, entry, told, unit_md, due):
     text = told["text"] if told else events[-1]["why"] if events else ""
     if links and (not events or events[-1]["kind"] != "new"):
         text = f"{text} {L['linked'].format(', '.join(map(unit_md, links)))}".strip()
-    facts = [l[11:].split(" <!--ref:")[0] for l in sorted(lines)[-_MAX_FACTS:]]
+    facts = [l[11:].split(" <!--ref:")[0] for l in sorted(lines, key=fact_time)[-_MAX_FACTS:]]
     return [f"- {_head(issue, [_event_mark(L, entry), due])}" + (f": {text}" if text else "")] + [f"  {f}" for f in facts]
 
 

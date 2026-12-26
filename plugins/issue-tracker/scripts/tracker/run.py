@@ -963,7 +963,7 @@ class Runner:
                 self.ops.append(f"{issue.stem}: dropped a fact from an unlinked unit or with a malformed id")
                 continue
             try:
-                day = self.parse_ts(f["ts"]).date().isoformat()
+                time = self.parse_ts(f["ts"]).isoformat()
             except ValueError:
                 self.ops.append(f"{issue.stem}: dropped a fact with an unreadable time")
                 continue
@@ -972,16 +972,17 @@ class Runner:
                 continue
             ref = f"{f['unit']} {mid} {f['kind']}"
             shown = f"- {text}{self._link(f['unit'], mid)}"
-            items.append((day, f"{shown} <!--ref:{ref}-->", ref))
-            dates.append(day)
+            items.append((time, f"{shown} <!--ref:{ref}-->", ref))
+            dates.append(time[:10])
         note.drop_kind_tags(self.L)
         before = note.refs(self.L)
         # A fact in the log is told from there: the run that read it could not write the note.
-        before |= {r for d in self.state.data["days"].values() for l in d.get(issue.id, {}).get("lines", []) for r in REF_RE.findall(l)}
-        if note.add_timeline(self.L, items):
-            for day, line, ref in items:
+        logged = {r: daily.fact_time(l) for d in self.state.data["days"].values() for l in d.get(issue.id, {}).get("lines", []) for r in REF_RE.findall(l)}
+        before |= set(logged)
+        if note.add_timeline(self.L, items, logged):
+            for time, line, ref in items:
                 if ref not in before:
-                    self.state.log_change(self.today, issue.id, "lines", f"{day} {line}")
+                    self.state.log_change(self.today, issue.id, "lines", f"{time[:10]} {line} {time}")
             note.set("last_event", max([d.isoformat() for d in [parse_date(note.get("last_event"))] if d] + dates))
         state_text = sanitize_block(out["current_state"])
         if state_text:
@@ -1105,7 +1106,7 @@ class Runner:
         headliners = {i.id for i in daily.headliners(self.issues.values(), day, self.today)[0]}
         for i in sorted(self.issues.values(), key=lambda i: i.id):
             entry = day.get(i.id, {}) if i.id in headliners else {}
-            news = [daily.event(self.L, e) for e in entry.get("events", [])] + [told(l) for l in sorted(entry.get("lines", []))]
+            news = [daily.event(self.L, e) for e in entry.get("events", [])] + [told(l) for l in sorted(entry.get("lines", []), key=daily.fact_time)]
             if entry.get("lines"):
                 changed[i.id] = len(entry["lines"])
             if i.status == "active" or i.status == "closed" and i.id in changed:

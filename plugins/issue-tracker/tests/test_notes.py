@@ -179,7 +179,7 @@ class BodyTest(unittest.TestCase):
             ("2026-12-08", "- [blocker] b <!--ref:mail:th-1 m-3 blocker-->", "mail:th-1 m-3 blocker"),
             ("2026-12-06", "- [status] early <!--ref:mail:th-1 m-0 status-->", "mail:th-1 m-0 status"),
             ("2026-12-07", "- [status] dup <!--ref:mail:th-1 m-1 status-->", "mail:th-1 m-1 status"),
-        ])
+        ], {})
         self.assertEqual(added, 2)
         body = n.render()
         self.assertLess(body.index("### 2026-12-06"), body.index("### 2026-12-07"))
@@ -199,7 +199,7 @@ class BodyTest(unittest.TestCase):
 
     def test_remove_unit_lines_drops_only_that_unit(self):
         n = Note(NOTE)
-        n.add_timeline(LABELS, [("2026-12-08", "- [status] other <!--ref:mail:th-9 m-1 status-->", "mail:th-9 m-1 status")])
+        n.add_timeline(LABELS, [("2026-12-08", "- [status] other <!--ref:mail:th-9 m-1 status-->", "mail:th-9 m-1 status")], {})
         removed = n.remove_unit_lines(LABELS, "mail:th-9")
         self.assertEqual(removed, 1)
         out = n.render()
