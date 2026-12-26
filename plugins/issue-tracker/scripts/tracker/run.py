@@ -23,6 +23,7 @@ _STEM_BYTES = 230  # a file name holds 255 bytes, and an issue id, ".md" and ".t
 _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add", "anchors_remove")
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
 _UNREAD_RUNS = 3  # runs in a row an issue may stay partly unread before the daily note says so
+_LATE_DAYS = 7  # a promised date that passed longer ago is old news, as on the first run of this version
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
 _MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
@@ -1076,6 +1077,24 @@ class Runner:
 
     # ---- step 5: runner judgments, summary, daily note
 
+    def tell_late(self):
+        """Tell once that a date others promised the user has passed. Nothing about the issue changes.
+
+        Only in a full run: what a refresh logs is told a second time by the next morning's note.
+        Before close_idle, which may close the issue on the very day after the date.
+        An issue whose note could not be written is left to the next run, which reads the same messages again.
+        """
+        for issue in self.issues.values():
+            note, rec, days = issue.note, self.state.issue(issue.id), daily.due_in(issue.note, self.today)
+            if issue.status != "active" or note.get("waiting_on_others") in ("", "0") or note.get("waiting_on_me") not in ("", "0"):
+                continue
+            if days is None or not -_LATE_DAYS <= days < 0 or note.render() != issue.original:
+                continue
+            due = (self.today + timedelta(days=days)).isoformat()
+            if due > rec.get("late", ""):  # an agent that goes back to an earlier date brings no news
+                rec["late"] = due
+                self.log_event(issue, "late", due)
+
     def close_idle(self):
         """Close what has been quiet for limits.close_idle_days, counted from the last event or from when it was opened or resumed.
 
@@ -1258,6 +1277,7 @@ class Runner:
                     self.state.issue(issue.id)["force"] = True
                 self._checkpoint()
         if refresh is None:
+            self.tell_late()
             self.close_idle()
         self.close_pending()
         self.remember()

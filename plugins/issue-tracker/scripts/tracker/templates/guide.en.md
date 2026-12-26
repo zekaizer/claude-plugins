@@ -20,6 +20,7 @@ Where an ongoing issue stands is in the `Current state` of its note; open it whe
 - It makes an issue of anything you have a part in that takes more than a day. There is a daily cap; what falls outside it is found again when it gets new messages.
 - It groups threads and tickets about the same problem into that issue.
 - Of the issues in which you owe no answer, it closes the finished ones and those that have been quiet for long (14 days by default) with no deadline ahead. It reopens them when they move again.
+- When you wait for others and the deadline passes, the next note says so once, as `promised date passed` next to the name. If a new date is set and passes too, it says so again.
 
 ## Correcting a mistake
 

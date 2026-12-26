@@ -118,14 +118,19 @@ def _reasons(L, impact, days):
     return [L["why"].get(impact, ""), due_text(L, days)]
 
 
+def _events(entry):
+    """The last one speaks for the issue, so a promised date that passed comes before all else that happened."""
+    return sorted(entry.get("events", []), key=lambda e: e["kind"] != "late")
+
+
 def _event_mark(L, entry):
-    events = entry.get("events", [])
-    return L["e_" + events[-1]["kind"]] if events else ""
+    kinds = [e["kind"] for e in _events(entry)]
+    return ", ".join(L["e_" + k] for k in dict.fromkeys(k for k in reversed(kinds) if k in (kinds[-1], "late")))
 
 
 def _change(L, issue, entry, told, unit_md, due):
     """One issue's news: what the summary agent told, or the recorded facts where it told nothing."""
-    events, links = entry.get("events", []), entry.get("links", [])
+    events, links = _events(entry), entry.get("links", [])
     # Lines are logged in the order they were recorded; the sentence covers the first told["n"].
     lines = entry.get("lines", [])[told["n"] if told else 0:]
     text = told["text"] if told else events[-1]["why"] if events else ""

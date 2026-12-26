@@ -2585,6 +2585,165 @@ class SettledTodoTest(unittest.TestCase):
         self.assertEqual(self.todo(), ["1. Send Lee the plan. — [[Other]]"])
 
 
+class LatePromiseTest(unittest.TestCase):
+    """A date others promised the user is told once when it passes. The 9th is a Wednesday, the 12th a Saturday."""
+
+    LATE = "- [[SMMU]] (promised date passed): 2026-12-10\n"
+
+    def waiting(self, due="2026-12-10", extra="", ts="2026-12-08T22:10:00+09:00", **more):
+        """A world after the run of the 9th, whose issue waits for Kim's patch until `due`."""
+        w = World()
+        w.issue(extra=f"threads:\n  - mail:t1\n{extra}")
+        w.reply("track", track([fact("m1", "Kim promises the patch", "commitment", ts=ts)], **{"waiting_on_others": 1, "waiting_on_me": 0, "next_due": due, **more}))
+        w.run(9)
+        return w
+
+    def moved(self, w, **answer):
+        """The next runs find a message in the thread."""
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]}, NO_DISCOVERY)
+        w.reply("track", track([fact("m2", "Kim writes", ts="2026-12-10T20:00:00+09:00")], **answer))
+
+    def test_told_in_the_first_note_after_the_date_and_only_there(self):
+        w = self.waiting()
+        w.run(10)
+        self.assertNotIn("promised date passed", w.daily(10))
+        note = w.note("Issues/SMMU.md")
+        w.run(11)
+        self.assertIn(f"## What changed\n{self.LATE}", w.daily(11))
+        self.assertEqual(w.calls("summary")[-1]["args"]["issues"][0]["changes_today"], ["promised date passed: 2026-12-10"])
+        w.run(11, hour=8)
+        w.run(11, "--refresh", ISS, hour=9)
+        self.assertEqual(w.daily(11).count("promised date passed"), 1)
+        for day in (14, 15):
+            w.run(day)
+            self.assertNotIn("SMMU", w.daily(day))
+        undated = lambda text: re.sub(r"modified: .*|- waiting", "", text)
+        self.assertEqual(undated(w.note("Issues/SMMU.md")), undated(note))
+
+    def test_a_new_date_is_told_when_it_passes_and_an_old_one_is_not_told_again(self):
+        w = self.waiting()
+        w.run(11)
+        self.moved(w, next_due="2026-12-14", waiting_on_others=1)
+        w.run(14)
+        self.assertNotIn("promised date passed", w.daily(14))
+        w.run(15)
+        self.assertIn("(promised date passed): 2026-12-14\n", w.daily(15))
+        w.reply("track", track([fact("m3")], next_due="2026-12-10", waiting_on_others=1))
+        w.run(16, "--refresh", ISS)
+        w.run(16, hour=9)
+        self.assertNotIn("promised date passed", w.daily(16))
+
+    def test_the_users_own_date_goes_first(self):
+        w = self.waiting(due="2026-12-20", extra="due: 2026-12-10\n")
+        w.run(11)
+        self.assertIn(self.LATE, w.daily(11))
+        w = self.waiting(extra="due: 2026-12-20\n")
+        w.run(11)
+        self.assertNotIn("SMMU", w.daily(11))
+
+    def test_only_a_date_that_just_passed_is_told(self):
+        for due, told in (("2026-12-10", False), ("2026-12-09", True), ("2026-12-03", True), ("2026-12-02", False), ("", False)):
+            with self.subTest(due=due):
+                w = self.waiting(due="2026-12-20")
+                w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("next_due: 2026-12-20", f"next_due: {due}"))
+                w.run(10)
+                self.assertEqual("promised date passed" in w.daily(10), told)
+
+    def test_told_only_while_the_user_waits_and_owes_nothing(self):
+        for counts in ({"waiting_on_me": 1}, {"waiting_on_others": 0}):
+            w = self.waiting(**counts)
+            w.run(11)
+            self.assertNotIn("promised date passed", w.daily(11), counts)
+        for status in ("paused", "closed", "dropped"):
+            w = self.waiting()
+            w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", f"status: {status}"))
+            w.run(11)
+            self.assertNotIn("promised date passed", w.daily(11), status)
+        for answer in ({"waiting_on_others": 0}, {"next_due": "2026-12-16", "waiting_on_others": 1}):
+            w = self.waiting()
+            self.moved(w, **answer)
+            w.run(11)
+            self.assertNotIn("promised date passed", w.daily(11), answer)
+
+    def test_told_beside_what_else_happened(self):
+        w = self.waiting()
+        self.moved(w)
+        w.reply("summary", summary(changes=[(ISS, "Kim needs another week.")]))
+        w.run(11)
+        self.assertIn("- [[SMMU]] (promised date passed): Kim needs another week.\n", w.daily(11))
+        w = self.waiting(due="2026-12-20")
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", "status: closed").replace("2026-12-20", "2026-12-10"))
+        w.reply("track", track())
+        w.run(10)
+        w.reply("discover", {**NO_DISCOVERY, "reopen": [{"issue": ISS, "reason": "fails again"}]})
+        w.run(11)
+        self.assertIn("- [[SMMU]] (reopened, promised date passed): fails again\n", w.daily(11))
+
+    def test_a_late_promise_is_no_activity(self):
+        w = self.waiting(ts="2026-12-01T10:00:00+09:00", extra="opened: 2026-12-01\n")
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("opened: 2026-12-09", "opened: 2026-12-01"))
+        w.run(11)
+        self.assertIn(self.LATE, w.daily(11))
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        w.run(14)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        w.run(15)
+        self.assertIn("- [[SMMU]] (closed): no news for 14 days\n", w.daily(15))
+
+    def test_told_though_the_issue_is_closed_for_silence_in_the_same_run(self):
+        w = self.waiting(due="2026-12-24")
+        w.run(24)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        w.run(25)
+        self.assertIn("- [[SMMU]] (closed, promised date passed): no news for 16 days\n", w.daily(25))
+        w = self.waiting(due="2026-12-24")
+        with refusing("Issues/"):
+            w.run(25)
+        self.assertIn("- [[SMMU]] (promised date passed): 2026-12-24\n", w.daily(25))
+        w.run(28)
+        self.assertIn("- [[SMMU]] (closed): no news for 19 days\n", w.daily(28))
+
+    def test_a_refresh_leaves_it_to_the_note_of_the_next_morning(self):
+        w = self.waiting()
+        w.run(11, "--refresh", ISS)
+        self.assertNotIn("promised date passed", w.daily(11))
+        w.run(14)
+        self.assertIn(self.LATE, w.daily(14))
+        w.run(15)
+        self.assertNotIn("SMMU", w.daily(15))
+
+    def test_carried_until_a_note_told_it(self):
+        w = self.waiting(due="2026-12-11")
+        w.run(12)
+        w.run(14)
+        self.assertIn("(promised date passed): 2026-12-11\n", w.daily(14))
+        w.run(15)
+        self.assertNotIn("SMMU", w.daily(15))
+        w = self.waiting()
+        with mock.patch.object(Runner, "write_daily", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            w.run(11)
+        w.run(14)
+        self.assertIn(self.LATE, w.daily(14))
+
+    def test_a_note_that_could_not_be_written_is_told_of_by_the_next_run(self):
+        w = self.waiting(due="2026-12-20")
+        self.moved(w, next_due="2026-12-10", waiting_on_others=1)
+        with refusing("Issues/"):
+            w.run(11)
+        self.assertNotIn("promised date passed", w.daily(11))
+        w.run(14)
+        self.assertIn("(promised date passed)", w.daily(14))
+        self.assertIn("next_due: 2026-12-10", w.note("Issues/SMMU.md"))
+
+    def test_the_korean_note_and_a_failed_summary(self):
+        w = self.waiting()
+        cfg = w.home / "config.toml"
+        cfg.write_text(cfg.read_text().replace('language = "en"', 'language = "ko"'))
+        w.reply("summary", "FAIL")
+        w.run(11)
+        self.assertIn("- [[SMMU]] (약속한 기한 지남): 2026-12-10\n", w.daily(11))
+
+
 class GuideNoteTest(unittest.TestCase):
     """The usage guide in the vault is the runner's note, rewritten when the plugin version changes."""
 
@@ -2623,7 +2782,7 @@ class GuideNoteTest(unittest.TestCase):
         self.assertIn(f"guide_version: {__version__}", w.note("Guide.md"))
 
     def test_guides_name_every_section_the_user_sees(self):
-        keys = ("state", "timeline", "closing", "memo", "actions", "changes", "untracked", "problems", "instructions")
+        keys = ("state", "timeline", "closing", "memo", "actions", "changes", "untracked", "problems", "instructions", "e_late")
         for lang, labels in LABELS.items():
             text = (Path(__file__).parent.parent / "scripts" / "tracker" / "templates" / f"guide.{lang}.md").read_text()
             for key in keys:
