@@ -49,6 +49,12 @@ def fact(mid, text="reproduced after resume", kind="status", unit="mail:t1", ts=
     return {"unit": unit, "message_id": mid, "kind": kind, "text": text, "ts": ts}
 
 
+def done(rid, **more):
+    """What discovery reports of the request `rid` once nothing of it is left to do."""
+    return {"unit": rid.split("#")[0], "id": rid, "message_id": "m0", "title": "settled", "answer": "done", "ts": "2026-12-08T10:00:00+09:00",
+            "impact": "progress", "favored": False, **more}
+
+
 def with_property(note, *lines):
     """The note with properties added the way Obsidian does it, at the end."""
     front, body = note.split("\n---\n", 1)
@@ -845,7 +851,7 @@ class DiscoveryTest(unittest.TestCase):
         w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", due="2026-12-15"), NO_DISCOVERY)
         for day in (8, 9, 10, 11):
             w.run(day)
-        w.reply("discover", {**NO_DISCOVERY, "settled_requests": ["mail:u1"]}, NO_DISCOVERY)
+        w.reply("discover", {**NO_DISCOVERY, "requests": [done("mail:u1")]}, NO_DISCOVERY)
         w.run(14)
         self.assertEqual([r["id"] for r in w.calls("discover")[-1]["args"]["open_requests"]], ["mail:u1"])
         w.run(15)
@@ -894,7 +900,7 @@ class DiscoveryTest(unittest.TestCase):
 
     def test_what_follows_an_answered_request_is_judged_anew(self):
         w = self.w
-        w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", impact="blocking", favored=True), {**NO_DISCOVERY, "settled_requests": ["mail:u1"]},
+        w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", impact="blocking", favored=True), {**NO_DISCOVERY, "requests": [done("mail:u1")]},
                 self.asked("2026-12-09T10:00:00+09:00", "Kim asks for the cake money", impact="chore", favored=False))
         for day in (8, 9, 10):
             w.run(day)
@@ -902,7 +908,7 @@ class DiscoveryTest(unittest.TestCase):
 
     def test_a_new_request_does_not_take_the_deadline_of_an_answered_one(self):
         w = self.w
-        w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", due="2026-12-15"), {**NO_DISCOVERY, "settled_requests": ["mail:u1"]},
+        w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", due="2026-12-15"), {**NO_DISCOVERY, "requests": [done("mail:u1")]},
                 self.asked("2026-12-09T10:00:00+09:00", "Kim asks for the log"))
         for day in (8, 9, 10):
             w.run(day)
@@ -918,9 +924,57 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(w.run(9), 0, w.out)
         self.assertIn("1. Kim asks for a review\n", w.daily(9))
 
+    def test_a_promise_keeps_the_request_until_it_is_kept(self):
+        w = self.w
+        late = "2026-12-08T10:00:00+09:00"
+        w.reply("discover", self.asked(late, message_id="m1", answer="none"), self.asked(late, message_id="m1", id="mail:u1", answer="promised", due="2026-12-16"),
+                self.asked(late, message_id="m1", answer="none", due="2026-12-20"), NO_DISCOVERY)
+        shown = {}
+        for day in (9, 10, 11, 14, 15, 16, 17):
+            w.run(day)
+            shown[day] = re.findall(r"Kim asks for a review.*", w.daily(day))
+        self.assertEqual(shown, {9: ["Kim asks for a review"], 10: ["Kim asks for a review (6 days left)"], 11: ["Kim asks for a review (5 days left)"],
+                                 14: [], 15: [], 16: ["Kim asks for a review (due today)"], 17: []})
+
+    def test_a_request_found_when_it_is_done_already_is_left_out(self):
+        w = self.w
+        w.reply("discover", self.asked(message_id="m1", answer="done"), self.asked("2026-12-09T10:00:00+09:00", "Lee wants a date", message_id="m5", answer="promised"))
+        w.run(9)
+        self.assertEqual(w.state()["requests"], {})
+        w.run(10)
+        self.assertIn("1. Lee wants a date\n", w.daily(10))
+
+    def test_only_the_request_that_is_done_goes(self):
+        """The first two came in one mail, the third later in the same thread."""
+        rows = [self.ask("m1", "Kim wants the log", 10), self.ask("m1", "Kim wants the build", 10), self.ask("m2", "Lee wants a date", 11)]
+        for name, reports, left in (
+                ("by its id", [done("mail:u1#m1")], ["Kim wants the log", "Lee wants a date"]),
+                ("by its id, though another came in the same mail", [done("mail:u1#m1", message_id="m1")], ["Kim wants the log", "Lee wants a date"]),
+                ("answered in another thread", [done("mail:u1#m2", unit="mail:chat")], ["Kim wants the build", "Kim wants the log"]),
+                ("by its message, without an id", [done("", unit="mail:u1", message_id="m2")], ["Kim wants the build", "Kim wants the log"]),
+                ("both of one mail, without an id", [done("", unit="mail:u1", message_id="m1")] * 2, ["Lee wants a date"]),
+                ("its message beats an id given to all", [done("mail:u1", message_id="m2")], ["Kim wants the build", "Kim wants the log"]),
+                ("another one, asked and answered since", [done("", unit="mail:u1", message_id="m7")], ["Kim wants the build", "Kim wants the log", "Lee wants a date"])):
+            with self.subTest(name):
+                w = self.w = World()
+                w.reply("discover", {**NO_DISCOVERY, "requests": rows}, {**NO_DISCOVERY, "requests": reports}, NO_DISCOVERY)
+                w.run(9)
+                self.assertEqual(list(w.state()["requests"]), ["mail:u1", "mail:u1#m1", "mail:u1#m2"])
+                w.run(10)
+                self.assertEqual(self.shown(10), left)
+
+    def test_a_thread_that_answers_a_known_request_is_not_asked_about_again(self):
+        w = self.w
+        w.reply("discover", self.asked(message_id="m1"), {**NO_DISCOVERY, "active_units": [{"unit": "mail:chat", "about": "you sent the review", "verdict": "known"}],
+                                                          "requests": [done("mail:u1", unit="mail:chat")]}, NO_DISCOVERY)
+        w.run(9)
+        w.run(10)
+        self.assertEqual(len(w.calls("discover")), 2)
+        self.assertNotIn("Kim asks", w.daily(10))
+
     def test_answered_request_goes(self):
         w = self.w
-        w.reply("discover", self.asked(), {**NO_DISCOVERY, "settled_requests": ["mail:u1"]}, NO_DISCOVERY)
+        w.reply("discover", self.asked(), {**NO_DISCOVERY, "requests": [done("mail:u1")]}, NO_DISCOVERY)
         w.run(9)
         w.run(10)
         self.assertEqual(w.calls("discover")[1]["args"].get("open_requests"), [{"id": "mail:u1", "unit": "mail:u1", "title": "Kim asks for a review"}])
@@ -990,7 +1044,6 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(len(w.state()["requests"]), 17)
         self.assertIn("5. Request 04\n\n> [!note]- Also to do (12)\n> - Request 05\n", w.daily(9))
         self.assertIn("> - and 2 more\n", w.daily(9))
-        self.assertEqual(w.calls("discover")[0]["args"]["max_requests"], 10)
 
     def ask(self, mid, title, hour, day=8, **more):
         return {"unit": "mail:u1", "message_id": mid, "title": title, "ts": f"2026-12-{day:02d}T{hour:02d}:00:00+09:00", **more}
@@ -1010,7 +1063,7 @@ class DiscoveryTest(unittest.TestCase):
                     self.assertEqual(self.shown(day), ["Kim wants the log", "Lee wants a date"])
                 told = {r["title"]: r["id"] for r in w.calls("discover")[1]["args"]["open_requests"]}
                 self.assertEqual((len(told), len(set(told.values()))), (2, 2))
-                w.reply("discover", {**NO_DISCOVERY, "settled_requests": [told["Kim wants the log"]]}, NO_DISCOVERY)
+                w.reply("discover", {**NO_DISCOVERY, "requests": [done(told["Kim wants the log"])]}, NO_DISCOVERY)
                 w.run(11)
                 self.assertEqual(self.shown(11), ["Lee wants a date"])
 
@@ -3170,7 +3223,7 @@ class RoomTest(unittest.TestCase):
     def test_requests_of_one_room_are_kept_apart(self):
         w = self.w
         w.reply("discover", self.found(self.issue("Crash", "m1"), requests=[self.request("m2", "Kim wants the build"), self.request("m3", "Park wants a review")]),
-                self.found(verdict="known", settled_requests=["mail:r1#m2"]), self.found(verdict="known"))
+                self.found(verdict="known", requests=[done("mail:r1#m2")]), self.found(verdict="known"))
         w.run(9)
         self.assertIn("Kim wants the build", w.daily(9))
         self.assertIn("Park wants a review", w.daily(9))

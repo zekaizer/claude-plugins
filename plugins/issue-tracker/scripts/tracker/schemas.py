@@ -20,6 +20,8 @@ ROLES = ("owner", "decider", "asked", "affected", "informed")
 IMPACTS = ("schedule", "fault", "blocking", "direction", "progress", "chore")
 # What discovery made of an active unit. Asked for every one, so that a unit it passed over shows.
 VERDICTS = ("known", "new", "request", "none")
+# What came of a request so far. A promise is work still to do; the runner drops only what is done.
+ANSWERS = ("none", "promised", "done")
 JUDGMENT = {"role": {"enum": list(ROLES)}, "impact": {"enum": list(IMPACTS)}, "favored": B}
 
 URLS = _arr(_obj(["ref", "url"], ref=S, url=S))
@@ -32,8 +34,8 @@ DISCOVER = _obj(
     link_hints=_arr(_obj(["unit", "issue", "via"], unit=S, issue=S, via={"enum": ["anchor", "judgment"]}, reason=S)),
     new_issues=_arr(_obj(["title", "units", "messages", *JUDGMENT], title=S, summary=S, units=_arr(S), messages=_arr(S), anchors=_arr(S), **JUDGMENT)),
     reopen=_arr(_obj(["issue"], issue=S, reason=S)),
-    requests=_arr(_obj(["unit", "message_id", "title", "ts", "impact", "favored"], unit=S, id=S, message_id=S, title=S, ts=S, due=S, impact=JUDGMENT["impact"], favored=B)),
-    settled_requests=_arr(S),
+    requests=_arr(_obj(["unit", "message_id", "title", "answer", "ts", "impact", "favored"],
+                       unit=S, id=S, message_id=S, title=S, answer={"enum": list(ANSWERS)}, ts=S, due=S, impact=JUDGMENT["impact"], favored=B)),
     urls=URLS,
     covered=_arr(S),
 )

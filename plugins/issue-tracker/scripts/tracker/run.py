@@ -33,9 +33,8 @@ _UNREADABLE = "it cannot be read as UTF-8 text"
 _UNSTRUCK_RE = re.compile(r"^- (?!~~)(.*?)(?= <!--ref:)")
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
 _DISCOVER_HOURS = 120  # the longest window of one discovery call: a long weekend with its overlap is still one
-_MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
 _GIVE_UP = 3  # calls lost in a row after which a run reads no further: a model that hangs costs the call timeout each time
-_REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request, besides the last one before its deadline
+_REQUEST_NOTES = 3  # how many daily notes repeat a request that is not done, besides the last one before its deadline
 _FRONT_KEYS = (  # in the order of the note: what the reader opens it for, the lists, the runner's own
     "title", "status", "closed", "due", "next_due", "role", "impact", "favored", "waiting_on_me", "waiting_on_others", "blocked_since",
     "exit_criteria", "anchors", "threads", "rejected", "last_event", "opened", "id", "origin",
@@ -872,7 +871,7 @@ class Runner:
         known = {i.id: i for i in self._all() if i.id}
         quiet = [i for i in known.values() if i.status == "closed" and self.state.issue(i.id).get("quiet")]
         args = {
-            **self.common_args(), "max_requests": _MAX_REQUESTS,
+            **self.common_args(),
             "providers": [self._provider_arg(n, *spans[n]) for n in spans],
             "issues": [{
                 "id": i.id, "title": i.note.get("title"), "status": i.status, "last_event": i.note.get("last_event"),
@@ -935,7 +934,7 @@ class Runner:
                 changed[issue.id] = issue
         saved = all([self.save(i) for i in changed.values()])
         saved &= self._new_issues(out["new_issues"])
-        self._requests(out.get("requests", []), out.get("settled_requests", []))
+        self._requests(out.get("requests", []))
         return set(out["covered"]) & set(spans), saved
 
     def _ask_discovery(self, args, names):
@@ -972,7 +971,7 @@ class Runner:
         asked = {r.get("unit", k) for k, r in self.state.data["requests"].items()}
         held = {u for i in self._all() for u in i.note.get_list("threads") + i.note.get_list("rejected")}
         # An issue that holds a room says nothing about a new matter in it.
-        placed = {"new": reported | requests | {u for u in held if not self._is_room(u)}, "known": reported | held | asked,
+        placed = {"new": reported | requests | {u for u in held if not self._is_room(u)}, "known": reported | requests | held | asked,
                   "request": reported | requests | held | asked}
         return [r["unit"] for r in out["active_units"] if r["unit"] not in placed.get(r.get("verdict"), {r["unit"]})]
 
@@ -1057,29 +1056,35 @@ class Runner:
                 self.state.log_untracked(self.today, {"unit": unit, "title": title, "room": self._is_room(unit)})
         return saved
 
-    def _requests(self, found, settled):
-        """Take in requests to the user that are no issue. A known one counts as new only with a newer message.
+    def _requests(self, found):
+        """Take in requests to the user that are no issue, but for those done already. A known one counts as new only with a newer message.
 
         `messages` are the ones asking for it. Only a room adds them up - a later request in a thread may want something else.
         """
         known = self.state.data["requests"]
-        for key in settled:
-            if key in known:
-                known[key]["done"] = True
         rows = []
         for r in found:
             try:
                 ts = self.parse_ts(r["ts"]).isoformat()
             except ValueError:
                 ts = ""
-            if sanitize_line(r["title"]) and self.valid_unit(r["unit"]):
-                rows.append((r, ts, r.get("message_id") or ts))
+            message = r.get("message_id") or ts
+            if r.get("answer") == "done":
+                # The answer may stand in another unit. The message comes before the id: an agent may give one id to all requests of a thread.
+                asked = [k for k, q in known.items() if not q["done"] and q.get("unit", k) == r["unit"] and message in q.get("messages", [])]
+                key = r.get("id") if r.get("id") in asked or not asked else asked[0]
+                if key in known:
+                    known[key]["done"] = True
+            elif sanitize_line(r["title"]) and self.valid_unit(r["unit"]):
+                rows.append((r, ts, message))
         for key, (r, ts, message) in zip(self._request_keys([(r["unit"], r.get("id"), m) for r, _, m in rows]), rows):
-            if key in known and (not ts or ts <= known[key]["ts"]):
+            due, old = parse_date(r.get("due", "")), known.get(key, {})
+            if old and (not ts or ts <= old["ts"]):
+                if due and r.get("answer") == "promised":
+                    old["due"] = due.isoformat()
                 continue
             unit, title = r["unit"], sanitize_line(r["title"])
-            messages = [*known.get(key, {}).get("messages", []), message] if self._is_room(unit) else [message]
-            due, old = parse_date(r.get("due", "")), known.get(key, {})
+            messages = [*old.get("messages", []), message] if self._is_room(unit) else [message]
             # A reminder may leave the date out, or be worded so lightly that it looks like less. What follows an answered request is a new one.
             kept = {} if old.get("done") else old
             impacts = [i for i in (r.get("impact"), kept.get("impact")) if i in schemas.IMPACTS]
@@ -1117,7 +1122,7 @@ class Runner:
         return keys
 
     def _open_requests(self):
-        """Unanswered requests this note or a later one may show. Discovery watches them all, or an answered one would return."""
+        """Requests not done yet that this note or a later one may show. Discovery watches them all, or one that is done would return."""
         today = self.today.isoformat()
         return {u: r for u, r in self.state.data["requests"].items()
                 if not r["done"] and (today in r["days"] or len(r["days"]) < _REQUEST_NOTES or r["due"] >= today)}

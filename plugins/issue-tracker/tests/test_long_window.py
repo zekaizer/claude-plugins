@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 
 from scratch import setUpModule
-from test_run import NO_DISCOVERY, World, fact, refusing, track
+from test_run import NO_DISCOVERY, World, done, fact, refusing, track
 from tracker.agent import Claude
 
 
@@ -128,7 +128,7 @@ class LongWindowTest(unittest.TestCase):
         w = self.w
         ask = lambda unit, title: {"unit": f"mail:{unit}", "message_id": f"m-{unit}", "title": title, "ts": "2026-11-28T10:00:00+09:00", "impact": "progress", "favored": False}
         w.reply("discover", self.found(requests=[ask("u1", "Kim wants the log"), ask("u2", "Lee wants a date"), ask("u3", "Han wants a build")]),
-                self.found(settled_requests=["mail:u1"]), self.found(self.issue("Build broken", "u3")))
+                self.found(requests=[done("mail:u1")]), self.found(self.issue("Build broken", "u3")))
         w.run(9)
         self.assertEqual([r["title"] for r in w.calls("discover")[-1]["args"]["open_requests"]], ["Lee wants a date", "Han wants a build"])
         self.assertNotIn("Kim wants", w.daily(9))
