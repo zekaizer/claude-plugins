@@ -2,7 +2,7 @@
 import re
 from datetime import date
 
-_MAX_DO = 5  # to-dos told in full; the rest is named in a folded callout
+_MAX_DO = 5  # to-dos told in full; the rest gets one line each in a folded callout
 _MAX_CHANGES = 3  # changes told in full besides those of the to-dos
 _MAX_TOLD = 5  # changes the summary agent writes a sentence about
 _MAX_NAMED = 10
@@ -115,6 +115,10 @@ def _head(issue, marks):
     return f"[[{issue.stem}]]" + _marks(marks)
 
 
+def _entry(issue, marks, text):
+    return _head(issue, marks) + (f": {text}" if text else "")
+
+
 def _reasons(L, impact, days):
     """Why an entry stands where it does."""
     return [L["why"].get(impact, ""), due_text(L, days)]
@@ -153,7 +157,7 @@ def _below(L, issue, entry, told):
 def _change(L, issue, entry, told, due):
     """One issue's news as an entry of its own."""
     text, facts = _news(entry, told)
-    return [f"- {_head(issue, [_event_mark(L, entry), due])}" + (f": {text}" if text else "")] + [f"  - {f}" for f in facts]
+    return ["- " + _entry(issue, [_event_mark(L, entry), due], text)] + [f"  - {f}" for f in facts]
 
 
 def _folded(title, rows):
@@ -168,19 +172,19 @@ def _section(L, title, *blocks):
 
 
 def _actions(L, issues, day, today, requests, urls):
-    """(numbered entries, folded names, folded chores, issues told).
+    """(numbered entries, folded lines, folded chores, issues told).
 
     An issue the summary agent said nothing about speaks by its name.
     """
     acts, changes = day.get("_acts", {}), day.get("_changes", {})
     owed = _ranked([i for i in issues if i.status == "active" and (i.id in acts or is_owed(i.note, today))], today)
-    entries, chores = [], []  # entries: (sort key, date of the last message, text and the lines below it, short text, issue)
+    entries, chores = [], []  # entries: (sort key, date of the last message, text and the lines below it, one-line text, issue)
     for i in owed:
         days = due_in(i.note, today)
         entry, reasons = day.get(i.id, {}), _reasons(L, i.note.get("impact"), days)
         text = (f"{acts[i.id]} — " if i.id in acts else "") + _head(i, [_event_mark(L, entry), *reasons])
         told = "\n   - ".join([text, *_below(L, i, entry, changes.get(i.id))])
-        entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), told, _head(i, reasons), i))
+        entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), told, _entry(i, reasons, acts.get(i.id) or _standing(L, i)), i))
     for unit, r in requests.items():
         due = _day(r["due"])
         days = (due - today).days if due else None
@@ -226,17 +230,19 @@ def build(L, today, issues, state, problems, unit_md, days_covered=1):
     changes = []
     for i in due_now:
         if i not in changed and i not in acted:
-            standing = _standing(L, i)
-            changes.append(f"- {_head(i, [due_mark(i)])}" + (f": {standing}" if standing else ""))
+            changes.append("- " + _entry(i, [due_mark(i)], _standing(L, i)))
     for i in told:
         changes += _change(L, i, day[i.id], day.get("_changes", {}).get(i.id), due_mark(i))
-    rest = []
+    rest, grouped = [], []  # grouped: issues told above that got a thread today
     for i in changed:
         links = day[i.id].get("links", [])
-        open_above = i in told or i in acted
-        if links or not open_above:
-            marks = [] if open_above else [_event_mark(L, day[i.id]), due_mark(i)]
-            rest.append(_head(i, marks) + (f": {L['linked'].format(', '.join(map(unit_md, links)))}" if links else ""))
+        linked_text = L["linked"].format(", ".join(map(unit_md, links))) if links else ""
+        if i not in told and i not in acted:
+            reason, facts = _news(day[i.id], None)
+            rest.append(_entry(i, [_event_mark(L, day[i.id]), due_mark(i)], f"{facts[-1] if facts else reason} {linked_text}".strip()))
+        elif links:
+            grouped.append(_entry(i, [], linked_text))
+    rest += grouped
     count = len(rest)
     untracked = [unit_md(r["unit"], r["title"]) for r in day.get("_untracked", []) if r.get("room") or r["unit"] not in linked]
     if untracked:

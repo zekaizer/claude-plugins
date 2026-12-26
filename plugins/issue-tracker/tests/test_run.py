@@ -1183,7 +1183,7 @@ class PriorityTest(unittest.TestCase):
         w.reply("track", track(waiting_on_me=1))
         w.reply("summary", summary(*[(f"iss-20261209-0{n}", "act") for n in range(1, 7)]))
         w.run(9)
-        self.assertIn("> - [[Low — high]]\n", w.daily(9))
+        self.assertIn("> - [[Low — high]]: act\n", w.daily(9))
 
     def test_a_comparison_in_a_title_reads_right_in_the_note_its_name_and_the_link(self):
         w = self.w
@@ -1298,7 +1298,32 @@ class LayoutTest(unittest.TestCase):
         self.w.run(9)
         self.assertEqual(self.part(9, "Do today"), "1. [[Do]] (fault or recurrence)\n   - news of Do")
         self.assertEqual(self.part(9, "What changed"), "- [[Told]]\n  - news of Told\n\n> [!note]- Also changed (3)\n"
-                         "> - [[Do]]: Linked: Re: Do\n> - [[Told]]: Linked: Re: Told\n> - [[Only]]: Linked: Re: Only")
+                         "> - [[Only]]: Linked: Re: Only\n> - [[Do]]: Linked: Re: Do\n> - [[Told]]: Linked: Re: Told")
+
+    def test_folded_to_dos_say_what_to_do_or_where_it_stands(self):
+        rows = [(f"D{n}", "- state", {"waiting_on_me": 1, "impact": "fault"}) for n in range(5)]
+        ids = self.issues(*rows, ("Act", "- Lee waits.", {"waiting_on_me": 1, "impact": "blocking"}), ("Stands", "- Kim is away.\n- Lee waits.", {"waiting_on_me": 1}),
+                          ("Blank", "", {"waiting_on_me": 1}))
+        self.news(requests=[{"unit": "mail:u1", "title": "Kim asks for a review", "ts": "2026-12-08T10:00:00+09:00", "impact": "progress"}])
+        self.w.reply("summary", summary((ids[5], "Send Lee the log.")))
+        self.w.run(9)
+        self.assertEqual(self.part(9, "Do today").split("\n\n")[1].split("\n"), [
+            "> [!note]- Also to do (4)", "> - Kim asks for a review", "> - [[Act]] (others are blocked): Send Lee the log.",
+            "> - [[Stands]]: Kim is away.", "> - [[Blank]]"])
+
+    def test_folded_changes_say_what_happened_last(self):
+        a, b, c = self.issues(("Facts", "- state", {"impact": "chore"}), ("Reason", "- state", {"status": "closed", "impact": "chore"}),
+                              ("Name", "- state", {"status": "closed", "impact": "chore"}))
+        self.news(("Facts", []), reopen=[{"issue": b, "reason": "asked for again"}, {"issue": c}])
+        self.w.reply("track", track([fact("m1", "a first step", unit="mail:Facts"), fact("m2", "the second step", unit="mail:Facts", ts="2026-12-09T01:00:00+09:00")], "",
+                                    links=[{"unit": "mail:t9", "via": "anchor", "title": "Re: step"}]), track(state=""))
+        self.w.run(9)
+        rows = self.part(9, "What changed").split("\n")
+        self.assertEqual((rows[0], sorted(rows[1:])), ("> [!note]- Also changed (3)", [
+            "> - [[Facts]]: the second step Linked: Re: step", "> - [[Name]] (reopened)", "> - [[Reason]] (reopened): asked for again"]))
+        self.w.reply("track", track([fact("m3", "the third step", unit="mail:Facts", ts="2026-12-09T02:00:00+09:00")], ""))
+        self.w.run(9, "--refresh", a, hour=12)
+        self.assertIn("> - [[Facts]]: the third step Linked: Re: step\n", re.sub(r" \(\[source\]\([^)]*\)\)", "", self.w.daily(9)))
 
     def test_news_told_with_the_to_dos_is_not_called_none(self):
         a, = self.issues(("A", "- state", {"waiting_on_me": 1}))
@@ -1566,8 +1591,7 @@ class ResilienceTest(unittest.TestCase):
         w.reply("summary", summary(*[(f"iss-20261209-{n:02d}", f"act {n}") for n in range(1, 9)]))
         w.run(9)
         daily = w.daily(9)
-        self.assertIn("5. act 5 — [[T04]] (new)\n   - waiting\n\n> [!note]- Also to do (3)\n> - [[T05]]\n> - [[T06]]\n> - [[T07]]\n\n## What changed", daily)
-        self.assertNotIn("act 6", daily)
+        self.assertIn("5. act 5 — [[T04]] (new)\n   - waiting\n\n> [!note]- Also to do (3)\n> - [[T05]]: act 6\n> - [[T06]]: act 7\n> - [[T07]]: act 8\n\n## What changed", daily)
         self.assertEqual(re.findall(r"^- \[\[(.*?)\]\]", daily, re.M), ["T05", "T06", "T07"])
         self.assertIn("\n\n> [!note]- Also changed (4)\n> - [[T08]] (new)\n", daily)
         self.assertEqual(daily.count("(new)"), 12)
