@@ -48,7 +48,7 @@ Everything happens in your vault, under `Tracker/` by default. The tracker keeps
 
 ## Files
 
-Configuration and state live in the plugin data directory (`~/.claude/plugins/data/<plugin id>/`): `config.toml`, `guides/`, `state.json` and `log/`. `log/<date>.calls.jsonl` records every agent call and its answer, which is where to look when a note says something unexpected. Uninstalling the plugin deletes this directory unless you pass `--keep-data`; your vault is never deleted.
+Configuration and state live in the plugin data directory (`~/.claude/plugins/data/<plugin id>/`): `config.toml`, `guides/`, `state.json` and `log/`. `log/<date>.calls.jsonl` records every agent call and its answer, which is where to look when a note says something unexpected. `setup` makes the directory readable for your account only, as it holds message contents and, in `config.toml`, perhaps a token. Uninstalling the plugin deletes this directory unless you pass `--keep-data`; your vault is never deleted.
 
 ## Runner commands
 

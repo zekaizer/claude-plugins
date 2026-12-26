@@ -27,6 +27,13 @@ class CliTest(unittest.TestCase):
         self.cli("install")
         self.assertEqual((self.home / "config.toml").read_text(), "# mine\n")
 
+    def test_the_data_directory_is_closed_to_other_accounts(self):
+        """It holds tokens and what messages say. The user may have it from an earlier version, open."""
+        self.home.mkdir(parents=True, mode=0o755)
+        for _ in range(2):
+            self.cli("install")
+            self.assertEqual(self.home.stat().st_mode & 0o777, 0o700)
+
     def test_unconfigured_run_says_what_to_do(self):
         self.cli("install")
         code, out = self.cli("run")

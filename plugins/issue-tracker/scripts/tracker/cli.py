@@ -170,6 +170,7 @@ def cmd_install(home, a):
     home.mkdir(parents=True, exist_ok=True)
     src = PKG.parent
     if src.resolve() != home.resolve():
+        home.chmod(0o700)  # tokens in config.toml, message contents in state.json and log/
         shutil.copytree(PKG, home / "tracker", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(src / "issue_tracker.py", home / "issue_tracker.py")
     (home / "guides" / "providers").mkdir(parents=True, exist_ok=True)
