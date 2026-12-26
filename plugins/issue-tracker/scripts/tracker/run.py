@@ -972,6 +972,9 @@ class Runner:
             self.close(issue, done.get("reason", ""))
             if not self.save(issue):
                 rec["force"] = True
+                return
+            for key in daily.spoken_for(self.L, [issue], self.state.data["requests"]):
+                self.state.data["requests"][key]["done"] = True  # else it returns, as only an active issue speaks for it
 
     def apply_track(self, issue, out):
         note, rec = issue.note, self.state.issue(issue.id)

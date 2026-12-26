@@ -907,6 +907,44 @@ class DiscoveryTest(unittest.TestCase):
         for status in ("closed", "expired", "paused", "dropped"):
             self.assertIn("1. Kim asks for a review\n", self.linked("request", status=status), status)
 
+    def told_by_an_issue(self, kind, *later):
+        """The 9th: discovery finds a request due on the 23rd and SMMU cites its message as `kind`. The trackings after it answer `later`."""
+        w = World()
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("discover", self.asked(message_id="m9", due="2026-12-23"), NO_DISCOVERY)
+        w.reply("track", track([fact("m9", unit="mail:u1", kind=kind)], links=[{"unit": "mail:u1", "via": "anchor"}]), *later)
+        w.run(9)
+        return w
+
+    def test_a_request_is_done_once_the_tracker_closed_the_issue_that_tells_of_it_as_finished(self):
+        finished = track([fact("m10", "you sent the log", unit="mail:u1")], close={"met": True, "reason": "fixed"})
+        for kind, shown in (("request", False), ("status", True)):
+            with self.subTest(kind=kind):
+                w = self.told_by_an_issue(kind, finished)
+                w.run(9, "--refresh", ISS, hour=12)
+                self.assertIn("status: closed", w.note("Issues/SMMU.md"))
+                self.assertEqual("Kim asks" in w.daily(9), shown)
+                w.run(23)
+                self.assertEqual("Kim asks" in w.daily(23), shown)
+                w.reply("discover", self.asked("2026-12-23T10:00:00+09:00", "Kim asks for the next log", message_id="m11"))
+                w.run(24)
+                self.assertIn(f"1. Kim asks for the next log{' (1 days late)' if shown else ''}\n", w.daily(24))
+
+    def test_a_request_comes_back_when_the_issue_that_tells_of_it_is_closed_for_silence(self):
+        w = self.told_by_an_issue("request", track())
+        w.run(23)
+        self.assertIn("- [[SMMU]] (closed): no news for 14 days", w.daily(23))
+        self.assertIn("1. Kim asks for a review (due today)\n", w.daily(23))
+
+    def test_a_request_is_not_done_when_the_close_could_not_be_written(self):
+        w = self.told_by_an_issue("request", track(close={"met": True, "reason": "fixed"}), track())
+        with refusing("Issues/"):
+            w.run(9, "--refresh", ISS, hour=12)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", "status: paused"))
+        w.run(10)
+        self.assertIn("1. Kim asks for a review (13 days left)\n", w.daily(10))
+
     def test_a_later_request_in_a_thread_is_not_hidden_by_the_one_the_issue_tells_of(self):
         w = self.w
         w.issue(extra="threads:\n  - mail:u1\n")

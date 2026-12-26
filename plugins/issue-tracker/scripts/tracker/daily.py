@@ -180,12 +180,16 @@ def _section(L, title, *blocks):
     return [f"## {title}", body or L["none"], ""]
 
 
+def spoken_for(L, issues, requests):
+    """Keys of the requests these issues tell of: a timeline cites the message as asked or promised. Holding its thread is not enough."""
+    cited = {tuple(ref.split(" ")[:2]) for i in issues for ref in i.note.refs(L) if ref.endswith(_ASKS)}
+    return {k for k, r in requests.items() if cited & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
+
+
 def _requests(L, issues, state, today):
-    """Requests of today's note that no issue speaks for."""
-    # Only an active issue that cites the message as asked or promised speaks for a request; holding its thread is not enough.
-    spoken = {tuple(ref.split(" ")[:2]) for i in issues if i.status == "active" for ref in i.note.refs(L) if ref.endswith(_ASKS)}
-    return {k: r for k, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"]
-            and not spoken & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
+    """Requests of today's note that no active issue speaks for."""
+    spoken = spoken_for(L, [i for i in issues if i.status == "active"], state.data["requests"])
+    return {k: r for k, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"] and k not in spoken}
 
 
 def _actions(L, issues, state, today, idle_days):
