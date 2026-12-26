@@ -6,7 +6,8 @@ import time
 from pathlib import Path
 
 PROMPTS = Path(__file__).parent / "prompts"
-_BUSY = (429, 503, 529)  # api_error_status values a fallback model can get past
+_TIMED_OUT = 408
+_BUSY = (_TIMED_OUT, 429, 503, 529)  # api_error_status values a fallback model can get past
 
 
 class AgentError(Exception):
@@ -81,7 +82,11 @@ class Claude:
         return cmd + list(c["args"])
 
     def call(self, task, args, schema, tools=()):
-        """Run one task prompt and return its structured output. Retries once; raises AgentError."""
+        """Run one task prompt and return its structured output. Raises AgentError.
+
+        A busy or silent model is left for the next of the chain. Any other failure is tried once more, but not a
+        timeout: it would cost the same long wait again.
+        """
         prompt = (PROMPTS / f"{task}.md").read_text(encoding="utf-8")
         # After a rejected answer a mid-tier model tends to send an empty one that passes.
         prompt += "\n\nAnswer once, with every required field. If the answer is rejected, send all of it again, corrected, never a shorter one."
@@ -106,7 +111,7 @@ class Claude:
                 if e.status in _BUSY and self.at + 1 < len(self.chain):
                     self._move(self.at + 1)
                 else:
-                    tries -= 1
+                    tries = 0 if e.status == _TIMED_OUT else tries - 1
         raise err
 
     def _move(self, to):
@@ -134,7 +139,7 @@ class Claude:
                 timeout=timeout, cwd=self.cwd, env={**os.environ, **self.cfg["claude"]["env"]},
             )
         except subprocess.TimeoutExpired:
-            raise AgentError(f"timed out after {timeout}s") from None
+            raise AgentError(f"timed out after {timeout}s", _TIMED_OUT) from None
         except FileNotFoundError:
             raise AgentError(f"{self.cfg['claude']['bin']} not found") from None
         try:

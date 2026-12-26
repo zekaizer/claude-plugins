@@ -1,9 +1,11 @@
 import json
 import os
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tracker.agent import AgentError, Claude, builtin_tools
 from tracker.config import DEFAULTS, load
@@ -17,6 +19,18 @@ def make_cfg(**over):
     cfg["claude"]["bin"] = FAKE
     cfg.update(over)
     return cfg
+
+
+def hanging():
+    """The scripted answer HANG stands for a call that ran into its timeout."""
+    real = subprocess.run
+
+    def run(cmd, **kw):
+        p = real(cmd, **kw)
+        if p.stdout == "HANG":
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return p
+    return mock.patch("tracker.agent.subprocess.run", run)
 
 
 class FakeDir:
@@ -98,6 +112,17 @@ class ClaudeTest(unittest.TestCase):
         self.assertEqual(claude.call("summary", {}, {"type": "object"}), {"ok": 2})
         self.assertEqual(self.flags(3), ("haiku", None))
         self.assertEqual(claude.switched, ["opus -> sonnet", "sonnet -> haiku"])
+
+    def test_a_timeout_moves_the_run_to_the_next_model_and_is_not_repeated_on_the_last(self):
+        claude = self.chain()
+        self.fake.reply("summary", "HANG", {"ok": 1, "_models": ["claude-sonnet-5-5"]})
+        with hanging():
+            self.assertEqual(claude.call("summary", {}, {"type": "object"}), {"ok": 1})
+            self.assertEqual((self.flags(1), claude.switched), (("sonnet", "haiku"), ["opus -> sonnet"]))
+            self.fake.reply("summary", "HANG")
+            with self.assertRaisesRegex(AgentError, "timed out"):
+                claude.call("summary", {}, {"type": "object"})
+        self.assertEqual([self.flags(n)[0] for n in range(2, len(self.fake.calls()))], ["sonnet", "haiku"])
 
     def test_other_errors_and_an_empty_chain_do_not_switch(self):
         claude = self.chain()

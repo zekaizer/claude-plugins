@@ -28,6 +28,8 @@ else:
 denied = [{"tool_name": n, "tool_input": i} for n, i in out.pop("_denied", [])] if isinstance(out, dict) else []
 if out == "FAIL":
     print(json.dumps({"is_error": True, "subtype": "error_max_turns", "permission_denials": [{"tool_name": "Bash"}]}))
+elif out == "HANG":
+    print("HANG", end="")
 elif isinstance(out, str) and out.startswith("API"):
     print(json.dumps({"is_error": True, "subtype": "success", "api_error_status": int(out[3:]), "result": f"API Error: {out[3:]} no\nluck"}))
 elif isinstance(out, str):
