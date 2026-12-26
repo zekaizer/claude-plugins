@@ -21,6 +21,7 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣_.@:+=,;~$%&/-]+")
 _URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#@!$&*+,;=%-]+")
 _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add", "anchors_remove")
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
+_UNREAD_RUNS = 3  # runs in a row an issue may stay partly unread before the daily note says so
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
 _MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
@@ -893,6 +894,8 @@ class Runner:
         if not rounds and (rec.get("backfill") or rec.get("force") or rec.get("edited")):
             spans = {n: [(f - timedelta(hours=self.lim["overlap_hours"]), self.now)] for n, f in self.fresh.items()}
             rounds = 1 if spans else 0
+        if rounds:
+            rec["unread"] = rec.get("unread", 0) + 1
         done = {}
         for i in range(rounds):
             part = {n: w[i] for n, w in spans.items() if len(w) > i}
@@ -933,11 +936,13 @@ class Runner:
                     self.state.set_last_ok(issue.id, name, min(part[name][1], self.fresh[name]))
             if not set(out["covered"]) >= set(part):
                 rec["force"] = True
+                if rec["unread"] >= _UNREAD_RUNS:
+                    self.problem(f"{issue.stem}: not read to the end in {rec['unread']} runs in a row", "n_track", f"[[{issue.stem}]]")
                 return
             rec["backfill"] = [u for u in rec.get("backfill", []) if u not in sent]
         if rounds:
-            rec.pop("force", None)
-            rec.pop("edited", None)
+            for key in ("force", "edited", "unread"):
+                rec.pop(key, None)
         # Only the newest window may close: an older one can call an issue finished that came back later.
         if done.get("met") and not rec.get("keep_open") and issue.note.get("waiting_on_me") in ("", "0"):
             self.close(issue, done.get("reason", ""))

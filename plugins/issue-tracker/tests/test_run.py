@@ -1331,6 +1331,20 @@ class ResilienceTest(unittest.TestCase):
         w.run(9)
         self.assertNotIn("mail", w.state()["issues"]["iss-20261209-01"]["last_ok"])
 
+    def test_an_issue_that_cannot_be_read_to_the_end_is_told_from_the_third_run_on(self):
+        w = self.w
+        told = "- No news could be read for [[SMMU]]. The next run tries again.\n"
+        cut, whole = {**track(), "covered": []}, track()
+        w.reply("track", cut, cut, cut, cut, whole, cut, "FAIL", "FAIL", cut)
+        for day, count in ((9, 0), (10, 0), (11, 1), (14, 1), (15, 0)):
+            w.run(day)
+            self.assertEqual(w.daily(day).count(told), count, day)
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]}, NO_DISCOVERY)
+        for day, count in ((16, 0), (17, 1), (18, 1)):
+            w.run(day)
+            self.assertEqual(w.daily(day).count(told), count, day)
+        self.assertEqual(len(w.calls("track")), 9)
+
     def test_unreachable_provider_is_named_in_plain_words(self):
         w = self.w
         w.reply("check", {"providers": [{"name": "mail", "reachable": False}]})
