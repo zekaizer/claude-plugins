@@ -1166,7 +1166,10 @@ class Runner:
         self.check_providers()
         if self.fresh and refresh is None:
             self.discover()
-            self._checkpoint()
+        # Discovery names a thread once, so a target stays on record until it has been tracked to the end.
+        for iid in self.targets:
+            self.state.issue(iid)["force"] = True
+        self._checkpoint()
         if refresh is None:
             self.show_requests()
         if self.fresh:

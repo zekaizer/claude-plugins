@@ -1064,6 +1064,54 @@ class ResilienceTest(unittest.TestCase):
         self.assertEqual(w.calls("track")[-1]["args"]["providers"][0]["since"], "2026-11-26T06:30:00+09:00")
         self.assertIn("m1 status-->", w.note("Issues/SMMU.md"))
 
+    def die_tracking(self, stem):
+        """The process ends when it comes to this issue; what it saved before stays."""
+        real = Runner.track
+
+        def track_or_die(runner, issue):
+            if issue.stem == stem:
+                raise KeyboardInterrupt
+            return real(runner, issue)
+        return mock.patch.object(Runner, "track", track_or_die)
+
+    def test_issues_not_yet_tracked_when_a_run_died_are_tracked_by_the_next(self):
+        w = self.w
+        w.issue("Zoom", extra="threads:\n  - mail:z1\n")
+        w.run(9)
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}, {"unit": "mail:z1"}]}, NO_DISCOVERY)
+        with self.die_tracking("Zoom"), self.assertRaises(KeyboardInterrupt):
+            w.run(10)
+        before = len(w.calls("track"))
+        w.run(10, hour=8)
+        self.assertEqual([c["args"]["issue"]["title"] for c in w.calls("track")[before:]], ["Zoom fault"])
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), before + 1)
+
+    def test_an_issue_resumed_while_no_source_answers_is_tracked_by_the_next_run(self):
+        w = self.w
+        w.run(9)
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", "status: paused"))
+        w.run(10)
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: paused", "status: active"))
+        w.reply("check", {"providers": [{"name": "mail", "reachable": False}]}, CHECK_OK)
+        w.run(11)
+        self.assertEqual(len(w.calls("track")), 1)
+        w.run(14)
+        w.run(15)
+        self.assertEqual(len(w.calls("track")), 2)
+
+    def test_a_target_from_a_source_with_nothing_newer_is_tracked_once(self):
+        w = self.w
+        config = w.home / "config.toml"
+        config.write_text(config.read_text().replace("[limits]\n", "[limits]\noverlap_hours = 0\n"))
+        w.reply("check", {"providers": [{"name": "mail", "reachable": True, "fresh_until": "2026-12-09T06:00:00+09:00"}]})
+        w.run(9)
+        for day, old, new in ((10, "active", "paused"), (11, "paused", "active")):
+            w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace(f"status: {old}", f"status: {new}"))
+            w.run(day)
+        w.run(14)
+        self.assertEqual(len(w.calls("track")), 2)
+
     def test_uncovered_provider_does_not_advance(self):
         w = self.w
         w.reply("track", {"facts": [], "current_state": "", "covered": []})
