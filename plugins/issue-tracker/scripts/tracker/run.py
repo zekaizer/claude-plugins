@@ -249,7 +249,10 @@ class Runner:
             else:
                 scraps = self.vault.read_garbled(path)
                 unknown |= not scraps
-                self._skip(Issue(path, salvage(scraps), ""), _UNREADABLE)
+                issue = Issue(path, salvage(scraps), "")
+                if "\ufffd" in issue.note.get("title"):
+                    issue.note.set("title", issue.stem)
+                self._skip(issue, _UNREADABLE)
         self._hold(unknown)
         for issue in list(self.issues.values()):
             if issue.status == "candidate":
@@ -751,7 +754,7 @@ class Runner:
                 # Resting issues pile up over the months, so only the open ones carry their state.
                 **({"current_state": i.note.section(self.L["state"]).strip()} if i.status == "active" else {}),
                 **({"quiet": True} if i in quiet else {}),
-            } for i in known.values() if i.original],
+            } for i in known.values() if i.path],
             "history_since": (self.now - timedelta(days=self.lim["backfill_days"])).isoformat(),
             "open_requests": [{"id": k, "unit": r.get("unit", k), "title": r["title"]} for k, r in self._open_requests().items()],
         }

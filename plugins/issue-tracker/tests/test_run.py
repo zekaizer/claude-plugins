@@ -2591,11 +2591,28 @@ class SkippedNoteTest(unittest.TestCase):
                 self.assertEqual(self.stems(w), ["Boot hang", "SMMU"])
                 self.assertIn("SMMU news", w.daily(9))
                 self.assertIn("- Issues/Boot hang.md was skipped: check its frontmatter, status and id, and that it can be read as UTF-8 text.\n", w.daily(9))
-                self.assertEqual([i["title"] for i in w.calls("discover")[-1]["args"]["issues"]], ["SMMU fault"])
                 mend()
                 w.run(10)
                 self.assertIn("the vendor answered", w.daily(10))
                 self.assertIn("벤더 답 대기", w.note("Issues/Boot hang.md"))
+
+    def test_a_new_thread_of_one_in_another_encoding_is_linked_once_it_is_mended(self):
+        for how, title, told_as in (("cp949", "부팅 멈춤", "boards"), ("cp949", "Boot hang", "Boot hang"), ("utf-16", "부팅 멈춤", "부팅 멈춤")):
+            with self.subTest(how, title=title):
+                w = World()
+                w.reply("discover", self.found(self.new(title, "mail:a", "a1")),
+                        self.found(unit="mail:b", verdict="known", link_hints=[{"unit": "mail:b", "issue": "iss-20261208-01", "via": "judgment", "reason": "same board"}]), NO_DISCOVERY)
+                w.run(8)
+                issues = w.vault / "Tracker" / "Issues"
+                (issues / f"{title}.md").rename(issues / "boards.md")
+                mend = self.unreadable(w, how, "boards")
+                w.run(9)
+                told = w.calls("discover")[-1]["args"]["issues"]
+                self.assertEqual([(i["id"], i["title"], i["status"], i["threads"]) for i in told], [("iss-20261208-01", told_as, "active", ["mail:a"])])
+                mend()
+                w.run(10)
+                self.assertEqual(self.stems(w), ["boards"])
+                self.assertIn("  - mail:a\n  - mail:b\n", w.note("Issues/boards.md"))
 
     def test_a_closed_one_that_could_not_be_read_reopens_on_the_news_that_came(self):
         for how in ("cp949", "utf-16", "no permission"):
