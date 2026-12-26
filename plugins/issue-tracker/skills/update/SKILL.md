@@ -11,7 +11,7 @@ The user tells you something about a tracked issue in their own words. Turn it i
 
 ## 1. Find the issue
 
-Run `RUN issues`. It prints a JSON list of `id`, `title`, `status` and `path`. Match the user's words against titles and ids. If more than one issue could be meant, or none, show the closest few (title, status, id) and ask. An issue with an empty `id` was added by hand and not registered yet: run `RUN run --refresh` once, then list again.
+Run `RUN issues`. It prints a JSON list of `id`, `title`, `status` and `path`. Match the user's words against titles and ids. If more than one issue could be meant, or none, show the closest few (title, status, id) and ask. An issue with an empty `id` was added by hand and not registered yet: run `RUN run --refresh` once, then list again. A one-off request in the daily note that links to no issue note has none: say that it cannot be marked as done and leaves the note by itself, and put nothing on another issue for it.
 
 Then run `RUN issues <id>` for its current `exit_criteria`, `due` (set by the user), `next_due` (found in messages), `anchors`, `threads`, `current_state` and `memo`.
 
@@ -49,5 +49,5 @@ A paused or closed issue is written but not re-tracked; the output says so.
 |---|---|
 | 1 | The vault could not be read or written. Show the error, say whether the printed state is the saved one, and suggest `/issue-tracker:doctor` |
 | 2 | A configuration or usage problem. Read the message, and suggest `/issue-tracker:doctor` if it names the config |
-| 3 | The patch was refused and nothing was written. The message says why, for example a thread already linked to another issue. Fix the patch and run again |
+| 3 | The patch was refused and nothing was written. The message says why, for example a thread already linked to another issue. Fix the patch and run again. `no issue with id` for an issue that `RUN issues` lists means its note cannot be read, for example for an unknown `status`: the user has to correct that in the note |
 | 75 | A scheduled run holds the lock. Say so and offer to try again in a few minutes |
