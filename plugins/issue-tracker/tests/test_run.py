@@ -1671,6 +1671,16 @@ class ResilienceTest(unittest.TestCase):
         w.run(10)
         self.assertEqual(len(w.calls("track")), 2)
 
+    def test_a_failed_search_for_new_issues_does_not_read_as_there_being_none(self):
+        for lang, told in (("en", "- The search for new issues failed. Something new may be missing from this note; the next run looks again.\n"),
+                           ("ko", "- 새 이슈를 찾는 작업이 실패했습니다. 새로 생긴 일이 이 노트에 없을 수 있고, 다음 실행에서 다시 찾습니다.\n")):
+            w = World()
+            cfg = w.home / "config.toml"
+            cfg.write_text(cfg.read_text().replace('language = "en"', f'language = "{lang}"'))
+            w.reply("discover", "FAIL")
+            w.run(9)
+            self.assertIn(told, w.daily(9))
+
     def test_failed_summary_falls_back_to_the_recorded_facts(self):
         w = self.w
         w.reply("summary", "FAIL")
