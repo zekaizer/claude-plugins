@@ -1238,10 +1238,9 @@ class Runner:
             note.set("last_event", max([d.isoformat() for d in [parse_date(note.get("last_event"))] if d] + dates))
         state_text = sanitize_block(out["current_state"])
         restated = state_text not in ("", note.section(self.L["state"]).strip())
-        if state_text:
-            note.set_section(self.L["state"], state_text)
         # An answer that brings neither facts nor a new state changes none of these, unless the user edited the issue or it was never read before.
         owed = out if out["facts"] or restated or rec.get("edited") or not read else {}
+        ids = {i["id"] for i in rec.get("open", [])}
         if owed.get("open_items"):
             mine = {i["id"] for i in rec.get("open", []) if i["who"] == "user"}
             rec["open"] = self._merge_items(rec.get("open", []), owed["open_items"])
@@ -1250,6 +1249,9 @@ class Runner:
             note.set("next_due", daily.next_due(rec["open"], self.today))
             if mine - {i["id"] for i in rec["open"] if i["who"] == "user"}:
                 self.state.day(self.today).get("_acts", {}).pop(issue.id, None)  # it may tell of what is settled, and the summary may not run again today
+        # A new wording with nothing new behind it stays out: a mid-tier model may write there that no message came in.
+        if state_text and (out["facts"] or rec.get("edited") or not read or ids != {i["id"] for i in rec.get("open", [])}):
+            note.set_section(self.L["state"], state_text)
         if owed.get("blocked"):
             if not note.get("blocked_since"):
                 note.set("blocked_since", self.today.isoformat())

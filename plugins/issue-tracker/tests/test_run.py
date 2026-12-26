@@ -3770,6 +3770,15 @@ class OpenItemsTest(unittest.TestCase):
         self.answer(23, item("other", "Kim tells Lee", "2026-12-28", id="2"))
         self.assertEqual(self.numbers()[2], "2026-12-28")
 
+    def test_a_state_reworded_without_facts_replaces_the_recorded_one_only_when_an_item_moved(self):
+        for moved, kept in ((item(what="a", id="1"), True), (item(what="a", id="1", done=True), False), (item(what="b"), False)):
+            with self.subTest(moved=moved):
+                self.setUp()
+                self.w.reply("track", track([fact("d9")], "- Kim waits for a", open_items=[item(what="a")]), track([], "No new messages, the state stands.", open_items=[moved]))
+                self.w.run(9)
+                self.w.run(10, "--refresh", ISS)
+                self.assertEqual("- Kim waits for a\n" in self.w.note("Issues/SMMU.md"), kept)
+
     def test_a_deadline_with_nothing_after_it_shows_as_late(self):
         self.answer(9, item(what="tell Kim", due="2026-12-10"), item(what="reply to Lee", due="2026-12-14"), item(what="undated"))
         self.w.run(16)
