@@ -2109,6 +2109,11 @@ class ResilienceTest(unittest.TestCase):
         self.assertEqual(len(w.calls("track")[0]["args"]["user_instructions"]), 2000)
         told = "- Only the first 2000 characters of Instructions.md were read. What follows has no effect, so shorten the note.\n"
         self.assertIn(told, w.daily(9))
+        w.run(10)
+        self.assertNotIn(told, w.daily(10))
+        self.assertIn("Instructions.md: truncated", w.out)
+        w.run(16)
+        self.assertIn(told, w.daily(16))
 
 
 class ReviewRegressionTest(unittest.TestCase):

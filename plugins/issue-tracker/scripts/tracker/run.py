@@ -261,7 +261,7 @@ class Runner:
         self.instructions = texts.get(self.L["instructions"], "")
         if len(self.instructions) > cap:
             self.instructions = self.instructions[:cap]
-            self.problem(f"{self.L['instructions']}: truncated to {cap} chars", "n_instructions", cap, self.L["instructions"])
+            self.remind(f"{self.L['instructions']}: truncated to {cap} chars", "n_instructions", cap, self.L["instructions"])
         self.dailies = {p: texts[p] for p in daily_paths if p in texts}
         self.taken_stems = {PurePosixPath(p).stem for p in issue_paths}
         # The news of an issue whose note is gone is still on record under its id.
