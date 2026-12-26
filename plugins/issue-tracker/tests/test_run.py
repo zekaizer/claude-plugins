@@ -2517,11 +2517,13 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(self.stems(), ["Crash", "Log missing"])
 
     def test_a_request_named_with_its_unit_is_left_to_the_issue_that_tells_of_it(self):
-        w = self.w
-        w.reply("discover", self.found(self.issue("Crash", "m1"), requests=[self.request("mail:r1#m3", "Kim wants the log")]))
-        w.reply("track", track([fact("m3", unit="mail:r1", kind="request")]))
-        w.run(9)
-        self.assertNotIn("Kim wants the log", w.daily(9))
+        for front in ("mail:r1#", "mail:"):
+            self.setUp()
+            w = self.w
+            w.reply("discover", self.found(self.issue("Crash", "m1"), requests=[self.request(f"{front}m3", "Kim wants the log")]))
+            w.reply("track", track([fact("m3", unit="mail:r1", kind="request")]))
+            w.run(9)
+            self.assertNotIn("Kim wants the log", w.daily(9), front)
 
     def test_a_second_answer_names_the_same_message_without_its_unit(self):
         w = self.w

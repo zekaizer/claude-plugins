@@ -74,10 +74,11 @@ def _is_anchor(ref):
 
 
 def _bare_id(message_id, units):
-    """The provider's own id of a message in one of these units: agents may put the unit in front (`mail:43#131`), even twice."""
+    """The provider's own id of a message in one of these units: agents may put the unit in front (`mail:43#131`), even twice, or the provider (`mail:131`)."""
     while front := next((f"{u}#" for u in units if message_id.startswith(f"{u}#")), ""):
         message_id = message_id[len(front):]
-    return message_id
+    provider, _, rest = message_id.partition(":")
+    return rest if "#" not in rest and any(u.startswith(f"{provider}:") for u in units) else message_id
 
 
 def parse_date(value):
