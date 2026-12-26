@@ -4534,6 +4534,12 @@ class DoctorTest(unittest.TestCase):
         w.run(12)
         self.assertEqual(self.fails(13), [])
 
+    def test_removing_the_timer_also_ends_a_run_that_waits_for_its_next_attempt(self):
+        with mock.patch("tracker.cli._systemctl") as systemctl:
+            self.timer("remove")
+        self.assertIn(mock.call("stop", "issue-tracker.service"), systemctl.mock_calls)
+        self.assertEqual(list(self.units.iterdir()), [])
+
     def test_a_run_in_progress_is_not_taken_for_a_broken_one(self):
         w = self.w
         (w.home / "log" / "2026-12-09.log").write_text("06:30:00 run start refresh=None dry_run=False\n")

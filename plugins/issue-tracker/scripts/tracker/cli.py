@@ -227,6 +227,7 @@ def cmd_timer(home, a):
         return r.returncode
     if a.action == "remove":
         _systemctl("disable", "--now", f"{UNIT}.timer")
+        _systemctl("stop", f"{UNIT}.service")  # one that failed would start again without the timer
         for name in (f"{UNIT}.service", f"{UNIT}.timer"):
             (unit_dir() / name).unlink(missing_ok=True)
         _systemctl("daemon-reload")
