@@ -39,7 +39,7 @@ DISCOVER = _obj(
 )
 
 TRACK = _obj(
-    ["facts", "current_state", "covered", *JUDGMENT],
+    ["facts", "current_state", "covered", "waiting_on_me", *JUDGMENT],
     facts=_arr(_obj(["unit", "message_id", "kind", "text", "ts"], unit=S, message_id=S, kind={"enum": list(KINDS)}, text=S, ts=S)),
     **JUDGMENT, current_state=S, waiting_on_me=I, waiting_on_others=I, blocked=B, next_due=S,
     links=_arr(_obj(["unit", "via"], unit=S, title=S, via={"enum": ["anchor", "judgment"]}, reason=S)),

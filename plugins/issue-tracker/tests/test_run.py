@@ -596,7 +596,7 @@ class AutomaticTest(unittest.TestCase):
         w.run(11, "--refresh", ISS)
         self.assertEqual(self.owed(), {})
 
-    def test_an_answer_without_facts_changes_the_users_part_only_after_an_edit(self):
+    def test_an_answer_that_found_nothing_new_changes_the_users_part_only_after_an_edit(self):
         w = self.w
         nothing = track(state="", waiting_on_me=0, waiting_on_others=0, blocked=False, next_due="")
         w.reply("track", track([fact("m1")], waiting_on_me=1, waiting_on_others=2, blocked=True, next_due="2026-12-20"), nothing)
@@ -607,6 +607,26 @@ class AutomaticTest(unittest.TestCase):
         self.edit("mine", "I answered Kim by phone")
         w.run(11)
         self.assertEqual(self.owed(), {})
+
+    def test_an_answer_that_rewrites_the_state_settles_the_users_part_without_facts(self):
+        done = {"met": True, "reason": "all done"}
+        settled = lambda state: track(state=state, waiting_on_me=0, waiting_on_others=0, blocked=False, next_due="", close=done)
+        for state, status in (("- you sent the report, nothing is open", "closed"), ("- the report is due\n", "active"), ("", "active"), ("# <b></b>", "active")):
+            with self.subTest(state=state):
+                self.setUp()
+                w = self.w
+                w.reply("track", track([fact("m1", "Kim asks for the report", "request")], "- the report is due", waiting_on_me=1, waiting_on_others=2,
+                                       blocked=True, next_due="2026-12-20"), settled(state))
+                w.run(9)
+                before = self.owed()
+                w.run(10, "--refresh", ISS)
+                self.assertEqual(self.owed(), {} if status == "closed" else before)
+                self.assertIn(f"status: {status}\n", w.note("Issues/SMMU.md"))
+
+    def test_the_tracking_agent_may_not_leave_out_what_the_user_owes(self):
+        self.w.run(9)
+        argv = self.w.calls("track")[0]["argv"]
+        self.assertIn("waiting_on_me", json.loads(argv[argv.index("--json-schema") + 1])["required"])
 
     def test_the_first_answer_counts_even_without_facts(self):
         w = World(chunk_hours=168)

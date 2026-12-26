@@ -1012,10 +1012,11 @@ class Runner:
                     self.state.log_change(self.today, issue.id, "lines", f"{time[:10]} {line} {time}")
             note.set("last_event", max([d.isoformat() for d in [parse_date(note.get("last_event"))] if d] + dates))
         state_text = sanitize_block(out["current_state"])
+        restated = state_text not in ("", note.section(self.L["state"]).strip())
         if state_text:
             note.set_section(self.L["state"], state_text)
-        # An answer without facts changes none of these four, unless the user edited the issue or it was never read before.
-        owed = out if out["facts"] or rec.get("edited") or not read else {}
+        # An answer that brings neither facts nor a new state changes none of these four, unless the user edited the issue or it was never read before.
+        owed = out if out["facts"] or restated or rec.get("edited") or not read else {}
         owing = note.get("waiting_on_me") not in ("", "0")
         for key in ("waiting_on_me", "waiting_on_others"):
             if isinstance(owed.get(key), int):
