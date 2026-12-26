@@ -1369,6 +1369,17 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(self.asked_for(), ["D0", "D1", "D2", "D3", "D4", "D5"])
         self.assertIn("   - news of D0\n", self.part(9, "Do today"))
 
+    def test_the_summary_agent_sees_a_count_for_every_issue_it_is_asked_an_act_for(self):
+        mine = {"role": "owner", "impact": "fault", "next_due": "2026-12-18"}
+        self.issues(("Mine", "- s", mine), ("Counted", "- s", {**mine, "waiting_on_me": 2}), ("Theirs", "- s", {**mine, "waiting_on_others": 1}),
+                    ("Free", "- s", {"role": "owner"}), ("Closed", "- s", mine))
+        self.news(("Closed", []))
+        self.w.reply("track", track([fact("m1", "patch merged", unit="mail:Closed")], "", close={"met": True, "reason": "merged"}))
+        self.w.run(9)
+        first, second = self.w.calls("summary")
+        self.assertEqual({r["title"]: r["waiting_on_me"] for r in first["args"]["issues"]}, {"Mine": "1", "Counted": "2", "Theirs": "0", "Free": "0", "Closed": "0"})
+        self.assertEqual({r["title"] for r in second["args"]["issues"]}, {"Mine", "Counted", "Closed"})
+
     def test_news_told_with_the_to_dos_is_not_called_none(self):
         a, = self.issues(("A", "- state", {"waiting_on_me": 1}))
         self.news(("A", ["it fell over"]))

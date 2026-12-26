@@ -1134,8 +1134,10 @@ class Runner:
                 changed[i.id] = len(entry["lines"])
             if i.status == "active" or i.status == "closed" and i.id in changed:
                 due = daily.due_in(i.note, self.today)
+                counted = i.note.get("waiting_on_me") or "0"
+                owed = i.status == "active" and daily.is_owed(i.note, self.today)
                 issues[i.id] = {
-                    "id": i.id, "title": i.note.get("title"), "status": i.status, "waiting_on_me": i.note.get("waiting_on_me") or "0",
+                    "id": i.id, "title": i.note.get("title"), "status": i.status, "waiting_on_me": "1" if owed and counted == "0" else counted,
                     "due_in_days": "" if due is None else str(due), "exit_criteria": i.note.get("exit_criteria"),
                     "current_state": i.note.section(self.L["state"]).strip(), "changes_today": news,
                 }
@@ -1148,7 +1150,7 @@ class Runner:
         # A mid-tier model now and then answers for a few issues only, so the ones it left out are asked for once more.
         acted, told = {a["issue"] for a in out["actions"]}, {c["issue"] for c in out["changes"]}
         missing = [r for i, r in issues.items() if i in changed and i not in told
-                   or r["status"] == "active" and daily.is_owed(self.issues[i].note, self.today) and i not in acted]
+                   or r["status"] == "active" and r["waiting_on_me"] != "0" and i not in acted]
         if missing:
             self.ops.append(f"summary: asked again for {len(missing)} issues it left out")
             try:
