@@ -24,7 +24,7 @@ Where an ongoing issue stands is in the `Current state` of its note; open it whe
 
 ## Correcting a mistake
 
-A correction is final; the tracker does not undo it.
+What you correct as described below stays through every later tracking. `role`, `impact`, `favored`, `next_due`, `waiting_on_me` and `waiting_on_others` are the tracker's own values, and the next tracking overwrites what you change there: put a deadline in `due` and anything else in the memo.
 
 | What is wrong | In the issue note | Afterwards |
 |---|---|---|
@@ -32,6 +32,7 @@ A correction is final; the tracker does not undo it.
 | A thread does not belong | Remove it from `threads` | The lines that came from it go, and it is not linked again |
 | A ticket key does not belong | Remove it from `anchors` | It is not added again |
 | It matters but ranks low, or the other way round | Add a line to the memo ("this is my decision") | Judged again with the memo at the next tracking. For a whole kind of matter, write it in `Instructions.md` |
+| Something you already did is still under `Do today` | Add a line to the memo ("answered by phone on 12/18"). If the issue is finished, `status: closed` | The tracker knows only what messages say. With the memo it is gone from the next run on, though a `due` you set may keep it there until that day |
 | Closed but not finished | `status: active` | Not closed on the tracker's judgment again, only by you or after a long silence |
 
 You can also just tell `/issue-tracker:update`.
@@ -62,7 +63,7 @@ A key without a value is not written. When a key from the table is not in the no
 | Put a date (`YYYY-MM-DD`) in `due` | That is the deadline, ahead of the one found in messages (`next_due`) |
 | Add `<provider>:<id>` to `threads` | That thread is followed, starting with its recent history |
 | Add a ticket key to `anchors` | Threads mentioning the key are found and linked |
-| Set `status` to `paused`, `closed`, `active` or `dropped` | Tracking stops, the issue closes with a closing summary, tracking resumes, or the issue is never tracked again |
+| Set `status` to `paused`, `closed`, `active` or `dropped` | Tracking stops, the issue closes with a closing summary (and reopens when new work comes up), tracking resumes, or the issue is never tracked again |
 | Create a note in `Issues/` with only `title` and `status: active` | Tracked by hand from the next run |
 
 ## Changing how the tracker judges

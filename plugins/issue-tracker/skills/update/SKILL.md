@@ -27,7 +27,7 @@ A JSON object with any of these keys:
 | `anchors_add` / `anchors_remove` | list of keys | Ticket keys or change numbers whose mentions should be followed. A removed key is not added again |
 
 - A deadline the user states goes in `set.due`. It is the user's own and wins over `next_due`, which the tracker keeps finding in messages. Add a memo line too when the user says where the deadline came from.
-- Closing (`status: closed`) writes a closing summary and stops tracking.
+- Closing (`status: closed`) writes a closing summary and stops tracking. New work on the issue reopens it; only `dropped` keeps it away for good.
 - Dates are absolute. Turn "next Tuesday" into a date.
 - Put in only what the user's words say. Ask one short question when they allow two different patches; otherwise do not ask.
 
