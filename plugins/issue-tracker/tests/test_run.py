@@ -4016,6 +4016,13 @@ class OpenItemsTest(unittest.TestCase):
         self.assertEqual(w.calls("track")[-1]["args"]["issue"]["open_items"], [{"id": "2", "who": "other", "what": "Kim sends a board", "due": ""}])
         self.assertEqual((self.open(), self.numbers()), (["2 other Kim sends a board", "3 user look at the new crash"], ("1", "1", "")))
 
+    def test_an_answer_that_uses_one_id_twice_loses_no_to_do(self):
+        self.answer(9, item(what="send the log and review the patch"))
+        self.answer(10, item(what="send the log", id="1"), item(what="review the patch", id="1"))
+        self.assertEqual(self.open(), ["1 user send the log", "2 user review the patch"])
+        self.answer(11, item(what="send the log", id="1"), item(what="send the log", id="1", done=True))
+        self.assertEqual(self.open(), ["1 user send the log", "2 user review the patch"])
+
     def test_a_date_others_missed_makes_nothing_of_the_user_late(self):
         self.answer(9, item(what="write the report"), item("other", "Kim sends the log", "2026-12-08"))
         self.assertIn("1. write the report — [[SMMU]]\n", self.w.daily(9))

@@ -1361,10 +1361,13 @@ class Runner:
     def _merge_items(self, items, rows):
         """The open items after an answer. One the answer does not mention stays: silence does not finish anything."""
         last, items, new = max((int(i["id"]) for i in items), default=0), {i["id"]: i for i in items}, []
+        told = set()
         for r in rows:
-            item = items.get(r.get("id"))
+            iid = "" if r.get("id") in told else r.get("id")  # the second row of an id tells of another item
+            told.add(iid)
+            item = items.get(iid)
             if r.get("done"):
-                items.pop(r.get("id"), None)
+                items.pop(iid, None)
                 continue
             if not item:
                 item = {"id": "", "who": "", "what": "", "due": ""}
