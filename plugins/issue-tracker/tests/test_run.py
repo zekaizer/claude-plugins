@@ -3786,6 +3786,15 @@ class OpenItemsTest(unittest.TestCase):
                 self.answer(11, item(who, "a", id="1", done=True), close=met)
                 self.assertIn("status: closed", self.w.note("Issues/SMMU.md"))
 
+    def test_criteria_the_user_wrote_close_the_issue_though_others_have_not_finished(self):
+        met = {"met": True, "reason": "patch merged"}
+        for who, status in (("other", "closed"), ("user", "active")):
+            with self.subTest(who=who):
+                self.w = World()
+                self.w.issue(extra="threads:\n  - mail:t1\nexit_criteria: patch merged\n")
+                self.answer(9, item(who, "a"), close=met)
+                self.assertIn(f"status: {status}", self.w.note("Issues/SMMU.md"))
+
     def test_a_passed_promise_of_others_is_told_though_a_later_one_is_ahead(self):
         self.answer(9, item("other", "Kim sends a patch", "2026-12-10"), item("other", "Lee signs", "2026-12-18"))
         self.w.run(11)

@@ -1168,7 +1168,9 @@ class Runner:
             for key in ("force", "edited", "unread"):
                 rec.pop(key, None)
         # Only the newest window may close: an older one can call an issue finished that came back later.
-        if done.get("met") and not rec.get("keep_open") and not rec.get("open"):
+        # By the user's own criteria it is finished though others are not; only what the user has to do holds it.
+        holding = [i for i in rec.get("open", []) if i["who"] == "user" or not issue.note.get("exit_criteria")]
+        if done.get("met") and not rec.get("keep_open") and not holding:
             self.close(issue, done.get("reason", ""))
             if not self.save(issue):
                 rec["force"] = True
