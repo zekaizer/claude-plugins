@@ -4,7 +4,7 @@ from datetime import date
 
 _MAX_DO = 5  # to-dos told in full; the rest gets one line each in a folded callout
 _MAX_CHANGES = 3  # changes told in full besides those of the to-dos
-_MAX_TOLD = 5  # changes the summary agent writes a sentence about
+_MAX_TOLD = 10  # issues whose news the summary agent puts into a sentence
 _MAX_NAMED = 10
 _MAX_FACTS = 3
 _ROLE = {"owner": 2, "decider": 2, "asked": 2, "affected": 1, "informed": 0}
@@ -91,6 +91,10 @@ def _kinds(entry):
     return {line.rsplit("-->", 1)[0].rsplit(" ", 1)[-1] for line in entry.get("lines", [])}
 
 
+def _happened(entry):
+    return entry.get("events") or entry.get("lines")
+
+
 def _changed(issues, day, today):
     """(all issues with news, those of them worth telling), most important first. A linked thread alone is only named.
 
@@ -103,13 +107,8 @@ def _changed(issues, day, today):
     def extra(issue):
         marked = bool(day[issue.id].get("events") or _kinds(day[issue.id]) & {"decision", "blocker"})
         return weight(*peak(issue)) - weight(*judged(issue.note)) + marked
-    changed = _ranked([i for i in issues if any(day.get(i.id, {}).get(k) for k in ("events", "links", "lines"))], today, extra)
-    return changed, [i for i in changed if (day[i.id].get("events") or day[i.id].get("lines")) and not is_minor(*peak(i))]
-
-
-def headliners(issues, day, today):
-    """The changed issues the summary agent tells about."""
-    return _changed(issues, day, today)[1][:_MAX_TOLD]
+    changed = _ranked([i for i in issues if _happened(day.get(i.id, {})) or day.get(i.id, {}).get("links")], today, extra)
+    return changed, [i for i in changed if _happened(day[i.id]) and not is_minor(*peak(i))]
 
 
 def _marks(marks):
@@ -177,7 +176,15 @@ def _section(L, title, *blocks):
     return [f"## {title}", body or L["none"], ""]
 
 
-def _actions(L, issues, state, today, requests, idle_days):
+def _requests(L, issues, state, today):
+    """Requests of today's note that no issue speaks for."""
+    # Only an active issue that cites the message as asked or promised speaks for a request; holding its thread is not enough.
+    spoken = {tuple(ref.split(" ")[:2]) for i in issues if i.status == "active" for ref in i.note.refs(L) if ref.endswith(_ASKS)}
+    return {k: r for k, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"]
+            and not spoken & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
+
+
+def _actions(L, issues, state, today, idle_days):
     """(blocks of the section, issues told): the numbered entries, then what is folded - the other to-dos, the long unanswered, the chores.
 
     An issue the summary agent said nothing about speaks by its name.
@@ -197,7 +204,7 @@ def _actions(L, issues, state, today, requests, idle_days):
         text = (f"{acts[i.id]} — " if i.id in acts else "") + _head(i, [_event_mark(L, entry), *reasons])
         told = "\n   - ".join([text, *_below(L, i, entry, changes.get(i.id))])
         entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), told, line, i))
-    for unit, r in requests.items():
+    for unit, r in _requests(L, issues, state, today).items():
         due = _day(r["due"])
         days = (due - today).days if due else None
         text = r["title"] + _marks(_reasons(L, r["impact"], days)) + (f" ([{L['source']}]({urls[r.get('unit', unit)]}))" if r.get("unit", unit) in urls else "")
@@ -216,6 +223,13 @@ def _actions(L, issues, state, today, requests, idle_days):
     return blocks, [e[4] for e in top if e[4]]
 
 
+def headliners(L, issues, state, today, idle_days):
+    """Issues whose news the summary agent tells: those of the to-dos, as far as they are known before it answers, then what is worth telling."""
+    day = state.day(today)
+    acted = [i for i in _actions(L, issues, state, today, idle_days)[1] if _happened(day.get(i.id, {}))]
+    return (acted + [i for i in _changed(issues, day, today)[1] if i not in acted])[:_MAX_TOLD]
+
+
 def _due_now(issues, today, days_covered):
     """Issues whose deadline falls before the next note."""
     return [i for i in _ranked([i for i in issues if i.status == "active"], today)
@@ -229,12 +243,7 @@ def build(L, today, issues, state, problems, unit_md, idle_days, days_covered=1)
     """
     day = state.day(today)
     linked = {u for i in issues for u in i.note.get_list("threads")}
-
-    # Only an active issue that cites the message as asked or promised speaks for a request; holding its thread is not enough.
-    spoken = {tuple(ref.split(" ")[:2]) for i in issues if i.status == "active" for ref in i.note.refs(L) if ref.endswith(_ASKS)}
-    requests = {k: r for k, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"]
-                and not spoken & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
-    actions, acted = _actions(L, issues, state, today, requests, idle_days)
+    actions, acted = _actions(L, issues, state, today, idle_days)
 
     changed, worth = _changed(issues, day, today)
     told = [i for i in worth if i not in acted][:_MAX_CHANGES]

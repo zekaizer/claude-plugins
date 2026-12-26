@@ -1349,6 +1349,26 @@ class LayoutTest(unittest.TestCase):
         self.w.run(9, "--refresh", a, hour=12)
         self.assertIn("> - [[Facts]]: the third step Linked: Re: step\n", re.sub(r" \(\[source\]\([^)]*\)\)", "", self.w.daily(9)))
 
+    def asked_for(self):
+        """Titles of the issues whose news the first summary call of the run was given."""
+        return [r["title"] for r in self.w.calls("summary")[0]["args"]["issues"] if r["changes_today"]]
+
+    def test_the_news_of_the_to_dos_is_asked_for_before_any_other(self):
+        ids = self.issues(*[(f"N{n:02d}", "- s", {"impact": "fault"}) for n in range(11)], ("Mine", "- s", {"impact": "chore", "waiting_on_me": 1}),
+                          ("Other", "- s", {"impact": "chore"}))
+        self.news(*[(t, [f"news of {t}"]) for t in [f"N{n:02d}" for n in range(11)] + ["Mine", "Other"]])
+        self.w.reply("summary", summary((ids[11], "Send the form."), changes=[(i, "Told.") for i in ids]))
+        self.w.run(9)
+        self.assertEqual(self.asked_for(), [f"N{n:02d}" for n in range(9)] + ["Mine"])
+        self.assertEqual(self.part(9, "Do today"), "1. Send the form. — [[Mine]]\n   - Told.")
+
+    def test_a_minor_to_do_below_the_five_is_not_asked_about(self):
+        self.issues(*[(f"D{n}", "- s", {"impact": "fault", "waiting_on_me": 1}) for n in range(6)], ("Mine", "- s", {"impact": "chore", "waiting_on_me": 1}))
+        self.news(*[(t, [f"news of {t}"]) for t in ("D0", "D1", "D2", "D3", "D4", "D5", "Mine")])
+        self.w.run(9)
+        self.assertEqual(self.asked_for(), ["D0", "D1", "D2", "D3", "D4", "D5"])
+        self.assertIn("   - news of D0\n", self.part(9, "Do today"))
+
     def test_news_told_with_the_to_dos_is_not_called_none(self):
         a, = self.issues(("A", "- state", {"waiting_on_me": 1}))
         self.news(("A", ["it fell over"]))
