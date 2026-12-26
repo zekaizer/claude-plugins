@@ -2002,7 +2002,7 @@ class ResilienceTest(unittest.TestCase):
         w = self.w
         w.reply("check", {"providers": [{"name": "mail", "reachable": False}]})
         w.run(9)
-        self.assertIn("## Not completed\n- mail could not be reached, so nothing from it is in this note. Once it answers, the tracker reads on from where it stopped.\n",
+        self.assertIn("## Not completed\n- mail could not be reached, so its latest news was not read. Once it answers, the tracker reads on from where it stopped.\n",
                       w.daily(9))
         self.assertIn("mail: unreachable", w.out)
         self.assertEqual(w.calls("track"), [])
@@ -2051,7 +2051,7 @@ class ResilienceTest(unittest.TestCase):
         self.assertIn("- [[SMMU]]\n  - news 3", daily)
         self.assertIn("  - news 5", daily)
         self.assertNotIn("news 2", daily)
-        self.assertIn("What to do today could not be worked out", daily)
+        self.assertIn("The to-dos and changes could not be summed up", daily)
 
     def test_summary_entries_are_inert_lines_and_unknown_issues_are_dropped(self):
         w = self.w
@@ -4392,7 +4392,7 @@ class GuideNoteTest(unittest.TestCase):
             w.write("Guide.md", mine)
             w.run(day)
             self.assertEqual(w.note("Guide.md"), mine)
-        self.assertIn("Guide.md is a note of yours, so the usage guide was not written.", w.daily(9))
+        self.assertIn("Guide.md has no `guide_version`, so it was taken for a note of yours and the new usage guide was not written.", w.daily(9))
         self.assertNotIn("Guide.md", w.daily(10))
         (w.vault / "Tracker" / "Guide.md").unlink()
         w.run(10)
