@@ -14,7 +14,7 @@ args = []                       # extra arguments for every call, e.g. ["--mcp-c
 
 [vault]
 mode = "dir"                    # "dir": the runner edits files itself | "agent": an agent uses your vault tools
-path = ""                       # dir mode: the vault folder, an absolute path; a run stops while it is not there
+path = ""                       # dir mode: the vault folder, an absolute path; a run stops while it is not there or has lost all its notes
 tracker_dir = "Tracker"         # everything the tracker writes lives under this folder
 guide = "guides/vault.md"       # agent mode: how to list, read and write notes with `tools`
 tools = []                      # agent mode: allow rules for the vault agent only

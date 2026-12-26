@@ -213,8 +213,16 @@ class Runner:
 
     # ---- step 1: read the vault, apply what the user did
 
-    def load(self):
+    def note_paths(self):
+        """Every note in the tracker folder. Raises VaultError when there is none though issues are known: an unmounted vault leaves an empty folder."""
         paths = self.vault.list()
+        if self.state.data["issues"] and not paths:
+            raise VaultError("the tracker folder holds no note, though earlier runs left issues there. Is the vault mounted, or its server available? "
+                             f"If the notes are gone for good, remove {self.state.path} to start over")
+        return paths
+
+    def load(self):
+        paths = self.note_paths()
         issue_paths = [p for p in paths if p.startswith("Issues/")]
         daily_paths = sorted(p for p in paths if p.startswith("Daily/"))[-14:]
         extra = [p for p in (self.L["instructions"], self.L["guide_note"]) if p in paths]
@@ -499,7 +507,7 @@ class Runner:
 
     def describe(self, issue_id=None):
         """Issue rows for the update skill, or one issue in full. Reads only; no agent besides a vault agent is called."""
-        paths = [p for p in self.vault.list() if p.startswith("Issues/")]
+        paths = [p for p in self.note_paths() if p.startswith("Issues/")]
         rows = []
         for path, text in sorted(self.vault.read(paths).items()):
             try:

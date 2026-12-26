@@ -3357,6 +3357,38 @@ class MissingVaultTest(unittest.TestCase):
         self.assertEqual(w.run(11), 0)
         self.assertIn("Line stops", w.daily(11))
 
+    def test_a_vault_without_a_single_note_ends_the_run_untouched(self):
+        """What an unmounted vault leaves behind is its mount point, an empty folder."""
+        for mode in ("dir", "agent"):
+            with self.subTest(mode=mode):
+                w = World(mode)
+                w.issue(extra="threads:\n  - mail:t1\n")
+                w.run(9)
+                away, state, asked = w.tmp / "away", w.state(), len([c for c in w.calls() if c["task"] != "vault"])
+                w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": "Line stops", "units": ["mail:t9"], "role": "owner", "impact": "fault"}]},
+                        NO_DISCOVERY)
+                w.vault.rename(away)
+                w.vault.mkdir()
+                for run in (lambda: w.run(10), lambda: w.run(10, "--refresh"), lambda: w.cli("edit", ISS, stdin='{"memo_add": ["x"]}'), lambda: w.cli("issues")):
+                    self.assertEqual(run(), 1)
+                self.assertEqual((list(w.vault.iterdir()), w.state()), ([], state))
+                self.assertEqual(len([c for c in w.calls() if c["task"] != "vault"]), asked)
+                log = (w.home / "log" / "2026-12-10.log").read_text()
+                self.assertRegex(log, f"run failed: .*available.*{re.escape(str(w.home / 'state.json'))}")
+                w.vault.rmdir()
+                away.rename(w.vault)
+                self.assertEqual(w.run(11), 0)
+                self.assertIn("Line stops", w.daily(11))
+
+    def test_a_first_run_and_one_after_a_first_run_that_died_need_no_note(self):
+        w = World()
+        with mock.patch.object(Runner, "write_guide_note", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            w.run(9)
+        self.assertIn("2026-12-09", w.state()["days"])
+        self.assertEqual(list(w.vault.rglob("*.md")), [])
+        self.assertEqual(w.run(10), 0, w.out)
+        self.assertTrue(w.daily(10))
+
     def test_every_command_that_opens_the_vault_stops(self):
         w = self.w
         cwd = w.tmp / "cwd"

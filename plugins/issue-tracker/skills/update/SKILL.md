@@ -47,7 +47,7 @@ A paused or closed issue is written but not re-tracked; the output says so.
 
 | Exit code | Meaning |
 |---|---|
-| 1 | A write to the vault failed. Show the error, say whether the printed state is the saved one, and suggest `/issue-tracker:doctor` |
+| 1 | The vault could not be read or written. Show the error, say whether the printed state is the saved one, and suggest `/issue-tracker:doctor` |
 | 2 | A configuration or usage problem. Read the message, and suggest `/issue-tracker:doctor` if it names the config |
 | 3 | The patch was refused and nothing was written. The message says why, for example a thread already linked to another issue. Fix the patch and run again |
 | 75 | A scheduled run holds the lock. Say so and offer to try again in a few minutes |
