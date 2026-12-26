@@ -54,7 +54,7 @@ class CliTest(unittest.TestCase):
         units = unit_files(Path("/data"), cfg)
         self.assertIn("OnCalendar=Mon,Fri *-*-* 07:15:00 Asia/Seoul", units["issue-tracker.timer"])
         self.assertIn("Persistent=true", units["issue-tracker.timer"])
-        self.assertIn("/data/issue_tracker.py --home /data run", units["issue-tracker.service"])
+        self.assertIn("/data/issue_tracker.py --home /data run --scheduled\n", units["issue-tracker.service"])
         self.assertIn('Environment="PATH=', units["issue-tracker.service"])
 
     def test_the_service_is_started_again_when_a_run_fails_but_not_for_ever(self):

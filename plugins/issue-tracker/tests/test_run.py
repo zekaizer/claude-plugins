@@ -4422,6 +4422,54 @@ class NothingReadTest(unittest.TestCase):
         self.assertNotIn("found on", w.daily(15).split("## What changed\n")[1])
 
 
+class ScheduledRunTest(unittest.TestCase):
+    """On WSL2 a Windows task and the timer inside may both start the service: one of the two has nothing left to do."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+
+    def ran(self, day, *flags, hour=9):
+        """The exit code of a run, and whether it asked an agent."""
+        before = len(self.w.calls())
+        return self.w.run(day, *flags, hour=hour), len(self.w.calls()) > before
+
+    def test_the_second_start_of_a_day_does_nothing(self):
+        self.assertEqual(self.ran(9, "--scheduled"), (0, True))
+        note = self.w.daily(9)
+        self.assertEqual(self.ran(9, "--scheduled"), (0, False))
+        self.assertEqual(self.w.daily(9), note)
+        self.assertEqual(self.ran(10, "--scheduled"), (0, True))
+
+    def test_a_run_by_hand_always_runs_and_stands_for_no_scheduled_one(self):
+        self.assertEqual(self.ran(9, hour=1), (0, True))
+        self.assertEqual(self.ran(9, "--scheduled", hour=6), (0, True))
+        self.assertEqual(self.ran(9), (0, True))
+
+    def test_a_run_by_hand_after_the_scheduled_one_changes_nothing(self):
+        for flags, asked in (("--scheduled",), True), ((), True), (("--scheduled",), False):
+            self.assertEqual(self.ran(9, *flags), (0, asked))
+
+    def test_a_run_made_up_for_at_night_does_not_stand_for_the_one_of_the_morning(self):
+        for hour, asked in ((1, True), (2, False), (6, True), (7, False)):
+            self.assertEqual(self.ran(10, "--scheduled", hour=hour), (0, asked), hour)
+
+    def test_what_a_repeat_does_not_put_right_brings_none(self):
+        self.w.write("Issues/Odd.md", "---\ntitle: Odd\nstatus: done?\n---\n")
+        self.assertEqual(self.ran(9, "--scheduled"), (0, True))
+        self.assertIn("## Not completed", self.w.daily(9))
+        self.assertEqual(self.ran(9, "--scheduled"), (0, False))
+
+    def test_a_run_that_read_nothing_or_died_is_repeated(self):
+        w = self.w
+        w.reply("check", "API500", "API500", CHECK_OK)
+        self.assertEqual(self.ran(9, "--scheduled"), (69, True))
+        with mock.patch("tracker.daily.build", side_effect=RuntimeError("no such luck")), self.assertRaises(RuntimeError):
+            w.run(9, "--scheduled")
+        self.assertEqual(self.ran(9, "--scheduled"), (0, True))
+        self.assertEqual(self.ran(9, "--scheduled"), (0, False))
+
+
 class ProbeTest(unittest.TestCase):
     def setUp(self):
         self.w = World()

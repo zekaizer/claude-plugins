@@ -54,11 +54,15 @@ def make_vault(cfg, home, claude):
     return AgentVault(claude, cfg, guide.read_text(encoding="utf-8") if guide.is_file() else "")
 
 
+def log_file(home, now):
+    return home / "log" / f"{now:%Y-%m-%d}.log"
+
+
 def make_logger(home, now):
     (home / "log").mkdir(exist_ok=True)
     for old in sorted((home / "log").glob("*.log"))[:-14] + sorted((home / "log").glob("*.calls.jsonl"))[:-14]:
         old.unlink()
-    path = home / "log" / f"{now:%Y-%m-%d}.log"
+    path = log_file(home, now)
 
     def log(msg):
         with open(path, "a", encoding="utf-8") as f:
@@ -83,6 +87,9 @@ def with_runner(home, a, dry_run, body, lock=True, start=""):
             except BlockingIOError:
                 print("another run is in progress", file=sys.stderr)
                 return 75
+        if getattr(a, "scheduled", False) and log_file(home, now).is_file() and served(cfg, now) in log_file(home, now).read_text(encoding="utf-8"):
+            print(served(cfg, now))
+            return 0
         if start:
             log(start)
         claude = Claude(cfg, home, log, home / "log" / f"{now:%Y-%m-%d}.calls.jsonl")
@@ -121,8 +128,12 @@ def cmd_run(home, a):
             print(json.dumps({"would_write": runner.plan, "ops": runner.ops}, ensure_ascii=False, indent=1))
         else:
             report_run(runner, now)
-        return EXIT_UNREAD if a.refresh is None and runner.read_nothing() else 0
-    return with_runner(home, a, a.dry_run, body, start=f"run start refresh={a.refresh} dry_run={a.dry_run}")
+        if a.refresh is None and runner.read_nothing():
+            return EXIT_UNREAD
+        if a.scheduled and not a.dry_run:
+            runner.log(served(runner.cfg, now))
+        return 0
+    return with_runner(home, a, a.dry_run, body, start=f"run start refresh={a.refresh} dry_run={a.dry_run}{' scheduled' if a.scheduled else ''}")
 
 
 def cmd_issues(home, a):
@@ -191,7 +202,7 @@ def unit_files(home, cfg):
         f"[Unit]\nDescription=Issue tracker daily run\nStartLimitBurst={config.RETRIES + 1}\nStartLimitIntervalSec=43200\n\n"
         f"[Service]\nType=oneshot\nRestart=on-failure\nRestartSec={config.RETRY_MIN * 60}\n"
         f'Environment="PATH={os.environ.get("PATH", "")}"\n'
-        f"ExecStart={sys.executable} {home / 'issue_tracker.py'} --home {home} run\n"
+        f"ExecStart={sys.executable} {home / 'issue_tracker.py'} --home {home} run --scheduled\n"
     )
     timer = (
         "[Unit]\nDescription=Issue tracker daily run\n\n[Timer]\n"
@@ -297,7 +308,7 @@ def last_run(home):
     """(day, log file, its lines) of the newest full run, from its start to the next command's, or None. A refresh, an edit and a dry run are none."""
     for path in sorted((home / "log").glob("*.log"), reverse=True):
         runs = re.split(r"(?m)^(?=\S+ (?:run|edit) start )", path.read_text(encoding="utf-8"))
-        full = [r.strip().splitlines() for r in runs if r.split("\n", 1)[0].endswith(" run start refresh=None dry_run=False")]
+        full = [r.strip().splitlines() for r in runs if re.search(r" run start refresh=None dry_run=False( scheduled)?$", r.split("\n", 1)[0])]
         if full:
             return path.stem, path, full[-1]
     return None
@@ -309,6 +320,14 @@ def last_due(cfg, now):
     days = cfg["schedule"]["days"] or config.DAYS
     past = (now.date() - timedelta(days=n) for n in range(0 if now.time() >= at else 1, 9))
     return next(d.isoformat() for d in past if config.DAYS[d.weekday()] in days)
+
+
+def served(cfg, now):
+    """What a scheduled run that read the messages logs. The next scheduled start of that day finds it and does nothing.
+
+    It names the day the run was due: one made up for at night does not stand for the run of the morning.
+    """
+    return f"the scheduled run due on {last_due(cfg, now)} is done"
 
 
 def run_in_progress(home):
@@ -396,6 +415,7 @@ def main(argv=None):
     run.add_argument("--dry-run", action="store_true", help="call the agents but write nothing")
     run.add_argument("--refresh", nargs="*", metavar="ISSUE_ID", default=None,
                      help="quick pass: apply your edits and track the given issues; no discovery or summary")
+    run.add_argument("--scheduled", action="store_true", help="what the timer starts: does nothing after a scheduled run of the same day that could read the messages")
     run.add_argument("--now", help=argparse.SUPPRESS)
     issues = sub.add_parser("issues", help="list issues as JSON, or show one")
     issues.add_argument("issue", nargs="?", metavar="ISSUE_ID")
