@@ -3904,6 +3904,18 @@ class OpenItemsTest(unittest.TestCase):
         self.assertEqual((self.numbers()[2], len(self.w.calls("track"))), ("2026-12-18", 1))
         self.assertIn("(3 days left)", self.w.daily(15))
 
+    def test_a_date_others_missed_makes_nothing_of_the_user_late(self):
+        self.answer(9, item(what="write the report"), item("other", "Kim sends the log", "2026-12-08"))
+        self.assertIn("1. write the report — [[SMMU]]\n", self.w.daily(9))
+        self.assertEqual(self.numbers(), ("1", "1", ""))
+        self.answer(9, item("other", "Kim sends the log", "2026-12-09", id="2"))
+        self.assertIn("(due today)", self.w.daily(9))
+        self.w.reply("track", track())
+        self.w.run(10)
+        self.assertIn("1. write the report — [[SMMU]]\n", self.w.daily(10))
+        self.answer(10, item("other", "Kim sends the log", "2026-12-20", id="2"))
+        self.assertEqual(self.numbers()[2], "2026-12-20")
+
     def test_the_users_own_deadline_ahead_goes_before_an_earlier_one_of_others(self):
         self.answer(9, item(what="send Kim the log", due="2026-12-22"), item("other", "Kim tells Lee", "2026-12-10"))
         self.assertEqual(self.numbers()[2], "2026-12-22")

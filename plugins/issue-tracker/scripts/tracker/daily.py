@@ -34,9 +34,12 @@ def by_urgency(items, today):
 
 
 def next_due(items, today):
-    """The day of the deadline the issue goes by: the user's own while it is ahead, else anybody's; empty without one."""
-    own = by_urgency([i for i in items if i["who"] == "user"], today)
-    first = own if own and own[0]["due"][:10] >= today.isoformat() else by_urgency(items, today)
+    """The day of the deadline the issue goes by: the user's own while it is ahead, else anybody's; empty without one.
+
+    While the user owes something, a date others let pass does not count - it would make the user late.
+    """
+    day, own = today.isoformat(), by_urgency([i for i in items if i["who"] == "user"], today)
+    first = own if own and own[0]["due"][:10] >= day else by_urgency([i for i in items if i["who"] == "user" or not own or i["due"][:10] >= day], today)
     return first[0]["due"][:10] if first else ""
 
 
