@@ -591,6 +591,16 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(w.run(9), 0, w.out)
         self.assertNotIn("Kim asks", w.daily(9))
 
+    def test_every_request_found_is_kept(self):
+        w = self.w
+        w.reply("discover", {**NO_DISCOVERY, "requests": [
+            {"unit": f"mail:u{n}", "message_id": f"m{n}", "title": f"Request {n:02d}", "ts": "2026-12-08T10:00:00+09:00"} for n in range(17)]}, NO_DISCOVERY)
+        w.run(9)
+        self.assertEqual(len(w.state()["requests"]), 17)
+        self.assertIn("5. Request 04\n\n> [!note]- Also to do (12)\n> - Request 05\n", w.daily(9))
+        self.assertIn("> - and 2 more\n", w.daily(9))
+        self.assertEqual(w.calls("discover")[0]["args"]["max_requests"], 10)
+
     def linked(self, kind, message="m9", status="active"):
         """Discovery finds a request in message m9 of mail:u1; the same day tracking links the thread and cites `message`."""
         w = World()

@@ -23,7 +23,7 @@ _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add",
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
-_MAX_REQUESTS = 10
+_MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
 _REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request, besides the last one before its deadline
 _FRONT_KEYS = (
     "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
@@ -778,7 +778,7 @@ class Runner:
         for key in settled:
             if key in known:
                 known[key]["done"] = True
-        for r in found[:_MAX_REQUESTS]:
+        for r in found:
             unit, title = r["unit"], sanitize_line(r["title"])
             try:
                 ts = self.parse_ts(r["ts"]).isoformat()
