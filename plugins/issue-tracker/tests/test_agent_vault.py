@@ -146,6 +146,13 @@ class DirVaultTest(VaultContract, unittest.TestCase):
     def setUp(self):
         self.vault = DirVault(tempfile.mkdtemp())
 
+    def test_a_write_the_system_refuses_is_a_vault_error(self):
+        (self.vault.root / "Daily").write_text("a file where the folder should be")
+        for path in ("Issues/" + "가" * 90 + ".md", "Daily/2026-12-09.md"):
+            with self.assertRaises(VaultError) as cm:
+                self.vault.write(path, "text")
+            self.assertIn(path, str(cm.exception))
+
 
 class AgentVaultTest(VaultContract, unittest.TestCase):
     def setUp(self):

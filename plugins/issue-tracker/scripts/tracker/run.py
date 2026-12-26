@@ -105,7 +105,9 @@ class Runner:
 
     def problem(self, detail, key, *args):
         self.ops.append(detail)
-        self.problems.append(self.L[key].format(*args))
+        line = self.L[key].format(*args)
+        if line not in self.problems:
+            self.problems.append(line)
 
     # ---- vault helpers
 

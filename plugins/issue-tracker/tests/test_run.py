@@ -1064,6 +1064,21 @@ class ResilienceTest(unittest.TestCase):
         self.assertEqual(w.calls("track")[-1]["args"]["providers"][0]["since"], "2026-11-26T06:30:00+09:00")
         self.assertIn("m1 status-->", w.note("Issues/SMMU.md"))
 
+    def test_a_note_the_disk_refuses_is_named_and_the_run_goes_on(self):
+        w = self.w
+        (w.vault / "Tracker" / "Issues" / "SMMU.md.tmp").mkdir()  # the next write of this note alone fails
+        w.issue("Zoom", extra="threads:\n  - mail:t1\n")
+        w.reply("track", track([fact("m1")]))
+        self.assertEqual(w.run(9), 0)
+        self.assertIn("m1 status-->", w.note("Issues/Zoom.md"))
+        self.assertEqual(w.daily(9).split("## Not completed\n")[1].strip(), "- [[SMMU]] could not be saved.")
+
+    def test_a_daily_note_the_disk_refuses_ends_the_run_with_an_error_not_a_crash(self):
+        w = self.w
+        (w.vault / "Tracker" / "Daily").write_text("a file where the folder should be")
+        self.assertEqual(w.run(9), 1)
+        self.assertIn("vault error: vault write: Daily/2026-12-09.md", w.out)
+
     def die_tracking(self, stem):
         """The process ends when it comes to this issue; what it saved before stays."""
         real = Runner.track

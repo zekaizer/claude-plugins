@@ -32,10 +32,13 @@ class DirVault:
 
     def write(self, path, text):
         target = self.root / path
-        target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(target.name + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, target)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, target)
+        except OSError as e:
+            raise VaultError(f"vault write: {path}: {e.strerror}") from e
 
 
 class AgentVault:
