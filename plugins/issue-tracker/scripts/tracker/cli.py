@@ -4,11 +4,12 @@ import difflib
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -23,6 +24,7 @@ PKG = Path(__file__).parent
 UNIT = "issue-tracker"
 EXIT_REFUSED = 3  # a patch was refused; 2 stays for config errors
 EXIT_UNREAD = 69  # a full run read no message; its note is written, and systemd starts it again
+_UNDONE = "not completed: "  # doctor finds these lines in the log
 _DAYS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
 
 
@@ -110,6 +112,8 @@ def report_run(runner, now):
 def cmd_run(home, a):
     def body(runner, now):
         runner.run(refresh=a.refresh)
+        for detail in runner.undone:
+            runner.log(f"{_UNDONE}{detail}")
         runner.log(f"run done: {len(runner.plan)} notes written, {len(runner.ops)} notes in ops")
         if a.dry_run:
             print(json.dumps({"would_write": runner.plan, "ops": runner.ops}, ensure_ascii=False, indent=1))
@@ -198,8 +202,11 @@ def _systemctl(*args):
     return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
 
 
+def unit_dir():
+    return Path.home() / ".config" / "systemd" / "user"
+
+
 def cmd_timer(home, a):
-    unit_dir = Path.home() / ".config" / "systemd" / "user"
     if a.action == "status":
         r = _systemctl("list-timers", f"{UNIT}.timer", "--no-pager")
         print(r.stdout.strip() or r.stderr.strip())
@@ -207,7 +214,7 @@ def cmd_timer(home, a):
     if a.action == "remove":
         _systemctl("disable", "--now", f"{UNIT}.timer")
         for name in (f"{UNIT}.service", f"{UNIT}.timer"):
-            (unit_dir / name).unlink(missing_ok=True)
+            (unit_dir() / name).unlink(missing_ok=True)
         _systemctl("daemon-reload")
         print("timer removed")
         return 0
@@ -215,9 +222,9 @@ def cmd_timer(home, a):
         cfg = config.load(home / "config.toml")
     except (OSError, ValueError) as e:
         return config_error(home, e)
-    unit_dir.mkdir(parents=True, exist_ok=True)
+    unit_dir().mkdir(parents=True, exist_ok=True)
     for name, text in unit_files(home, cfg).items():
-        (unit_dir / name).write_text(text)
+        (unit_dir() / name).write_text(text)
     _systemctl("daemon-reload")
     r = _systemctl("enable", "--now", f"{UNIT}.timer")
     if r.returncode:
@@ -268,6 +275,35 @@ def cmd_probe(home, a):
         return 1
 
 
+def last_run(home):
+    """(day, log file, its lines) of the newest full run, from its start to the next command's, or None. A refresh, an edit and a dry run are none."""
+    for path in sorted((home / "log").glob("*.log"), reverse=True):
+        runs = re.split(r"(?m)^(?=\S+ (?:run|edit) start )", path.read_text(encoding="utf-8"))
+        full = [r.strip().splitlines() for r in runs if r.split("\n", 1)[0].endswith(" run start refresh=None dry_run=False")]
+        if full:
+            return path.stem, path, full[-1]
+    return None
+
+
+def last_due(cfg, now):
+    """The newest day on which the timer should have started a run by now."""
+    at = datetime.strptime(cfg["schedule"]["time"], "%H:%M").time()
+    days = cfg["schedule"]["days"] or config.DAYS
+    past = (now.date() - timedelta(days=n) for n in range(0 if now.time() >= at else 1, 9))
+    return next(d.isoformat() for d in past if config.DAYS[d.weekday()] in days)
+
+
+def run_in_progress(home):
+    try:
+        with open(home / "lock") as held:
+            fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
 def cmd_doctor(home, a):
     """One line per check, problem first with what to do about it."""
     bad = 0
@@ -284,7 +320,10 @@ def cmd_doctor(home, a):
     except (OSError, ValueError) as e:
         report(False, f"config: {e}", f"fix {home / 'config.toml'} or run /issue-tracker:setup")
         return 1
-    report(bool(shutil.which(cfg["claude"]["bin"])), f"claude CLI ({cfg['claude']['bin']})", "install Claude Code or set claude.bin")
+    installed_units = {name: (unit_dir() / name).read_text() if (unit_dir() / name).is_file() else "" for name in unit_files(home, cfg)}
+    path = re.search(r'(?m)^Environment="PATH=(.*)"$', installed_units[f"{UNIT}.service"])
+    report(bool(shutil.which(cfg["claude"]["bin"], path=path and path[1])), f"claude CLI ({cfg['claude']['bin']})",
+           "install Claude Code or set claude.bin; if it moved since the timer was installed, run: issue_tracker.py timer install")
     report((home / "tracker" / "__init__.py").exists(), "runner installed in the data directory", "run /issue-tracker:setup")
     installed = home / "tracker" / "__init__.py"
     if installed.exists() and PKG.resolve() != (home / "tracker").resolve():
@@ -300,14 +339,33 @@ def cmd_doctor(home, a):
     report(bool(cfg["providers"]), f"{len(cfg['providers'])} provider(s) configured", "add a [[providers]] entry or rerun setup")
     for p in cfg["providers"]:
         report((home / p["guide"]).is_file(), f"provider {p['name']}: guide {p['guide']}", "write the guide or rerun setup")
+        report(bool(p["self_ids"]), f"provider {p['name']}: your accounts there (self_ids)",
+               "set self_ids to your address or account and your name as others write it; without them the tracker cannot tell what is asked of you")
     r = _systemctl("is-enabled", f"{UNIT}.timer")
-    report(r.stdout.strip() == "enabled", "systemd timer enabled", "run: issue_tracker.py timer install")
-    logs = sorted((home / "log").glob("*.log")) if (home / "log").is_dir() else []
-    if logs:
-        last = [l for l in logs[-1].read_text(encoding="utf-8").splitlines() if " run " in l][-1:]
-        print(f"last run: {logs[-1].stem} {last[0] if last else ''}")
+    enabled = r.stdout.strip() == "enabled"
+    report(enabled, "systemd timer enabled", "run: issue_tracker.py timer install")
+    if enabled:
+        # PATH and the interpreter are those of the shell that installed the units, not something the config asks for.
+        shell = re.compile(r"(?m)^Environment=.*\n|(?<=^ExecStart=)\S+")
+        report(all(shell.sub("", installed_units[name]) == shell.sub("", text) for name, text in unit_files(home, cfg).items()),
+               "systemd units as config.toml and this version ask for", "run: issue_tracker.py timer install")
+    if run_in_progress(home):
+        print("ok   a run is in progress")
+        return 1 if bad else 0
+    tz = ZoneInfo(cfg["timezone"])
+    due, last = last_due(cfg, datetime.fromisoformat(a.now) if a.now else datetime.now(tz)), last_run(home)
+    if not last or last[0] < due:
+        report(False, f"no run since {last[0]}, though one was due on {due}" if last else "no run yet",
+               "the machine was off, or you were not logged in (`loginctl enable-linger` lets the timer run without a login), or the run died at once: "
+               f"see journalctl --user -u {UNIT}. To make the note now, run: issue_tracker.py run")
+        return 1
+    day, log, lines = last
+    undone = [l.split(_UNDONE, 1)[1] for l in lines if _UNDONE in l]
+    again = "; when it is fixed, make the note again with: issue_tracker.py run"
+    if not any(" run done: " in l for l in lines):
+        report(False, f"last run {day} did not finish: {lines[-1]}", f"see the end of {log} and journalctl --user -u {UNIT}{again}")
     else:
-        print("last run: never")
+        report(not undone, f"last run {day}" + "".join(f"\n       {u}" for u in undone), f"see {log}, and try a source with: issue_tracker.py probe <provider>{again}")
     return 1 if bad else 0
 
 
@@ -332,7 +390,8 @@ def main(argv=None):
     timer.add_argument("action", choices=["install", "remove", "status"])
     probe = sub.add_parser("probe", help="test the vault or a provider with real run flags")
     probe.add_argument("target", help='"vault" or a provider name')
-    sub.add_parser("doctor", help="check the installation")
+    doctor = sub.add_parser("doctor", help="check the installation")
+    doctor.add_argument("--now", help=argparse.SUPPRESS)
     sub.add_parser("version")
     a = ap.parse_args(argv)
     if a.cmd == "version":

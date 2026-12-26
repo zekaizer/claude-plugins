@@ -125,6 +125,7 @@ class Runner:
         self.instructions = ""
         self.ops = []  # everything worth a line in the log
         self.problems = []  # the part of it the daily note tells the user, in their language
+        self.undone = []  # the same part in the words of the log, with the cause
         self.reminded = {}  # {line: day it was told last} of what this run would remind the user of
         self.fresh = {}
         self.targets = set()
@@ -140,6 +141,8 @@ class Runner:
 
     def problem(self, detail, key, *args):
         self.ops.append(detail)
+        if key != "n_settled":  # tells what was done
+            self.undone.append(detail)
         line = self.L[key].format(*args)
         if line not in self.problems:
             self.problems.append(line)

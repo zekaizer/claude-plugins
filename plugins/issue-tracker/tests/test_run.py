@@ -1,8 +1,10 @@
 import contextlib
+import fcntl
 import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1672,6 +1674,7 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual({s: self.status(s) for s in ("Ask", "Idle", "Yes", "No", "Due")},
                          {"Ask": "active", "Idle": "expired", "Yes": "active", "No": "dropped", "Due": "active"})
         self.assertIn("Candidates waiting for approval were settled: 3 are tracked, 2 are not.", w.daily(10))
+        self.assertNotIn("not completed: ", (w.home / "log" / "2026-12-10.log").read_text())  # doctor takes such a line for a failure
         w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:Idle"}], "reopen": [{"issue": self.ids["Idle"], "reason": "moving"}]})
         w.run(11)
         self.assertEqual(self.status("Idle"), "active")
@@ -4448,6 +4451,132 @@ class ProbeTest(unittest.TestCase):
                     self.fail(f"traceback: {e}")
                 self.assertEqual((code, systemctl.call_count), (2, 0))
                 self.assertRegex(out.getvalue(), "config: language .*\nrun /issue-tracker:setup or fix .*config.toml")
+
+
+class DoctorTest(unittest.TestCase):
+    """The schedule is Monday to Friday at 06:30. The 9th is a Wednesday, the 12th a Saturday. The user's own systemd is never asked."""
+
+    def setUp(self):
+        self.w = w = World()
+        config = w.home / "config.toml"
+        config.write_text(config.read_text() + 'self_ids = ["me@example.com"]\n')
+        for d in ("tracker", "log"):
+            (w.home / d).mkdir()
+        (w.home / "tracker" / "__init__.py").write_text(f'__version__ = "{__version__}"\n')
+        done = subprocess.CompletedProcess([], 0, stdout="enabled\n", stderr="")
+        for patch in (mock.patch.dict(os.environ, {"HOME": str(w.tmp)}), mock.patch("tracker.cli._systemctl", return_value=done),
+                      mock.patch.object(Path, "home", return_value=w.tmp), mock.patch("tracker.cli.PKG", w.home / "tracker")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.units = w.tmp / ".config" / "systemd" / "user"
+        self.assertEqual(self.timer("install"), 0)
+        w.issue(extra="threads:\n  - mail:t1\n")
+
+    def timer(self, action):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return main(["--home", str(self.w.home), "timer", action])
+
+    def fails(self, day=9, hour=9):
+        """The FAIL lines, each with what belongs to it."""
+        code = self.w.cli("doctor", day=day, hour=hour)
+        found = re.findall(r"^FAIL .*(?:\n .*)*", self.w.out, re.M)
+        self.assertEqual(code, 1 if found else 0, self.w.out)
+        for text in found:
+            self.assertIn("\n     -> ", text)
+        return found
+
+    def the_fail(self, *at):
+        found = self.fails(*at)
+        self.assertEqual(len(found), 1, self.w.out)
+        return found[0]
+
+    def test_a_run_that_did_everything_passes(self):
+        self.w.run(9)
+        self.assertEqual(self.fails(), [])
+        self.assertIn("ok   last run 2026-12-09", self.w.out)
+
+    def test_what_the_user_is_reminded_of_is_no_failure_of_the_run(self):
+        self.w.write("Instructions.md", "x" * 3000)
+        self.w.run(9)
+        self.assertIn("so shorten the note", self.w.daily(9))
+        self.assertEqual(self.fails(), [])
+
+    def test_a_run_that_left_something_undone_fails_with_the_reason(self):
+        w = self.w
+        w.reply("check", "API401")
+        w.run(9)
+        text = self.the_fail()
+        self.assertRegex(text, r"FAIL last run 2026-12-09.*\n +provider check failed: API Error: 401 no luck\n")
+        self.assertIn("2026-12-09.log", text)
+        w.reply("check", CHECK_OK)
+        w.run(9, hour=7)
+        self.assertEqual(self.fails(), [])
+
+    def test_a_run_that_did_not_finish_fails_with_its_last_words(self):
+        w = self.w
+        with mock.patch("tracker.daily.build", side_effect=RuntimeError("no such luck")), self.assertRaises(RuntimeError):
+            w.run(9)
+        w.run(9, "--refresh")
+        w.run(9, "--dry-run")
+        text = self.the_fail()
+        self.assertRegex(text, "FAIL last run 2026-12-09 did not finish: .*no such luck")
+
+    def test_a_scheduled_day_without_a_run_fails(self):
+        w = self.w
+        self.assertRegex(self.the_fail(), "FAIL no run yet")
+        w.run(9)
+        for day, hour, missed in ((10, 5, None), (10, 6, "2026-12-10"), (11, 5, "2026-12-10"), (13, 9, "2026-12-11"), (14, 5, "2026-12-11")):
+            with self.subTest(day=day, hour=hour):
+                found = self.fails(day, hour)
+                self.assertEqual(len(found), bool(missed))
+                if missed:
+                    self.assertRegex(found[0], f"FAIL no run since 2026-12-09, though one was due on {missed}")
+        w.run(12)
+        self.assertEqual(self.fails(13), [])
+
+    def test_a_run_in_progress_is_not_taken_for_a_broken_one(self):
+        w = self.w
+        (w.home / "log" / "2026-12-09.log").write_text("06:30:00 run start refresh=None dry_run=False\n")
+        self.assertEqual(len(self.fails()), 1)
+        with open(w.home / "lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.fails(), [])
+        self.assertIn("a run is in progress", w.out)
+
+    def test_units_that_do_not_say_what_the_config_asks_for_fail(self):
+        w = self.w
+        w.run(9)
+        service, config = self.units / "issue-tracker.service", w.home / "config.toml"
+        text = service.read_text()
+        service.write_text(re.sub("(?m)^ExecStart=\\S+", "ExecStart=/other/python3", re.sub('PATH=[^"]*', f"PATH=/other/bin:{os.environ['PATH']}", text)))
+        self.assertEqual(self.fails(), [])
+        for path, content in ((service, text.replace("Restart=on-failure\n", "")), (service, text.replace(str(w.home), "/other")),
+                              (config, config.read_text() + '[schedule]\ntime = "07:15"\n')):
+            old = path.read_text()
+            with self.subTest(path.name):
+                path.write_text(content)
+                found = self.the_fail()
+                self.assertRegex(found, "FAIL systemd units.*\n     -> run: issue_tracker.py timer install")
+            path.write_text(old)
+        service.unlink()
+        self.assertEqual(len(self.fails()), 1)
+
+    def test_the_cli_is_looked_for_where_the_service_looks(self):
+        w = self.w
+        w.run(9)
+        config = w.home / "config.toml"
+        config.write_text(config.read_text().replace(FAKE, "claude"))
+        service = self.units / "issue-tracker.service"
+        for folder, found in ((Path(FAKE).parent, 0), (w.tmp, 1)):
+            service.write_text(re.sub('PATH=[^"]*', f"PATH={folder}", service.read_text()))
+            self.assertEqual(len(self.fails()), found)
+
+    def test_a_source_that_does_not_know_the_user_fails(self):
+        w = self.w
+        w.run(9)
+        config = w.home / "config.toml"
+        config.write_text(config.read_text().replace('self_ids = ["me@example.com"]\n', ""))
+        self.assertRegex(self.the_fail(), "FAIL provider mail: .*self_ids")
 
 
 class CrashTest(unittest.TestCase):

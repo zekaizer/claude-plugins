@@ -63,7 +63,7 @@ Configuration and state live in the plugin data directory (`~/.claude/plugins/da
 | `RUN edit ISSUE_ID [--dry-run] < patch.json` | Applies a patch to one issue, prints the diff and re-tracks it; `--dry-run` only prints |
 | `RUN probe vault` / `RUN probe <provider>` | Tests one piece with real run flags |
 | `RUN timer install` / `remove` / `status` | Manages the systemd user timer |
-| `RUN doctor` | Checks the installation |
+| `RUN doctor` | Checks the installation, the installed timer and the last daily run |
 
 ## Development
 
