@@ -2556,6 +2556,95 @@ class UserEditTest(unittest.TestCase):
         self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
 
 
+class UnusableValueTest(unittest.TestCase):
+    """What the user wrote into an issue note without effect is said in the daily note, not passed over."""
+
+    URL = "https://mail.example/t/1"
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra=f"due: 12/18\nthreads:\n  - mail:t1\n  - {self.URL}\n  - mial:t2\n  -\n")
+
+    def problems(self, day):
+        return self.w.daily(day).partition("## Not completed\n")[2].strip().split("\n")
+
+    def edit(self, old, new):
+        note = self.w.note("Issues/SMMU.md")
+        self.assertIn(old, note)
+        self.w.write("Issues/SMMU.md", note.replace(old, new))
+
+    def test_named_with_its_key_and_value_and_what_to_do(self):
+        w = self.w
+        self.assertEqual(w.run(9), 0)
+        self.assertEqual(self.problems(9), [
+            "- `due: 12/18` in [[SMMU]] cannot be read as a date and has no effect. Write it with the year, as `YYYY-MM-DD`.",
+            f"- No thread could be made out from `{self.URL}`, `mial:t2` under `threads` in [[SMMU]], so nothing was read there. "
+            "Give its link or subject to `/issue-tracker:update` to have it linked."])
+        self.assertIn(f"  - {self.URL}\n", w.note("Issues/SMMU.md"))
+        self.assertEqual(w.calls("track")[0]["args"]["backfill_units"], [])
+
+    def test_said_again_after_a_week_until_it_is_put_right(self):
+        w = self.w
+        told = {}
+        for day in (*range(7, 12), *range(14, 17)):
+            w.run(day)
+            told[day] = len(self.problems(day)) if "Not completed" in w.daily(day) else 0
+            self.assertIn("SMMU: due '12/18' is no date", w.out)
+        self.assertEqual(told, {7: 2, 8: 0, 9: 0, 10: 0, 11: 0, 14: 2, 15: 0, 16: 0})
+        self.edit("due: 12/18", "due: 12/20")
+        w.run(17)
+        self.assertEqual(["12/20" in p for p in self.problems(17)], [True])
+        self.edit("due: 12/20", "due: 2026-12-20")
+        self.edit(f"  - {self.URL}\n  - mial:t2\n", "  - mail:t2\n")
+        w.run(18)
+        self.assertNotIn("Not completed", w.daily(18))
+        self.assertNotIn("SMMU: due", w.out)
+        self.assertNotIn("rejected", properties(w.note("Issues/SMMU.md")))
+        self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:t2"])
+
+    def test_gone_with_the_edit_that_puts_it_right(self):
+        w = self.w
+        w.run(9)
+        patch = {"set": {"due": "2026-12-18"}, "threads_add": ["mail:t2"], "threads_remove": [self.URL, "mial:t2"]}
+        self.assertEqual(w.cli("edit", ISS, day=9, stdin=json.dumps(patch)), 0, w.err)
+        self.assertNotIn("Not completed", w.daily(9))
+        self.assertNotIn("no date", w.out)
+        self.assertNotIn("rejected", properties(w.note("Issues/SMMU.md")))
+
+    def test_an_issue_at_rest_is_left_alone(self):
+        w = self.w
+        self.edit("status: active", "status: paused")
+        w.run(9)
+        self.assertNotIn("Not completed", w.daily(9))
+        self.edit("status: paused", "status: active")
+        w.run(10)
+        self.assertEqual(len(self.problems(10)), 2)
+
+    def test_a_thread_of_a_source_that_was_taken_out_or_that_is_excluded_is_no_mistake(self):
+        w = World()
+        w.issue(extra="threads:\n  - mail:t1\n  - mail:t2\n")
+        w.reply("track", track([fact("m1")]))
+        w.run(9)
+        cfg = w.home / "config.toml"
+        old = cfg.read_text()
+        cfg.write_text(old + '[exclude]\nunits = ["mail:t2"]\n')
+        w.run(10)
+        self.assertNotIn("Not completed", w.daily(10))
+        cfg.write_text(old.replace('name = "mail"', 'name = "post"'))
+        w.reply("check", {"providers": [{"name": "post", "reachable": True, "fresh_until": "2030-01-01T00:00:00+09:00"}]})
+        w.reply("discover", {**NO_DISCOVERY, "covered": ["post"]})
+        w.run(11)
+        self.assertNotIn("Not completed", w.daily(11))
+
+    def test_a_long_value_is_cut_and_cannot_change_the_note(self):
+        w = World()
+        w.issue(extra=f"due: '`next <!--x--> week` {'very ' * 20}late'\n")
+        w.run(9)
+        self.assertIn("- `due: 'next week' very very", w.daily(9))
+        self.assertIn("…` in [[SMMU]]", w.daily(9))
+        self.assertNotIn("late", w.daily(9))
+
+
 class SkippedNoteTest(unittest.TestCase):
     """A note the tracker cannot use still speaks for its matter: no second issue is opened, and nothing is lost once it is mended."""
 

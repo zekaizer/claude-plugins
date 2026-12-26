@@ -463,6 +463,22 @@ class Runner:
         if added:
             rec["backfill"] = sorted(set(rec.get("backfill", [])) | set(added))
 
+    def name_unusable(self):
+        """Remind the user of what they wrote in `due` or `threads` of an active issue and the runner cannot use. Call after an edit, which may put it right."""
+        for issue in self.issues.values():
+            if issue.status != "active":
+                continue
+            due, junk = issue.note.get("due"), [u for u in issue.note.get_list("threads") if u and self._is_junk(issue, u)]
+            if due and not parse_date(due):
+                self.remind(f"{issue.stem}: due {due!r} is no date", "n_due", f"[[{issue.stem}]]", _shown(due))
+            if junk:
+                self.remind(f"{issue.stem}: no threads: {', '.join(junk)}", "n_threads", f"[[{issue.stem}]]", ", ".join(f"`{_shown(u)}`" for u in junk))
+
+    def _is_junk(self, issue, unit):
+        """Whether an entry of `threads` names no thread, like a pasted link. One of a source that was read once and has left the config does name one."""
+        sources = {*self.providers, *self.state.data["discover"], *self.state.issue(issue.id)["last_ok"]}
+        return not _TOKEN_RE.fullmatch(unit) or "~~" in unit or ":" not in unit or unit.split(":", 1)[0] not in sources
+
     def _migrate(self):
         """Apply edits made before the baseline existed, limits.migrate_cap issues per run - each one costs a tracking call."""
         cap = self.lim["migrate_cap"]
@@ -561,7 +577,8 @@ class Runner:
         note = issue.note
         note.remove_unit_lines(self.L, unit)
         note.set_list("threads", [u for u in note.get_list("threads") if u != unit])
-        self.reject(issue, unit)
+        if not self._is_junk(issue, unit):
+            self.reject(issue, unit)
         self.state.forget(self.today, issue.id, lambda kind, item: kind == "links" and item == unit or kind == "lines" and f"<!--ref:{unit} " in item)
         self.state.day(self.today).get("_changes", {}).pop(issue.id, None)  # the sentence may tell of this thread
         rec = self.state.issue(issue.id)
@@ -1449,6 +1466,7 @@ class Runner:
                 raise VaultError(self.ops[-1])
         self._migrate()
         self.apply_old_answers()
+        self.name_unusable()
         if self.settled:
             kept = sum(i.status == "active" for i in self.settled)
             self.problem(f"candidates left from an earlier version: {kept} now tracked, {len(self.settled) - kept} not", "n_settled", kept, len(self.settled) - kept)
