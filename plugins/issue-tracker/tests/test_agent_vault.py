@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -203,10 +204,17 @@ class ConfigTest(unittest.TestCase):
                           ('[claude]\nfallback_models = "sonnet"\n[vault]\npath = "/v"\n', "claude.fallback_models"),
                           ('[claude]\nfallback_models = ["a,b"]\n[vault]\npath = "/v"\n', "claude.fallback_models"),
                           ('[vault]\npath = "/v"\n[limits]\nmigrate_cap = "5"\n', "limits.migrate_cap"),
-                          ('[vault]\npath = "/v"\n[limits]\nmax_turns = true\n', "limits.max_turns")]:
-            with self.assertRaises(ValueError) as cm:
+                          ('[vault]\npath = "/v"\n[limits]\nmax_turns = true\n', "limits.max_turns"),
+                          ('timezone = "Asia/Seol"\n[vault]\npath = "/v"\n', "timezone"),
+                          *((f'[vault]\npath = "/v"\n[schedule]\ndays = {d}\n', "schedule.days") for d in ('["Mon"]', '["mon", "tues"]', '"mon"', "[1]")),
+                          *((f'[vault]\npath = "/v"\n[schedule]\ntime = {t}\n', "schedule.time") for t in ('"24:00"', '"06:60"', '"6h30"', '""', "06:30:00"))]:
+            with self.subTest(text), self.assertRaisesRegex(ValueError, re.escape(key)):
                 self.load(text)
-            self.assertIn(key, str(cm.exception))
+
+    def test_a_schedule_that_systemd_takes_is_taken(self):
+        for schedule in ('time = "6:30"', 'time = "23:59"', "days = []", 'days = ["sun"]'):
+            with self.subTest(schedule):
+                self.load(f'[vault]\npath = "/v"\n[schedule]\n{schedule}\n')
 
 
 if __name__ == "__main__":

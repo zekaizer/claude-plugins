@@ -22,7 +22,7 @@ modified_key = "modified"       # frontmatter key to stamp on every write; "" to
 modified_format = "%Y-%m-%d %H:%M"
 note_frontmatter = ""           # extra frontmatter for new notes; {now} expands to the current time
 
-[schedule]
+[schedule]                      # after a change here run /issue-tracker:setup: the timer keeps the old days and time until then
 days = ["mon", "tue", "wed", "thu", "fri"]  # what a run on another day finds is told again in the note of the next of these
 time = "06:30"
 

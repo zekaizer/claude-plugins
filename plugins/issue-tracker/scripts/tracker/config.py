@@ -1,6 +1,7 @@
 """config.toml loading with defaults."""
 import tomllib
-from zoneinfo import ZoneInfo
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULTS = {
     "language": "ko",
@@ -103,7 +104,17 @@ def load(path):
         cfg = _merge(DEFAULTS, tomllib.load(f))
     if cfg["language"] not in LABELS:
         raise ValueError(f"language must be one of {sorted(LABELS)}")
-    ZoneInfo(cfg["timezone"])
+    try:
+        ZoneInfo(cfg["timezone"])
+    except ZoneInfoNotFoundError:
+        raise ValueError(f"timezone is not known: {cfg['timezone']}") from None
+    schedule = cfg["schedule"]
+    if not isinstance(schedule["days"], list) or not all(d in DAYS for d in schedule["days"]):
+        raise ValueError(f"schedule.days must be a list of {', '.join(DAYS)}")
+    try:
+        datetime.strptime(schedule["time"], "%H:%M")
+    except (TypeError, ValueError):
+        raise ValueError(f'schedule.time must be a time like "06:30", not {schedule["time"]}') from None
     for key, value in cfg["limits"].items():
         if not isinstance(value, int) or isinstance(value, bool):
             raise ValueError(f"limits.{key} must be an integer")
