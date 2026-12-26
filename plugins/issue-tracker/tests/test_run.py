@@ -2178,6 +2178,64 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(len(w.calls()), calls)
 
 
+class MissingVaultTest(unittest.TestCase):
+    """A vault folder that is not there stops every command that opens it: a folder made in its place would swallow the notes."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+        self.w.run(9)
+
+    def point_to(self, path):
+        config = self.w.home / "config.toml"
+        config.write_text(re.sub(r"(?m)^path = .*$", lambda m: f"path = '{path}'", config.read_text()))
+
+    def main(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = main(["--home", str(self.w.home), *args])
+        return code, out.getvalue()
+
+    def test_a_run_while_the_vault_is_away_reads_and_records_nothing(self):
+        w = self.w
+        away, state, calls = w.tmp / "away", w.state(), len(w.calls())
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": "Line stops", "units": ["mail:t9"], "role": "owner", "impact": "fault"}]}, NO_DISCOVERY)
+        w.vault.rename(away)
+        self.assertEqual(w.run(10), 2)
+        self.assertIn(f"config: vault.path is not a folder: {w.vault}\n", w.out)
+        self.assertEqual((w.vault.exists(), w.state(), len(w.calls())), (False, state, calls))
+        self.assertIn("vault.path is not a folder", (w.home / "log" / "2026-12-10.log").read_text())
+        away.rename(w.vault)
+        self.assertEqual(w.run(11), 0)
+        self.assertIn("Line stops", w.daily(11))
+
+    def test_every_command_that_opens_the_vault_stops(self):
+        w = self.w
+        cwd = w.tmp / "cwd"
+        (cwd / "vault").mkdir(parents=True)
+        (cwd / "file").write_text("")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(cwd)
+        for path in ("C:\\Users\\me\\vault", "vault", str(cwd / "file")):
+            self.point_to(path)
+            for args in (["run"], ["run", "--refresh"], ["run", "--dry-run"], ["issues"], ["edit", ISS]):
+                self.assertEqual(w.cli(*args, stdin='{"memo_add": ["x"]}'), 2, (path, args, w.out))
+                self.assertIn("config: vault.path", w.err)
+            code, out = self.main("probe", "vault")
+            self.assertEqual(code, 2, out)
+            self.assertIn("config: vault.path", out)
+            self.assertIn("FAIL vault.path", self.main("doctor")[1])
+        self.assertEqual(sorted(p.name for p in cwd.iterdir()), ["file", "vault"])
+        self.assertEqual(list((cwd / "vault").iterdir()), [])
+
+    def test_the_trackers_own_folder_is_made_inside_the_vault(self):
+        w = self.w
+        self.point_to(w.tmp / "away")
+        (w.tmp / "away").mkdir()
+        self.assertEqual(self.main("probe", "vault"), (0, "vault: ok (wrote, listed and read back a probe note)\n"))
+        self.assertIn(f"ok   vault directory {w.tmp / 'away'}", self.main("doctor")[1])
+
+
 class MidRunEditTest(unittest.TestCase):
     """What the user writes into a note while a run works is never overwritten, and the run's news is told once."""
 
