@@ -77,10 +77,13 @@ def _shown(value):
     return s if len(s) <= 60 else s[:59] + "…"
 
 
-def _alike(*titles):
-    """Whether two titles tell of one request: they share five words, or three that are over half of the shorter one. A Korean word may end differently."""
+def _alike(*titles, named=False):
+    """Whether two titles tell of one request: they share three words that are over half of the shorter one, or any five when the agent named the one by the id of the other.
+
+    A Korean word may end differently.
+    """
     a, b = ({w if w.isascii() else w[:2] for w in re.findall(r"[^\W_]{2,}", t.lower()) if not w.isdigit()} for t in titles)
-    return len(a & b) >= 5 or len(a & b) >= 3 and 2 * len(a & b) > min(len(a), len(b))
+    return len(a & b) >= 3 and 2 * len(a & b) > min(len(a), len(b)) or named and len(a & b) >= 5
 
 
 def _struck(note, labels):
@@ -1088,7 +1091,7 @@ class Runner:
                 self._settle(key)
             elif sanitize_line(r["title"]) and self.valid_unit(r["unit"]):
                 rows.append((r, ts, message))
-        for key, (r, ts, message) in zip(self._request_keys([(r["unit"], r.get("id"), m) for r, _, m in rows]), rows):
+        for key, (r, ts, message) in zip(self._request_keys([(r["unit"], r.get("id"), m, r["title"]) for r, _, m in rows]), rows):
             due, old = parse_date(r.get("due", "")), known.get(key, {})
             if old and (not ts or ts <= old["ts"]):
                 if due and r.get("answer") == "promised":
@@ -1099,7 +1102,7 @@ class Runner:
             # A reminder may leave the date out, or be worded so lightly that it looks like less. What follows an answered request is a new one.
             # The one it repeats in another place lends the same: the agent names it by its id, the titles tell whether it is right.
             twin = known.get(r.get("id"), {})
-            if twin.get("done", True) or twin.get("unit", r["id"]) == unit or not _alike(title, twin["title"]):
+            if twin.get("done", True) or twin.get("unit", r["id"]) == unit or not _alike(title, twin["title"], named=True):
                 twin = {}
             kept = {} if old.get("done") else old or twin
             same = twin.get("same", r["id"]) if twin else kept.get("same", "")
@@ -1120,24 +1123,25 @@ class Runner:
                 r["done"] = True
 
     def _request_keys(self, asked):
-        """One key for each (unit, id, message) of an answer: that of the known request it repeats, else a new one.
+        """One key for each (unit, id, message, title) of an answer: that of the known request it repeats, else a new one.
 
-        Where neither message nor id tells, the only open request of a thread is the one asked again; in a room, or among several, nobody can tell.
+        Where neither message nor id tells, the only open request of a thread is the one asked again if the titles agree; in a room, or among several, nobody can tell.
         """
         known, keys = self.state.data["requests"], [""] * len(asked)
 
         def left(unit):
             return [k for k, r in known.items() if r.get("unit", k) == unit and k not in keys]
-        for n, (unit, _, message) in enumerate(asked):
+        for n, (unit, _, message, _) in enumerate(asked):
             keys[n] = next((k for k in left(unit) if message in known[k].get("messages", [])), "")
-        for n, (unit, rid, _) in enumerate(asked):
+        for n, (unit, rid, _, _) in enumerate(asked):
             # An agent may name the request of another unit, or give the id of a thread's first request to all of them.
             if not keys[n] and rid in known and known[rid].get("unit", rid) == unit and (self._is_room(unit) or rid not in keys):
                 keys[n] = rid
-        for n, (unit, _, message) in enumerate(asked):
+        for n, (unit, rid, message, title) in enumerate(asked):
             if not keys[n]:
                 waiting = [k for k in left(unit) if not known[k]["done"]]
-                key = f"{unit}#{message}" if self._is_room(unit) or len(waiting) > 1 else next(iter(waiting), unit)
+                again = len(waiting) == 1 and rid not in known and _alike(title, known[waiting[0]]["title"])
+                key = f"{unit}#{message}" if self._is_room(unit) or waiting and not again else next(iter(waiting), unit)
                 if key in keys:
                     key = f"{unit}#{message}"
                 while key in keys:

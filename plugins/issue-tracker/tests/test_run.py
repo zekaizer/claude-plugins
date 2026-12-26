@@ -811,10 +811,10 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(self.stems(), [])
         w.run(14)
         self.assertNotIn("Kim asks", w.daily(14))
-        w.reply("discover", self.asked("2026-12-14T10:00:00+09:00", "Kim asks again"))
+        w.reply("discover", self.asked("2026-12-14T10:00:00+09:00", "Kim asks again for a review"))
         w.run(15)
         self.assertIn("1. Kim asks again", w.daily(15))
-        w.reply("discover", self.asked("no time", "Kim asks without a time"))
+        w.reply("discover", self.asked("no time", "Kim asks again for a review without a time"))
         w.run(16)
         self.assertNotIn("without a time", w.daily(16))
 
@@ -878,14 +878,28 @@ class DiscoveryTest(unittest.TestCase):
             with self.subTest(**due):
                 w = World()
                 w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", due="2026-12-16"), NO_DISCOVERY, NO_DISCOVERY,
-                        self.asked(reminded, "Kim reminds you of the review", **due), NO_DISCOVERY)
+                        self.asked(reminded, "Kim asks again for a review", **due), NO_DISCOVERY)
                 shown = {}
                 for day in (8, 9, 10, 11, 14, 15, 16, 17, 18):
                     w.run(day)
-                    if "Kim reminds" in w.daily(day):
+                    if "Kim asks again" in w.daily(day):
                         shown[day] = w.daily(day)
                 self.assertEqual(sorted(shown), [11, 14, 15, last])
-                self.assertIn("1. Kim reminds you of the review (due today)\n", shown[last])
+                self.assertIn("1. Kim asks again for a review (due today)\n", shown[last])
+
+    def test_another_request_in_a_thread_stands_beside_the_open_one(self):
+        """Two people ask about one API; without its id, or with that of another thread, the second is no reminder of the first."""
+        for more in ({}, {"id": "mail:u7"}):
+            with self.subTest(**more):
+                w = self.w = World()
+                other = self.asked(title="Park asks for the boot log of board 3", unit="mail:u7", message_id="m7")["requests"]
+                first = self.asked(title="Kim wants the error table of the battery API reviewed", message_id="m1", due="2026-12-18")["requests"]
+                then = "Park asks again for the boot log of board 3" if more else "Lee needs the battery API open to all apps"
+                w.reply("discover", {**NO_DISCOVERY, "requests": first + other}, self.asked("2026-12-09T10:00:00+09:00", then, message_id="m2", **more), NO_DISCOVERY)
+                w.run(9)
+                w.run(10)
+                self.assertIn("Kim wants the error table of the battery API reviewed (8 days left)\n", w.daily(10))
+                self.assertIn(f". {then}\n", w.daily(10))
 
     def test_a_reminder_does_not_lower_what_is_at_stake(self):
         for first, then, kept in (("blocking", "chore", "blocking"), ("progress", "chore", "progress"), ("chore", "blocking", "blocking"),
@@ -893,10 +907,10 @@ class DiscoveryTest(unittest.TestCase):
             with self.subTest(first=first, then=then):
                 w = World()
                 w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", impact=first, favored=True),
-                        self.asked("2026-12-08T10:00:00+09:00", "Kim reminds you", impact=then, favored=False))
+                        self.asked("2026-12-08T10:00:00+09:00", "Kim asks again for a review", impact=then, favored=False))
                 w.run(8)
                 w.run(9)
-                self.assertEqual([(r["title"], r["impact"], r["favored"]) for r in w.state()["requests"].values()], [("Kim reminds you", kept, True)])
+                self.assertEqual([(r["title"], r["impact"], r["favored"]) for r in w.state()["requests"].values()], [("Kim asks again for a review", kept, True)])
 
     def test_what_follows_an_answered_request_is_judged_anew(self):
         w = self.w
