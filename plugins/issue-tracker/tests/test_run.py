@@ -926,6 +926,59 @@ class DiscoveryTest(unittest.TestCase):
         self.assertIn("> - and 2 more\n", w.daily(9))
         self.assertEqual(w.calls("discover")[0]["args"]["max_requests"], 10)
 
+    def ask(self, mid, title, hour, day=8, **more):
+        return {"unit": "mail:u1", "message_id": mid, "title": title, "ts": f"2026-12-{day:02d}T{hour:02d}:00:00+09:00", **more}
+
+    def shown(self, day):
+        return sorted(l[3:] for l in self.w.daily(day).split("## Do today\n")[1].split("\n\n")[0].split("\n") if l != "None")
+
+    def test_two_requests_in_one_thread_are_both_kept(self):
+        kim, lee = self.ask("m1", "Kim wants the log", 10), self.ask("m2", "Lee wants a date", 11)
+        for name, first, again in (("two messages", [kim, lee], [lee, kim]), ("older one last", [lee, kim], [kim]),
+                                   ("one message", [kim, {**lee, "message_id": "m1", "ts": kim["ts"]}], [kim, {**lee, "message_id": "m1", "ts": kim["ts"]}])):
+            with self.subTest(name):
+                w = self.w = World()
+                w.reply("discover", {**NO_DISCOVERY, "requests": first}, {**NO_DISCOVERY, "requests": again}, NO_DISCOVERY)
+                for day in (9, 10):
+                    w.run(day)
+                    self.assertEqual(self.shown(day), ["Kim wants the log", "Lee wants a date"])
+                told = {r["title"]: r["id"] for r in w.calls("discover")[1]["args"]["open_requests"]}
+                self.assertEqual((len(told), len(set(told.values()))), (2, 2))
+                w.reply("discover", {**NO_DISCOVERY, "settled_requests": [told["Kim wants the log"]]}, NO_DISCOVERY)
+                w.run(11)
+                self.assertEqual(self.shown(11), ["Lee wants a date"])
+
+    def test_three_requests_in_one_mail_are_all_kept(self):
+        w = self.w
+        asked = {**NO_DISCOVERY, "requests": [self.ask("m1", f"Kim wants {what}", 10) for what in ("a date", "the build", "the log")]}
+        w.reply("discover", asked)
+        for day in (9, 10):
+            w.run(day)
+            self.assertEqual(self.shown(day), ["Kim wants a date", "Kim wants the build", "Kim wants the log"])
+
+    def test_a_reminder_in_a_thread_with_two_requests_replaces_the_one_it_names_or_none(self):
+        kim, lee = self.ask("m1", "Kim wants the log", 10), self.ask("m2", "Lee wants a date", 11)
+        for more, left in (({"id": "mail:u1#m2"}, ["Kim wants the log", "Lee still wants a date"]),
+                           ({"id": "mail:u2"}, ["Kim wants the log", "Lee still wants a date", "Lee wants a date"]),
+                           ({}, ["Kim wants the log", "Lee still wants a date", "Lee wants a date"])):
+            with self.subTest(**more):
+                w = self.w = World()
+                w.reply("discover", {**NO_DISCOVERY, "requests": [kim, lee]}, {**NO_DISCOVERY, "requests": [self.ask("m3", "Lee still wants a date", 10, 9, **more)]})
+                w.run(9)
+                w.run(10)
+                self.assertEqual(self.shown(10), left)
+
+    def test_a_request_known_already_is_not_taken_for_the_new_one_listed_before_it(self):
+        kim, lee = self.ask("m1", "Kim wants the log", 10), self.ask("m2", "Lee wants a date", 10, 9)
+        for ids in {}, {"id": "mail:u1"}:
+            for again in kim, {**kim, "message_id": "m3", "ts": "2026-12-09T09:00:00+09:00"}:
+                with self.subTest(**ids, message=again["message_id"]):
+                    w = self.w = World()
+                    w.reply("discover", {**NO_DISCOVERY, "requests": [kim]}, {**NO_DISCOVERY, "requests": [{**lee, **ids}, {**again, **ids}]}, NO_DISCOVERY)
+                    w.run(9)
+                    w.run(10)
+                    self.assertEqual(self.shown(10), ["Kim wants the log", "Lee wants a date"])
+
     def linked(self, kind, message="m9", status="active"):
         """Discovery finds a request in message m9 of mail:u1; the same day tracking links the thread and cites `message`."""
         w = World()

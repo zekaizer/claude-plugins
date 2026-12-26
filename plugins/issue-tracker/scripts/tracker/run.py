@@ -926,28 +926,25 @@ class Runner:
     def _requests(self, found, settled):
         """Take in requests to the user that are no issue. A known one counts as new only with a newer message.
 
-        A thread holds one request, under the unit; a room holds several, each under the unit and the message that asked first.
         `messages` are the ones asking for it. Only a room adds them up - a later request in a thread may want something else.
         """
         known = self.state.data["requests"]
         for key in settled:
             if key in known:
                 known[key]["done"] = True
+        rows = []
         for r in found:
-            unit, title = r["unit"], sanitize_line(r["title"])
             try:
                 ts = self.parse_ts(r["ts"]).isoformat()
             except ValueError:
                 ts = ""
-            if not title or not self.valid_unit(unit):
-                continue
-            message = r.get("message_id") or ts
-            key, messages = unit, [message]
-            if self._is_room(unit):
-                key = r["id"] if known.get(r.get("id"), {}).get("unit") == unit else f"{unit}#{message}"  # an agent may name the wrong one
-                messages = [*known.get(key, {}).get("messages", []), message]
+            if sanitize_line(r["title"]) and self.valid_unit(r["unit"]):
+                rows.append((r, ts, r.get("message_id") or ts))
+        for key, (r, ts, message) in zip(self._request_keys([(r["unit"], r.get("id"), m) for r, _, m in rows]), rows):
             if key in known and (not ts or ts <= known[key]["ts"]):
                 continue
+            unit, title = r["unit"], sanitize_line(r["title"])
+            messages = [*known.get(key, {}).get("messages", []), message] if self._is_room(unit) else [message]
             due, old = parse_date(r.get("due", "")), known.get(key, {})
             # A reminder may leave the date out. What follows an answered request is a new one.
             kept = "" if old.get("done") else old.get("due", "")
@@ -956,6 +953,32 @@ class Runner:
         oldest = (self.now - timedelta(days=60)).isoformat()
         today = self.today.isoformat()
         self.state.data["requests"] = {u: r for u, r in known.items() if r["ts"] >= oldest or not r["done"] and r["due"] >= today}
+
+    def _request_keys(self, asked):
+        """One key for each (unit, id, message) of an answer: that of the known request it repeats, else a new one.
+
+        Where neither message nor id tells, the only open request of a thread is the one asked again; in a room, or among several, nobody can tell.
+        """
+        known, keys = self.state.data["requests"], [""] * len(asked)
+
+        def left(unit):
+            return [k for k, r in known.items() if r.get("unit", k) == unit and k not in keys]
+        for n, (unit, _, message) in enumerate(asked):
+            keys[n] = next((k for k in left(unit) if message in known[k].get("messages", [])), "")
+        for n, (unit, rid, _) in enumerate(asked):
+            # An agent may name the request of another unit, or give the id of a thread's first request to all of them.
+            if not keys[n] and rid in known and known[rid].get("unit", rid) == unit and (self._is_room(unit) or rid not in keys):
+                keys[n] = rid
+        for n, (unit, _, message) in enumerate(asked):
+            if not keys[n]:
+                waiting = [k for k in left(unit) if not known[k]["done"]]
+                key = f"{unit}#{message}" if self._is_room(unit) or len(waiting) > 1 else next(iter(waiting), unit)
+                if key in keys:
+                    key = f"{unit}#{message}"
+                while key in keys:
+                    key += "+"
+                keys[n] = key
+        return keys
 
     def _open_requests(self):
         """Unanswered requests this note or a later one may show. Discovery watches them all, or an answered one would return."""
