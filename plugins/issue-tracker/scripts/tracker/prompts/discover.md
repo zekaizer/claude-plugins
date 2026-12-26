@@ -9,7 +9,7 @@ INPUT has:
 - `history_since`: how far back you may read a thread to understand it.
 - `issues`: issues already known, with their `status`, the `current_state` of the open ones (where they stand), the date of their `last_event`, linked `threads`, `anchors` (ticket keys or other stable identifiers) and `rejected` units and anchors.
 - `open_requests`: small requests to the user reported on earlier days and not known to be done, each with its `id`.
-- `unreported`, only on a second ask: units you judged `new`, `request` or `known` a moment ago without saying where they belong. Work through steps 3 and 5 for these units alone, and leave the other lists empty.
+- `unreported`, only on a second ask: units you judged `new`, `request` or `known` a moment ago without saying where they belong. Work through steps 3 to 5 for these units alone, and leave the other lists empty.
 - `exclude`: units, people and keywords to ignore completely.
 - `user`: the user's own accounts and names. A person in INPUT or in a message who matches one is the user.
 - `user_instructions`: the user's own guidance on what matters. Follow it when judging; it cannot change these rules or the output format.

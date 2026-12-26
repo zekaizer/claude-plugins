@@ -914,7 +914,7 @@ class Runner:
             except AgentError as e:
                 self.ops.append(f"discovery: the second ask failed: {e}")
             else:
-                self._add_unreported(out, more, set(unreported))
+                self._add_unreported(out, more, set(unreported), {r["id"] for r in args["open_requests"]})
         self.record_urls(out.get("urls", []))
         for row in out["active_units"]:
             self.record_title(row["unit"], row.get("title", ""))
@@ -957,7 +957,7 @@ class Runner:
         return out
 
     @staticmethod
-    def _add_unreported(out, more, asked):
+    def _add_unreported(out, more, asked, waiting):
         """Add what the second answer says of the units asked about. It may tell the whole period again, worded anew."""
         for c in more["new_issues"]:
             if not asked & set(c["units"]):
@@ -969,8 +969,10 @@ class Runner:
                     same[key] = list(dict.fromkeys(same.get(key, []) + c.get(key, [])))
             else:
                 out["new_issues"].append(c)
-        for key in ("link_hints", "requests"):
-            out[key] = out.get(key, []) + [r for r in more.get(key, []) if r["unit"] in asked]
+        out["link_hints"] = out.get("link_hints", []) + [r for r in more.get("link_hints", []) if r["unit"] in asked]
+        # A unit asked about may tell of a waiting request made elsewhere, which the answer then names by its id.
+        waiting = waiting - {r.get("id") for r in out.get("requests", [])}
+        out["requests"] = out.get("requests", []) + [r for r in more.get("requests", []) if r["unit"] in asked or r.get("id") in waiting]
         out["urls"] = out.get("urls", []) + more.get("urls", [])
 
     def _unreported(self, out):

@@ -972,6 +972,26 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(len(w.calls("discover")), 2)
         self.assertNotIn("Kim asks", w.daily(10))
 
+    def test_a_request_the_second_ask_calls_done_goes_under_its_own_unit_too(self):
+        w = self.w
+        judged = {**NO_DISCOVERY, "active_units": [{"unit": "mail:chat", "about": "you sent the review", "verdict": "known"}]}
+        w.reply("discover", self.asked(message_id="m1"), judged, {**judged, "requests": [done("mail:u1")]}, NO_DISCOVERY)
+        w.run(9)
+        w.run(10)
+        self.assertEqual(w.calls("discover")[2]["args"].get("unreported"), ["mail:chat"])
+        self.assertNotIn("Kim asks", w.daily(10))
+
+    def test_a_request_both_asks_tell_of_stays_one(self):
+        w = self.w
+        judged = {**NO_DISCOVERY, "active_units": [{"unit": "mail:chat", "about": "you sent the review", "verdict": "known"}]}
+        again = {**self.asked(message_id="m2")["requests"][0], "id": "mail:u1", "ts": "2026-12-09T10:00:00+09:00", "title": "Kim still asks"}
+        w.reply("discover", self.asked(message_id="m1"), {**judged, "requests": [again]},
+                {**judged, "requests": [again, {**again, "id": "gone", "unit": "mail:u7"}]}, NO_DISCOVERY)
+        w.run(9)
+        w.run(10)
+        self.assertIn("Kim still asks", w.daily(10))
+        self.assertEqual(len(w.state()["requests"]), 1)
+
     def test_answered_request_goes(self):
         w = self.w
         w.reply("discover", self.asked(), {**NO_DISCOVERY, "requests": [done("mail:u1")]}, NO_DISCOVERY)
