@@ -1153,8 +1153,11 @@ class DiscoveryTest(unittest.TestCase):
         self.assertIn("1. Kim asks for a review\n", self.linked("request", message="m1"))
 
     def test_an_issue_that_is_not_active_hides_no_request(self):
-        for status in ("closed", "expired", "paused", "dropped"):
+        for status in ("expired", "paused", "dropped"):
             self.assertIn("1. Kim asks for a review\n", self.linked("request", status=status), status)
+
+    def test_a_request_is_done_once_the_user_closed_the_issue_that_tells_of_it(self):
+        self.assertNotIn("Kim asks", self.linked("request", status="closed"))
 
     def told_by_an_issue(self, kind, *later):
         """The 9th: discovery finds a request due on the 23rd and SMMU cites its message as `kind`. The trackings after it answer `later`."""
@@ -3995,6 +3998,23 @@ class OpenItemsTest(unittest.TestCase):
         lines = [l.split(" ([")[0] for l in w.note("Issues/SMMU.md").splitlines() if "<!--ref:" in l]
         self.assertEqual(sorted(lines), ["- A hold is possible until the goods leave. The deadline of 12/16 stands.", "- Kim asks for the log"])
         self.assertIn("A hold is possible until the goods leave. The deadline of 12/16 stands.", w.daily(9))
+
+    def test_an_issue_the_user_closed_reopens_without_its_old_to_dos(self):
+        w = self.w
+        put = lambda a, b: w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace(f"status: {a}", f"status: {b}"))
+        self.answer(9, item(what="send Kim the log", due="2026-12-11"), item("other", "Kim sends a board"))
+        w.reply("track", track())
+        put("active", "closed")
+        w.run(10, "--refresh")
+        put("closed", "active")
+        w.run(10, "--refresh", hour=11)
+        self.assertEqual(self.numbers(), ("1", "1", "2026-12-11"))
+        put("active", "closed")
+        w.reply("discover", {**NO_DISCOVERY, "reopen": [{"issue": ISS, "reason": "it crashes again"}]}, NO_DISCOVERY)
+        w.reply("track", track([fact("m5", "it crashes again")], "- crashes", open_items=[item(what="look at the new crash")]))
+        w.run(11)
+        self.assertEqual(w.calls("track")[-1]["args"]["issue"]["open_items"], [{"id": "2", "who": "other", "what": "Kim sends a board", "due": ""}])
+        self.assertEqual((self.open(), self.numbers()), (["2 other Kim sends a board", "3 user look at the new crash"], ("1", "1", "")))
 
     def test_a_date_others_missed_makes_nothing_of_the_user_late(self):
         self.answer(9, item(what="write the report"), item("other", "Kim sends the log", "2026-12-08"))

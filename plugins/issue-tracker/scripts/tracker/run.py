@@ -252,8 +252,19 @@ class Runner:
     def reopen(self, issue, why=""):
         self.set_status(issue, "active", why)
         issue.note.set("closed", "")
-        self.state.issue(issue.id)["resumed"] = self.today.isoformat()
+        rec = self.state.issue(issue.id)
+        rec["resumed"] = self.today.isoformat()
+        if rec.pop("finished", False):
+            rec["open"] = [i for i in rec.get("open", []) if i["who"] != "user"]
+            self._count(issue)
         self.targets.add(issue.id)
+
+    def _count(self, issue):
+        """Write into the note what follows from its open items."""
+        items = self.state.issue(issue.id)["open"]
+        for key, who in (("waiting_on_me", "user"), ("waiting_on_others", "other")):
+            issue.note.set(key, sum(i["who"] == who for i in items))
+        issue.note.set("next_due", daily.next_due(items, self.today))
 
     def guide(self, rel):
         path = self.home / rel
@@ -454,6 +465,7 @@ class Runner:
         if prev and prev != status:
             self.log_event(issue, "reopened" if status == "active" else status)
             rec.pop("quiet", None)
+            rec["finished"] = status == "closed"
             if status == "active":
                 rec["resumed"] = self.today.isoformat()
                 rec["keep_open"] = prev == "closed"
@@ -461,6 +473,8 @@ class Runner:
             if status == "closed":
                 rec["close_pending"] = True
                 rec["keep_open"] = False
+                for key in daily.spoken_for(self.L, [issue], self.state.data["requests"]):
+                    self._settle(key)
                 if not note.get("closed"):
                     note.set("closed", self.today.isoformat())
             elif prev == "closed":
@@ -1326,9 +1340,7 @@ class Runner:
         if owed.get("open_items"):
             mine = {i["id"] for i in rec.get("open", []) if i["who"] == "user"}
             rec["open"] = self._merge_items(rec.get("open", []), owed["open_items"])
-            for key, who in (("waiting_on_me", "user"), ("waiting_on_others", "other")):
-                note.set(key, sum(i["who"] == who for i in rec["open"]))
-            note.set("next_due", daily.next_due(rec["open"], self.today))
+            self._count(issue)
             if mine - {i["id"] for i in rec["open"] if i["who"] == "user"}:
                 self.state.day(self.today).get("_acts", {}).pop(issue.id, None)  # it may tell of what is settled, and the summary may not run again today
         # A new wording with nothing new behind it stays out: a mid-tier model may write there that no message came in.
