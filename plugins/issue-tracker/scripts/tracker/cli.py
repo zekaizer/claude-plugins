@@ -25,6 +25,8 @@ UNIT = "issue-tracker"
 EXIT_REFUSED = 3  # a patch was refused; 2 stays for config errors
 EXIT_UNREAD = 69  # a full run read no message; its note is written, and systemd starts it again
 _UNDONE = "not completed: "  # doctor finds these lines in the log
+# What a model or a proxy in front of it is reached with.
+_MODEL_ENV = re.compile(r"ANTHROPIC_\w+|CLAUDE_CODE_(USE|CLIENT)_\w+|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CONFIG_DIR|(HTTPS?|ALL|NO)_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE", re.I)
 _DAYS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
 
 
@@ -202,6 +204,17 @@ def _systemctl(*args):
     return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
 
 
+def shell_only(cfg):
+    """A hint naming the variables this shell reaches the model with and the service does not get, or "". Never their values."""
+    given = {line.split("=", 1)[0] for line in _systemctl("show-environment").stdout.splitlines()} | set(cfg["claude"]["env"])
+    # The desktop app sets this one to the public address in every session.
+    names = sorted(n for n, v in os.environ.items() if _MODEL_ENV.fullmatch(n) and n not in given and v != "https://api.anthropic.com")
+    if not names:
+        return ""
+    return (f"a scheduled run does not get {', '.join(names)} from this shell: put what the model needs into [claude.env] of config.toml, "
+            "unless Claude Code's settings.json sets it")
+
+
 def unit_dir():
     return Path.home() / ".config" / "systemd" / "user"
 
@@ -226,11 +239,14 @@ def cmd_timer(home, a):
     for name, text in unit_files(home, cfg).items():
         (unit_dir() / name).write_text(text)
     _systemctl("daemon-reload")
+    _systemctl("reset-failed", f"{UNIT}.service")  # the start limit counts anew, so a run can be tried right after a fix
     r = _systemctl("enable", "--now", f"{UNIT}.timer")
     if r.returncode:
         print(f"could not enable the timer: {r.stderr.strip()}", file=sys.stderr)
         return 1
     print(_systemctl("list-timers", f"{UNIT}.timer", "--no-pager").stdout.strip())
+    if hint := shell_only(cfg):
+        print(f"note: {hint}")
     return 0
 
 
@@ -362,10 +378,11 @@ def cmd_doctor(home, a):
     day, log, lines = last
     undone = [l.split(_UNDONE, 1)[1] for l in lines if _UNDONE in l]
     again = "; when it is fixed, make the note again with: issue_tracker.py run"
+    hint = f"\n     -> {names}" if (names := shell_only(cfg)) else ""
     if not any(" run done: " in l for l in lines):
-        report(False, f"last run {day} did not finish: {lines[-1]}", f"see the end of {log} and journalctl --user -u {UNIT}{again}")
+        report(False, f"last run {day} did not finish: {lines[-1]}", f"see the end of {log} and journalctl --user -u {UNIT}{again}{hint}")
     else:
-        report(not undone, f"last run {day}" + "".join(f"\n       {u}" for u in undone), f"see {log}, and try a source with: issue_tracker.py probe <provider>{again}")
+        report(not undone, f"last run {day}" + "".join(f"\n       {u}" for u in undone), f"see {log}, and try a source with: issue_tracker.py probe <provider>{again}{hint}")
     return 1 if bad else 0
 
 

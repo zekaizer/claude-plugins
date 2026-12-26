@@ -4571,6 +4571,32 @@ class DoctorTest(unittest.TestCase):
             service.write_text(re.sub('PATH=[^"]*', f"PATH={folder}", service.read_text()))
             self.assertEqual(len(self.fails()), found)
 
+    def test_what_only_this_shell_sets_for_the_model_is_named_without_its_value(self):
+        w = self.w
+        config = w.home / "config.toml"
+        config.write_text(config.read_text().replace("[vault]", '[claude.env]\nANTHROPIC_AUTH_TOKEN = "k"\n[vault]'))
+        shell = {"ANTHROPIC_BASE_URL": "https://llm.example", "ANTHROPIC_AUTH_TOKEN": "secret", "https_proxy": "secret", "NODE_EXTRA_CA_CERTS": "secret",
+                 "CLAUDE_CODE_SESSION_ID": "secret", "NO_PROXY": "secret", "CLAUDE_CODE_USE_BEDROCK": "1"}
+        plain = {k: os.environ[k] for k in ("PATH", "HOME", "FAKE_CLAUDE_DIR")}
+        systemd = lambda *args: subprocess.CompletedProcess([], 0, stdout="NO_PROXY=secret\n" if args[0] == "show-environment" else "enabled\n", stderr="")
+        names = "ANTHROPIC_BASE_URL, CLAUDE_CODE_USE_BEDROCK, NODE_EXTRA_CA_CERTS, https_proxy"
+        w.reply("check", CHECK_OK, "API401")
+        w.run(9)
+        for env, named in ((shell, True), ({"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}, False)):
+            with mock.patch.dict(os.environ, {**plain, **env}, clear=True), mock.patch("tracker.cli._systemctl", systemd):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(main(["--home", str(w.home), "timer", "install"]), 0)
+                self.assertEqual(f"{names} " in out.getvalue(), named, out.getvalue())
+                self.assertNotIn("secret", out.getvalue())
+                self.assertEqual(self.fails(9), [])
+                self.assertNotIn("NODE_EXTRA", w.out)
+        w.run(10)
+        with mock.patch.dict(os.environ, {**plain, **shell}, clear=True), mock.patch("tracker.cli._systemctl", systemd):
+            self.assertIn(f"{names} ", self.the_fail(10))
+        with mock.patch.dict(os.environ, plain, clear=True):
+            self.assertNotIn("claude.env", self.the_fail(10))
+
     def test_a_source_that_does_not_know_the_user_fails(self):
         w = self.w
         w.run(9)

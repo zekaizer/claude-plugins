@@ -39,7 +39,7 @@ A provider is any source of messages: an MCP server, a CLI, or a skill. Offer th
 4. Set `self_ids` to the user's accounts on that provider and their name as others write it there, and `link_template` if messages have URLs (`{unit_id}` and `{message_id}` are substituted).
 5. Run `RUN probe <name>`. If it fails with `denied tools`, show the user those tools and add the read-only ones they approve. If it says the provider is unreachable although it works here, the server is probably connected only to this app: headless runs see servers from `claude mcp add` or an `--mcp-config` file (set `claude.args`), not app connectors.
 
-If the timer should use a different model or endpoint than this session, set `claude.model` and `claude.env`, then rerun the probes. Offer `claude.fallback_models` too: models tried in order when the main one is busy, silent or unavailable, so an unattended run is not lost to an overload. Once a fallback stands in, the rest of that run stays on it; the next run starts from `claude.model` again.
+The timer does not get what the user's shell exports. If the model is reached through variables set there (address, token, proxy, certificate), copy them into `[claude.env]`; what Claude Code's `settings.json` sets reaches it anyway. Set `claude.model` if the timer should use another model than this session. Rerun the probes after a change. Offer `claude.fallback_models` too: models tried in order when the main one is busy, silent or unavailable, so an unattended run is not lost to an overload. Once a fallback stands in, the rest of that run stays on it; the next run starts from `claude.model` again.
 
 ## 4. Exclusions and instructions
 
@@ -49,8 +49,9 @@ Create the instructions note at `<tracker_dir>/지침.md` (`Instructions.md` whe
 
 ## 5. Schedule and first run
 
-1. Confirm `[schedule]`, then run `RUN timer install`. On WSL2, if it fails because systemd is off, tell the user to add `systemd=true` under `[boot]` in `/etc/wsl.conf` and run `wsl --shutdown`.
-2. Run `RUN doctor` and fix anything marked `FAIL`.
-3. Run `RUN run`. It takes a few minutes. It creates at most `limits.new_issue_cap` issue notes and writes today's daily note. Show the user where the daily note is and that reading it is enough. To correct something, they edit the issue note (`status: dropped` for something that is no issue), and to track something by hand they create a note in `<tracker_dir>/Issues/` with just `title` and `status: active`.
+1. Confirm `[schedule]`, then run `RUN timer install`, also after an update or a change of `[schedule]`: systemd keeps what was installed last. A line starting with `note:` names variables that only this shell has; ask which of them the model needs and put those into `[claude.env]`. On WSL2, if it fails because systemd is off, tell the user to add `systemd=true` under `[boot]` in `/etc/wsl.conf` and run `wsl --shutdown`.
+2. Make the first run through the service, so that it runs exactly as every later one will: `systemctl --user restart issue-tracker.service`. It takes 5 to 15 minutes, longer than a foreground command may, so run it in the background and wait for it to end. After an update this step is not needed.
+3. Run `RUN doctor`, which also checks that run. Fix anything marked `FAIL`; when the run itself failed, go on from step 1 again.
+4. The first run creates at most `limits.new_issue_cap` issue notes and writes today's daily note. Show the user where the daily note is and that reading it is enough. To correct something, they edit the issue note (`status: dropped` for something that is no issue), and to track something by hand they create a note in `<tracker_dir>/Issues/` with just `title` and `status: active`.
 
 Finish with four lines: where the daily note appears, when the next run is, that `<tracker_dir>/사용법.md` (`Guide.md` in English) explains day-to-day use, and that `/issue-tracker:update` records what they know about an issue while `/issue-tracker:refresh` applies hand edits right away.
