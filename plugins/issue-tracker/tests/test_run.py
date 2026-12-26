@@ -1590,7 +1590,7 @@ class LayoutTest(unittest.TestCase):
             track([fact("m1", unit="mail:B")], "", open_items=[item("other", "Lee answers")]))
         self.w.run(9)
         self.assertEqual([r.get("to_do") for r in self.w.calls("summary")[0]["args"]["issues"]], [["near", "far", "late", "undated too", "undated"], []])
-        self.assertIn("1. near — [[A]] (due today)\n   - reproduced after resume\n", self.part(9, "Do today") + "\n")
+        self.assertIn("1. near — [[A]] (9 days left)\n   - reproduced after resume\n", self.part(9, "Do today") + "\n")
 
     def test_news_told_with_the_to_dos_is_not_called_none(self):
         a, = self.issues(("A", "- state", {"waiting_on_me": 1}))
@@ -3717,7 +3717,7 @@ class OpenItemsTest(unittest.TestCase):
 
     def test_the_numbers_follow_from_the_items(self):
         self.answer(9, item(what="send Kim the log", due="2026-12-20"), item(what="answer Lee"), item("other", "Kim sends a patch", "2026-12-12"))
-        self.assertEqual(self.numbers(), ("2", "1", "2026-12-12"))
+        self.assertEqual(self.numbers(), ("2", "1", "2026-12-20"))
         self.answer(10, item(what="send Kim the log", due="2026-12-20", id="1"))
         self.assertEqual(self.w.calls("track")[-1]["args"]["issue"]["open_items"], [
             {"id": "1", "who": "user", "what": "send Kim the log", "due": "2026-12-20"}, {"id": "2", "who": "user", "what": "answer Lee", "due": ""},
@@ -3758,10 +3758,17 @@ class OpenItemsTest(unittest.TestCase):
         self.w.run(10)
         self.assertIn("(due today)", self.w.daily(10))
         self.w.run(11)
-        self.assertEqual(self.numbers()[2], "2026-12-14")
+        self.assertEqual(self.numbers()[2], "2026-12-18")
         self.w.run(15)
         self.assertEqual((self.numbers()[2], len(self.w.calls("track"))), ("2026-12-18", 1))
         self.assertIn("(3 days left)", self.w.daily(15))
+
+    def test_the_users_own_deadline_ahead_goes_before_an_earlier_one_of_others(self):
+        self.answer(9, item(what="send Kim the log", due="2026-12-22"), item("other", "Kim tells Lee", "2026-12-10"))
+        self.assertEqual(self.numbers()[2], "2026-12-22")
+        self.assertIn("(13 days left)", self.w.daily(9))
+        self.answer(23, item("other", "Kim tells Lee", "2026-12-28", id="2"))
+        self.assertEqual(self.numbers()[2], "2026-12-28")
 
     def test_a_deadline_with_nothing_after_it_shows_as_late(self):
         self.answer(9, item(what="tell Kim", due="2026-12-10"), item(what="reply to Lee", due="2026-12-14"), item(what="undated"))

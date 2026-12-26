@@ -34,8 +34,10 @@ def by_urgency(items, today):
 
 
 def next_due(items, today):
-    """The day of the deadline the issue goes by; empty without one."""
-    return by_urgency(items, today)[0]["due"][:10] if items else ""
+    """The day of the deadline the issue goes by: the user's own while it is ahead, else anybody's; empty without one."""
+    own = by_urgency([i for i in items if i["who"] == "user"], today)
+    first = own if own and own[0]["due"][:10] >= today.isoformat() else by_urgency(items, today)
+    return first[0]["due"][:10] if first else ""
 
 
 def to_do(issue, state, today):
