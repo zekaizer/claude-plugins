@@ -313,7 +313,7 @@ class Runner:
                 self._skip(issue, self.problem, _UNREADABLE, "n_unreadable")
         self._hold(unknown)
         for issue in list(self.issues.values()):
-            if issue.status == "candidate":
+            if issue.status.lower() == "candidate":
                 self._settle_candidate(issue)
             before = self.state.issue(issue.id).get("status")
             self._user_status_change(issue)
@@ -407,7 +407,7 @@ class Runner:
     def _put_off(self, issue_id, why, threads=()):
         """Keep what discovery found about an issue whose note is skipped: _catch_up applies it, _remember forgets it."""
         left = self.state.issue(issue_id).setdefault("put_off", {"why": "", "threads": []})
-        left["why"] = why or left["why"]
+        left["why"] = sanitize_line(why) or left["why"]
         left["threads"] = list(dict.fromkeys([*left["threads"], *threads]))
 
     def _catch_up(self, issue, before):

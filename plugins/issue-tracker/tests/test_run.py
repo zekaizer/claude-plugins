@@ -4026,6 +4026,17 @@ class OpenItemsTest(unittest.TestCase):
             w.run(day)
         self.assertIn("status: active\n", w.note("Issues/SMMU.md"))
 
+    def test_no_run_ends_over_a_status_in_capitals_or_half_an_emoji(self):
+        w = self.w
+        w.reply("track", track([fact("m1")]))
+        w.run(9)
+        note = w.note("Issues/SMMU.md")
+        w.write("Issues/SMMU.md", note.replace("status: active", "status: Candidate"))
+        self.assertEqual(w.run(10), 0)
+        w.write("Issues/SMMU.md", note.replace("---\n", "", 1).replace("status: active", "status: closed"))
+        w.reply("discover", {**NO_DISCOVERY, "reopen": [{"issue": ISS, "reason": "it is back " + "\N{PARTY POPPER}".encode("utf-16-le")[:2].decode("utf-16-le", "surrogatepass")}]})
+        self.assertEqual(w.run(11), 0)
+
     def test_an_answer_that_uses_one_id_twice_loses_no_to_do(self):
         self.answer(9, item(what="send the log and review the patch"))
         self.answer(10, item(what="send the log", id="1"), item(what="review the patch", id="1"))
