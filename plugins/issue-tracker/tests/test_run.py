@@ -4317,6 +4317,23 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(len(w.calls()), calls)
 
 
+class ProbeTest(unittest.TestCase):
+    def setUp(self):
+        self.w = World()
+
+    def probe(self, target):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = main(["--home", str(self.w.home), "probe", target])
+        return code, out.getvalue()
+
+    def test_an_unreachable_provider_is_told_with_the_tools_that_were_denied(self):
+        self.w.reply("check", {"providers": [{"name": "mail", "reachable": False}], "_denied": [["mcp__mail__serch", {}]]})
+        self.assertEqual(self.probe("mail"), (1, "  ! mail: unreachable, skipped\n  ! denied tools: mcp__mail__serch\n"))
+        self.w.reply("check", "FAIL")
+        self.assertEqual(self.probe("mail"), (1, "  ! provider check failed: error_max_turns; denied tools: Bash\n"))
+
+
 class MissingVaultTest(unittest.TestCase):
     """A vault folder that is not there stops every command that opens it: a folder made in its place would swallow the notes."""
 

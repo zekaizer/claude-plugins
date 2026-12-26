@@ -135,6 +135,26 @@ class ClaudeTest(unittest.TestCase):
             self.claude.call("check", {}, {"type": "object"})
         self.assertIn("Bash", str(cm.exception))
 
+    def test_a_failure_is_told_with_its_reason(self):
+        """The CLI ends an API error with the subtype `success` and says why in `result`."""
+        for reply, words in (("API401", "check failed: API Error: 401 no luck"), ("I cannot do that.", "check failed: no structured output: I cannot do that."),
+                             ("FAIL", "check failed: error_max_turns; denied tools: Bash")):
+            with self.subTest(reply):
+                log = []
+                self.fake.reply("check", reply)
+                with self.assertRaises(AgentError):
+                    Claude(make_cfg(), self.fake.dir, log.append).call("check", {}, {"type": "object"})
+                self.assertEqual(log, [words, words])
+
+    def test_a_denied_tool_is_logged_also_when_the_call_succeeds(self):
+        log = []
+        self.fake.reply("check", {"ok": 1, "_denied": [["mcp__mail__serch", {"query": "x"}], ["Bash", {"command": "mail list |\n head"}], ["mcp__mail__serch", {}]]}, {"ok": 2})
+        claude = Claude(make_cfg(), self.fake.dir, log.append)
+        self.assertEqual(claude.call("check", {}, {"type": "object"}), {"ok": 1})
+        self.assertEqual(log, ["check: denied tools: Bash(mail list | head), mcp__mail__serch"])
+        claude.call("check", {}, {"type": "object"})
+        self.assertEqual(len(log), 1)
+
 
 class VaultContract:
     def test_write_read_list_round_trip(self):

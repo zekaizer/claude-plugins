@@ -245,6 +245,8 @@ def cmd_probe(home, a):
             print(f"{a.target}: ok, data fresh until {runner.fresh[a.target]:%Y-%m-%d %H:%M}")
         for o in runner.ops:
             print(f"  ! {o}")
+        if claude.denied:
+            print(f"  ! denied tools: {', '.join(claude.denied)}")
         return 0 if a.target in runner.fresh else 1
     except (AgentError, VaultError) as e:
         print(f"{a.target}: FAILED, {e}", file=sys.stderr)
