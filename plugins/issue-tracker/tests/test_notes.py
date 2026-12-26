@@ -115,6 +115,35 @@ class FrontmatterTest(unittest.TestCase):
         self.assertEqual(n.get_list("rejected"), [])
         self.assertEqual(n.get("missing"), "")
 
+    def test_a_value_over_several_lines_is_one_text(self):
+        for name, value, want in (
+            ("list", "\n  - patch merged\n  - 'seen on the board: twice'", "patch merged\nseen on the board: twice"),
+            ("list at the margin", "\n- patch merged\n\n# ask Kim\n- verified\n  on the board", "patch merged\nverified on the board"),
+            ("list on one line", " [patch merged, \"a, b\"]", "patch merged\na, b"),
+            ("empty list", " []", ""),
+            ("empty items", "\n  -\n  - ", ""),
+            ("block", " |-\n  patch merged\n\n    # 3 of 3 boards\n  verified", "patch merged\n\n# 3 of 3 boards\nverified"),
+            ("block with an indent", " |2+\n  patch merged\n", "patch merged"),
+            ("folded", " >-\n  patch merged\n  and verified\n\n  no crash", "patch merged and verified\nno crash"),
+            ("block without a line", " |-", ""),
+            ("text going on below", " patch merged\n  and verified", "patch merged and verified"),
+            ("text below its key", "\n  patch merged\n  and verified", "patch merged and verified"),
+            ("quoted", " \"patch: merged\n  and \\\"verified\\\"\"", "patch: merged and \"verified\""),
+            ("quoted with a line break in it", ' "patch merged\\nC:\\\\new"', "patch merged\nC:\\new"),
+            ("one line", " | is no block", "| is no block"),
+            ("brackets that are no list", " [BSP] boots [v2]", "[BSP] boots [v2]"),
+            ("a link", " [[Other]]", "[[Other]]"),
+            ("a comment below", " merged\n  # ask Kim\n  # or Lee", "merged"),
+        ):
+            with self.subTest(name):
+                text = f"---\nid: a\nexit_criteria:{value}\nstatus: active\n---\nbody\n"
+                n = Note(text)
+                self.assertEqual(n.get("exit_criteria"), want)
+                self.assertEqual((n.get("id"), n.get("status")), ("a", "active"))
+                self.assertEqual(n.render(), text)
+                n.set("exit_criteria", "done")
+                self.assertEqual(n.get("exit_criteria"), "done")
+
     def test_set_preserves_unknown_keys_and_body(self):
         n = Note(NOTE)
         n.set("status", "closed")
@@ -211,6 +240,7 @@ class FrontmatterTest(unittest.TestCase):
                 n = salvage(text)
                 self.assertEqual((n.get("id"), n.get_list("threads"), n.get_list("anchors")), ("iss-20261209-01", ["mail:th-1"], ["ABC-123", "X Y"]))
                 self.assertEqual((n.section("Status").strip(), len(n.refs(LABELS))), ("old state", 2))
+        self.assertEqual(salvage("---\nstatus: active\nid: iss-20261209-01\n# SMMU\n\n- waiting\n  - for Kim\n").get("id"), "iss-20261209-01")
         self.assertEqual((salvage("").get("id"), salvage("my own words").get_list("threads")), ("", []))
 
     def test_note_without_frontmatter_is_an_error(self):

@@ -2417,6 +2417,28 @@ class UserEditTest(unittest.TestCase):
         w.run(14)
         self.assertEqual(len(w.calls("track")), 4)
 
+    def test_exit_criteria_over_several_lines_reach_the_agent_and_a_change_in_them_counts(self):
+        for criteria in ("exit_criteria:\n  - patch merged\n  - verified", "exit_criteria: |-\n  patch merged\n  verified"):
+            w = World()
+            w.issue(extra=f"{criteria}\nthreads:\n  - mail:t1\n")
+            w.run(9)
+            self.assertEqual(w.calls("track")[-1]["args"]["issue"]["exit_criteria"], "patch merged\nverified")
+            self.assertIn(criteria, w.note("Issues/SMMU.md"))
+            w.run(10)
+            self.assertEqual(len(w.calls("track")), 1)
+            w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("verified", "verified twice"))
+            w.run(11)
+            self.assertEqual([c["args"]["issue"]["exit_criteria"] for c in w.calls("track")[1:]], ["patch merged\nverified twice"])
+            self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+            self.assertIn(criteria + " twice\n", w.note("Issues/SMMU.md"))
+
+    def test_a_status_kept_as_a_list_is_read(self):
+        w = self.w
+        self.edit("status: active", "status:\n  - paused")
+        w.run(10)
+        self.assertIn("status:\n  - paused\n", w.note("Issues/SMMU.md"))
+        self.assertIn("[[SMMU]] (paused)", w.daily(10))
+
     def test_hand_added_thread_is_backfilled(self):
         w = self.w
         self.edit("  - mail:t1\n", "  - mail:t1\n  - mail:t9\n")

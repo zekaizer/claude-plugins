@@ -1,10 +1,12 @@
 """Issue note model: frontmatter, sections, timeline, sanitizing."""
 import re
+from itertools import takewhile
 
 REF_RE = re.compile(r"<!--ref:(.+?)-->")
 _DATE_BLOCK_RE = re.compile(r"^### (\d{4}-\d{2}-\d{2})\s*$")
 _KIND_TAG_RE = re.compile(r"^(- (?:~~)?)\[(\w+)\] (?=.*<!--ref:[^>]* \2-->)", re.M)
 _PLAIN_RE = re.compile(r"^[^\s\[\]{}\"'&*!|>%@`#,?-][^\n]*$")
+_BLOCK_RE = re.compile(r"[|>][-+\d]*(?:\s+#.*)?")
 
 # Only what is markup beyond doubt, for `a<b, c>d` is a comparison. What slips through is inert by the space sanitize_line adds.
 _TAG_RE = re.compile(r"<(?:[/!?][^<>]*"  # </b>, <!doctype>, <?xml?>
@@ -53,7 +55,7 @@ def sanitize_block(text):
 def _unquote(v):
     v = v.strip()
     if len(v) >= 2 and v[0] == v[-1] == '"':
-        return re.sub(r"\\(.)", r"\1", v[1:-1])
+        return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]), v[1:-1])
     if len(v) >= 2 and v[0] == v[-1] == "'":
         return v[1:-1].replace("''", "'")
     return v
@@ -132,10 +134,24 @@ class Note:
         return self._entry(key) is not None
 
     def get(self, key):
+        """The value as one text, also where YAML lets it go on below the key: a list or a block keeps its lines, any other text is joined."""
         e = self._entry(key)
         if not e:
             return ""
-        return _unquote(e[1][0].split(":", 1)[1])
+        head, below = e[1][0].split(":", 1)[1].strip(), e[1][1:]
+        if _BLOCK_RE.fullmatch(head):
+            text = "\n".join(l.strip() for l in takewhile(lambda l: not l.strip() or l[0] in " \t", below)).strip()
+            return re.sub(r"\n(\n*)", lambda m: m[1] or " ", text) if head[0] == ">" else text
+        if head:  # what follows a blank line or a comment may be the body of a note whose frontmatter lost its last line
+            below = takewhile(lambda l: l.strip() and l[0] in " \t" and l.lstrip()[0] != "#", below)
+        below = [l.strip() for l in below if l.strip() and l.lstrip()[0] != "#"]
+        if not head and below and below[0].startswith("-"):
+            items = re.split(r"\n-", "\n" + "\n".join(below))[1:]
+            return "\n".join(filter(None, (_unquote(i.replace("\n", " ")) for i in items)))
+        text = " ".join(filter(None, [head, *below]))
+        if re.fullmatch(r"\[[^\[\]]*\]", text):
+            return "\n".join(_split_inline(text[1:-1]))
+        return _unquote(text)
 
     def get_list(self, key):
         e = self._entry(key)
