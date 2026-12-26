@@ -1285,7 +1285,7 @@ class Runner:
             if self._linkable(issue, l["unit"]) and (l["via"] == "anchor" or self._free(l["unit"])):
                 self.link(issue, l["unit"])
         threads = {u for u in note.get_list("threads") if self.valid_unit(u)}
-        items, dates = [], []
+        said, dates = {}, []  # said: ref -> (time, what the message says of this kind)
         for f in out["facts"]:
             mid = _bare_id(f["message_id"], [f["unit"]])
             if f["unit"] not in threads or not _TOKEN_RE.fullmatch(mid) or "--" in mid or "~~" in mid or f["kind"] not in schemas.KINDS:
@@ -1299,10 +1299,14 @@ class Runner:
             text = sanitize_line(f["text"])
             if not text:
                 continue
-            ref = f"{f['unit']} {mid} {f['kind']}"
-            shown = f"- {text}{self._link(f['unit'], mid)}"
-            items.append((time, f"{shown} <!--ref:{ref}-->", ref))
+            texts = said.setdefault(f"{f['unit']} {mid} {f['kind']}", (time, []))[1]
+            if text not in texts:
+                texts.append(text)
             dates.append(time[:10])
+        items = []
+        for ref, (time, texts) in said.items():
+            text = " ".join([t if t[-1] in ".!?" else f"{t}." for t in texts[:-1]] + texts[-1:])
+            items.append((time, f"- {text}{self._link(*ref.split(' ')[:2])} <!--ref:{ref}-->", ref))
         note.drop_kind_tags(self.L)
         before = note.refs(self.L)
         read = bool(rec["last_ok"] or before)  # a first tracking that did not finish leaves facts but no last_ok

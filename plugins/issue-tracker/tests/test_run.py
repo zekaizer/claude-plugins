@@ -3986,6 +3986,16 @@ class OpenItemsTest(unittest.TestCase):
         self.assertEqual((self.open(), self.numbers()[0]), ([], ""))
         self.assertNotIn("SMMU", w.daily(11).split("## What changed")[0])
 
+    def test_two_facts_of_one_kind_from_one_message_share_a_line(self):
+        w = self.w
+        w.reply("track", track([fact("m1", "A hold is possible until the goods leave"), fact("m1", "The deadline of 12/16 stands."), fact("m1", "The deadline of 12/16 stands."),
+                                fact("m1", "Kim asks for the log", "request")]))
+        w.run(9)
+        w.run(10, "--refresh", ISS)
+        lines = [l.split(" ([")[0] for l in w.note("Issues/SMMU.md").splitlines() if "<!--ref:" in l]
+        self.assertEqual(sorted(lines), ["- A hold is possible until the goods leave. The deadline of 12/16 stands.", "- Kim asks for the log"])
+        self.assertIn("A hold is possible until the goods leave. The deadline of 12/16 stands.", w.daily(9))
+
     def test_a_date_others_missed_makes_nothing_of_the_user_late(self):
         self.answer(9, item(what="write the report"), item("other", "Kim sends the log", "2026-12-08"))
         self.assertIn("1. write the report — [[SMMU]]\n", self.w.daily(9))
