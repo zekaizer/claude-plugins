@@ -1143,6 +1143,28 @@ class PriorityTest(unittest.TestCase):
         w.run(9)
         self.assertIn("> - [[Low — high]]\n", w.daily(9))
 
+    def test_a_comparison_in_a_title_reads_right_in_the_note_its_name_and_the_link(self):
+        w = self.w
+        self.find(("지연 <5ms, 전압 >3.3V, BER 10^-12", "asked", "fault"))
+        w.reply("track", track([fact("m1", unit="mail:지연")], waiting_on_me=1))
+        w.run(9)
+        stem = "지연 ＜ 5ms, 전압 ＞3.3V, BER 10ˆ-12"
+        self.assertEqual(self.stems(), [stem])
+        note = w.note(f"Issues/{stem}.md")
+        self.assertIn("\ntitle: 지연 < 5ms, 전압 >3.3V, BER 10ˆ-12\n", note)
+        self.assertIn("\n# 지연 < 5ms, 전압 >3.3V, BER 10ˆ-12\n", note)
+        self.assertIn(f"1. [[{stem}]] (fault or recurrence)\n", w.daily(9))
+        w.run(10)
+        self.assertEqual(w.calls("discover")[-1]["args"]["issues"][0]["title"], "지연 < 5ms, 전압 >3.3V, BER 10ˆ-12")
+
+    def test_an_entity_an_earlier_version_wrote_does_not_come_back(self):
+        """The agent repeats the state it was given, so the state heals with the next message."""
+        w = self.w
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("track", track([fact("m1")], "- p99 &lt; 5 ms is missed"))
+        w.run(9)
+        self.assertIn("## Current state\n- p99 < 5 ms is missed\n", w.note("Issues/SMMU.md"))
+
     def test_forgotten_requests_do_not_push_new_ones_out_or_grow_the_note(self):
         w = self.w
         self.find(*[(f"Old{n:02d}", "asked", "progress") for n in range(16)])

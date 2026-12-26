@@ -6,12 +6,17 @@ _DATE_BLOCK_RE = re.compile(r"^### (\d{4}-\d{2}-\d{2})\s*$")
 _KIND_TAG_RE = re.compile(r"^(- (?:~~)?)\[(\w+)\] (?=.*<!--ref:[^>]* \2-->)", re.M)
 _PLAIN_RE = re.compile(r"^[^\s\[\]{}\"'&*!|>%@`#,?-][^\n]*$")
 
+# Only what is markup beyond doubt, for `a<b, c>d` is a comparison. What slips through is inert by the space sanitize_line adds.
+_TAG_RE = re.compile(r"<(?:[/!?][^<>]*"  # </b>, <!doctype>, <?xml?>
+                     r"|[A-Za-z][\w:-]*(?:\s*/?|\s+[\w:.-]+\s*=[^<>]*)"  # <b>, <br/>, <a href=x>
+                     r"|(?=[^\s<>]*(?:@|:/))[A-Za-z@][^\s<>]*)>", re.A)  # <kim@x.com>, <https://x>
+
 
 def _strip_once(s):
-    s = re.sub(r"[\x00-\x1f\x7f]", " ", s)
+    s = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", s).split()).replace("&lt;", "<")
     s = re.sub(r"<!--.*?-->", " ", s, flags=re.S)
-    s = s.replace("%%", "").replace("`", "'").replace("^", "").replace("~~", "~")
-    s = re.sub(r"<[^>]*>", "", s)
+    s = s.replace("%%", "").replace("`", "'").replace("^", "ˆ").replace("~~", "~")
+    s = _TAG_RE.sub("", s)
     s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)
     s = re.sub(r"[A-Za-z][\w+.-]*://\S*", "", s)
     s = re.sub(r"\[[ xX]\]", "", s)
@@ -22,13 +27,15 @@ def sanitize_line(text):
     """Reduce untrusted text to one inert line - it lands in notes the runner later parses.
 
     No `~~` survives: a struck timeline line means the user marked it wrong.
+    No `^` survives, as it starts block ids and footnotes: a power is written with the look-alike `ˆ`.
+    A `<` survives only before a space, where no reader takes it for a tag. `&lt;` would show as it is in Obsidian's editor.
 
     Runs to a fixed point - removing one pattern can splice the pieces of another together.
     """
     s = str(text)
     while (nxt := _strip_once(s)) != s:
         s = nxt
-    return " ".join(s.replace("<", "&lt;").split())
+    return " ".join(re.sub(r"<=(?![=>])", "≤", s).replace("<", "< ").split())
 
 
 def sanitize_block(text):

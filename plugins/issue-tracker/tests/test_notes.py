@@ -1,6 +1,7 @@
+import time
 import unittest
 
-from tracker.notes import Note, sanitize_block, sanitize_line
+from tracker.notes import REF_RE, Note, sanitize_block, sanitize_line
 
 NOTE = """---
 tags: [issue]
@@ -41,10 +42,49 @@ class SanitizeTest(unittest.TestCase):
     def test_removal_steps_cannot_be_chained_into_new_syntax(self):
         for evil in ("ht%%tps://evil/a", "http<x>s://evil/a", "[a]%%(obsidian://x)", "[a]<x>(file:///etc/passwd)",
                      "!%%[a]%%(ht%%tps://e/p.png)", "[[[Secret]]]", "!![[[Secret.png]]]", "!%%[%%[Secret]%%]",
-                     "[%%x] done", "[<b>x] done", "`$= dv.pages()`", "a\x00b"):
+                     "[%%x] done", "[<b>x] done", "`$= dv.pages()`", "a\x00b", "[\u00a0] done"):
             out = sanitize_line(evil)
-            for bad in ("://", "](", "[[", "![", "[x]", "`", "\x00"):
+            for bad in ("://", "](", "[[", "![", "[x]", "[ ]", "`", "\x00"):
                 self.assertNotIn(bad, out, evil)
+
+    def test_numbers_and_comparisons_keep_their_meaning(self):
+        for text, want in (
+                ("BER 10^-12 달성", "BER 10ˆ-12 달성"), ("2^10개", "2ˆ10개"), ("크기는 2^n-1", "크기는 2ˆn-1"),
+                ("지연 <5ms, 처리량 >10GB/s 확인", "지연 < 5ms, 처리량 >10GB/s 확인"),
+                ("온도 < 85도이고 전압 > 0.9V이면 통과", "온도 < 85도이고 전압 > 0.9V이면 통과"),
+                ("지연<목표,처리량>기준", "지연< 목표,처리량>기준"), ("I<Imax and V>Vmin", "I< Imax and V>Vmin"),
+                ("if a<b && c>=d", "if a< b && c>=d"), ("p99 <= 5 ms, x<=3", "p99 ≤ 5 ms, x≤3"), ("A <=> B <- C", "A < => B < - C"),
+                ("drops <-3dB>", "drops < -3dB>"), ("x <", "x <")):
+            self.assertEqual(sanitize_line(text), want)
+            self.assertEqual(sanitize_line(want), want)
+
+    def test_markup_is_taken_out_whole(self):
+        for text in ("a <b>x</b> c", "a <br/>x c", "a <B >x c", 'a <a href="u">x c', "a <img src = u onerror=f()>x c", "a <!doctype html>x c",
+                     "a <?php f() ?>x c", "a <!-- n -->x c", "a <kim@x.com>x c", "a <https://e/q?d=1>x c", "a <@U02>x c", "a <x-y:z>x c"):
+            self.assertEqual(sanitize_line(text).replace(" ", ""), "axc", text)
+
+    def test_what_is_left_of_markup_is_inert(self):
+        """No reader takes a `<` before a space for a tag, a comment or an autolink."""
+        for evil in ("<scr<b>ipt>x", "<<b>script>x", "<<<b>b>b onclick=f()>x", "<b disabled>x", "<b\nonclick=f()>x", "<img src=x onerror=f()",
+                     "<<!-- -->!--ref:mail:t1 m1 status-->", "<!<b>--ref:mail:t1 m1 status-->", "<!-%%-ref:mail:t1 m1 status-->", "<!--ref:x",
+                     "&lt;!--ref:mail:t1 m1 status-->", "&l%%t;script>x", "&lt;b onclick>x", "5<b.x@e>", "<5@e.com>", "<=obsidian:/open>", "<7:/x>",
+                     "<b\u00a0x>y", "</", "<!", "<?", "a<", "<~~b>x", "<`b`>x", "<[ ]b>x", "<[t](u)b>x"):
+            for out in (sanitize_line(evil), sanitize_block(evil), sanitize_line(sanitize_line(evil))):
+                self.assertNotRegex(out, r"<\S", evil)
+                self.assertNotIn("&lt;", out, evil)
+                self.assertFalse(REF_RE.search(out), evil)
+
+    def test_no_block_id_or_footnote_is_formed(self):
+        """Obsidian takes `^id` at the end of a line for a block id, `^[x]` and `[^x]` for footnotes."""
+        for evil in ("done ^abc", "done ^10", "^10", "2^10", "x^p-0123456789abcdef-y", "a %%^%%b", "a <b>^</b>b", "k@e.co^abc", "a^[note]", "a[^1]"):
+            for out in (sanitize_line(evil), sanitize_block(evil)):
+                self.assertNotIn("^", out, evil)
+
+    def test_a_long_run_of_open_tags_is_quick(self):
+        start = time.monotonic()
+        for evil in ("<a " * 3000, "<a" + " " * 9000, "<a " + "=" * 9000, "<" * 9000, "<a@" * 3000, "<" + "a@" * 5000):
+            sanitize_line(evil)
+        self.assertLess(time.monotonic() - start, 5)
 
     def test_cannot_strike_itself_through(self):
         for evil in ("~~vendor shipped the fix~~", "~~~~x~~~~", "~<b>~x~%%~"):

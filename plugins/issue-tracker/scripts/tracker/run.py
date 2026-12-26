@@ -80,7 +80,8 @@ def parse_date(value):
 
 
 def file_stem(title):
-    stem = re.sub(r'[\\/:*?"<>|#^\[\]]', " ", title)
+    """The title as a file name legal on every system; `<` and `>` become their full-width forms, so a comparison stays one."""
+    stem = re.sub(r'[\\/:*?"|#^\[\]]', " ", title.translate(str.maketrans("<>", "＜＞")))
     stem = " ".join(stem.split())[:80].encode()[:_STEM_BYTES].decode(errors="ignore")
     return stem.strip(" .") or "issue"
 
