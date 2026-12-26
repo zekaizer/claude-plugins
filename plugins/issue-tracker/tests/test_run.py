@@ -3881,6 +3881,58 @@ class DueHourTest(unittest.TestCase):
         self.assertIn("Kim asks for a review (fault or recurrence, due today)\n", w.daily(9))
 
 
+class DetachedThreadTest(unittest.TestCase):
+    """The first tracking after the user took a thread off is told, struck through, what had come from it: only then can its items go."""
+
+    def setUp(self):
+        self.w = w = World()
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("track", track([fact("m1", "kept"), fact("m7", "wrong", unit="mail:t3")], links=[{"unit": "mail:t3", "via": "anchor"}]), track())
+        w.run(9)
+
+    def detach(self, day=9):
+        self.w.cli("edit", ISS, stdin=json.dumps({"threads_remove": ["mail:t3"]}), day=day)
+
+    def sent(self, call=-1):
+        """The timeline of a tracking call, without links and refs."""
+        timeline = self.w.calls("track")[call]["args"]["issue"]["timeline"]
+        return [re.sub(r" \(\[source.*?\)\)| <!--.*?-->", "", l) for l in timeline.split("\n") if l.startswith("- ")]
+
+    def test_its_lines_are_sent_struck_through_once(self):
+        self.detach()
+        self.assertEqual(self.sent(), ["- kept", "- ~~wrong~~"])
+        self.assertNotIn("wrong", self.w.note("Issues/SMMU.md"))
+        self.w.run(10, "--refresh", ISS)
+        self.assertEqual(self.sent(), ["- kept"])
+
+    def test_taken_off_by_hand(self):
+        self.w.write("Issues/SMMU.md", self.w.note("Issues/SMMU.md").replace("  - mail:t3\n", "").replace("- wrong", "- ~~wrong~~"))
+        self.w.run(10)
+        self.assertEqual(self.sent(), ["- kept", "- ~~wrong~~"])
+
+    def test_they_are_sent_until_a_tracking_succeeds(self):
+        self.w.reply("track", {"error": "boom"})
+        self.detach()
+        self.w.reply("track", track())
+        self.w.run(10)
+        self.assertEqual(self.sent(), ["- kept", "- ~~wrong~~"])
+
+    def test_a_thread_put_back_before_that_is_not_struck(self):
+        self.w.reply("track", {"error": "boom"})
+        self.detach()
+        self.w.reply("track", track())
+        self.assertEqual(self.w.cli("edit", ISS, stdin=json.dumps({"threads_add": ["mail:t3"]}), day=10), 0, self.w.err)
+        self.assertEqual(self.sent(), ["- kept"])
+
+    def test_a_long_timeline_is_sent_whole_with_them_so_that_no_other_item_loses_its_ground(self):
+        note = self.w.note("Issues/SMMU.md")
+        self.w.write("Issues/SMMU.md", re.sub(r"(?m)^(- kept.*)$", lambda m: "\n".join([m[1], *(f"- {n} {'x' * 90} <!--ref:mail:t1 n{n} status-->" for n in range(100))]), note))
+        self.detach(day=10)
+        self.assertEqual([self.sent()[0], *self.sent()[-2:]], ["- kept", f"- 99 {'x' * 90}", "- ~~wrong~~"])
+        self.w.run(11, "--refresh", ISS)
+        self.assertNotIn("- kept", self.sent())
+
+
 class SettledTodoTest(unittest.TestCase):
     """What the user settled leaves today's note, though only a full run writes its sentences anew."""
 

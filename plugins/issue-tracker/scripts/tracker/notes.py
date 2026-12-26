@@ -289,11 +289,12 @@ class Note:
             self.set_section(labels["timeline"], new)
 
     def remove_unit_lines(self, labels, unit):
+        """Take a thread's lines off the timeline and return them."""
         pre, blocks = self._timeline_blocks(labels)
-        removed = 0
+        removed = []
         for date, lines in blocks.items():
             keep = [l for l in lines if not any(r.split(" ")[0] == unit for r in REF_RE.findall(l))]
-            removed += len(lines) - len(keep)
+            removed += [l for l in lines if l not in keep]
             blocks[date] = keep
         if removed:
             self._write_timeline(labels, pre, blocks)

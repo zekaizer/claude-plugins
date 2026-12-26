@@ -29,7 +29,7 @@ What you correct as described below stays through every later tracking. `role`, 
 | What is wrong | In the issue note | Afterwards |
 |---|---|---|
 | It is not an issue | `status: dropped` | Never created or reopened again |
-| A thread does not belong | Remove it from `threads` | The lines that came from it go, and it is not linked again |
+| A thread does not belong | Remove it from `threads` | The lines and to-dos that came from it go, and it is not linked again |
 | A ticket key does not belong | Remove it from `anchors` | It is not added again |
 | It matters but ranks low, or the other way round | Add a line to the memo ("this is my decision") | Judged again with the memo at the next tracking. For a whole kind of matter, write it in `Instructions.md` |
 | Something you already did is still under `Do today` | Add a line to the memo ("answered by phone on 12/18"). If the issue is finished, `status: closed` | The tracker knows only what messages say. With the memo it is gone from the next run on, though a `due` you set may keep it there until that day |

@@ -30,6 +30,7 @@ _UNREAD_AGAIN = 5  # runs until it says so again: a week of working days
 _REMIND_DAYS = 7  # until the daily note says again what the user has not put right
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _UNREADABLE = "it cannot be read as UTF-8 text"
+_UNSTRUCK_RE = re.compile(r"^- (?!~~)(.*?)(?= <!--ref:)")
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
 _MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
 _REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request, besides the last one before its deadline
@@ -590,8 +591,9 @@ class Runner:
             note.set_list("anchors", sorted(set(note.get_list("anchors")) | {anchor}))
 
     def unlink(self, issue, unit):
+        """Take a thread off an issue with what came from it. The next tracking is sent its lines struck through, as only the agent can tell which open items they brought."""
         note = issue.note
-        note.remove_unit_lines(self.L, unit)
+        lines = note.remove_unit_lines(self.L, unit)
         note.set_list("threads", [u for u in note.get_list("threads") if u != unit])
         if not self._is_junk(issue, unit):
             self.reject(issue, unit)
@@ -599,6 +601,8 @@ class Runner:
         self.state.day(self.today).get("_changes", {}).pop(issue.id, None)  # the sentence may tell of this thread
         rec = self.state.issue(issue.id)
         rec["backfill"] = [u for u in rec.get("backfill", []) if u != unit]
+        if lines:
+            rec.setdefault("detached", {})[unit] = [_UNSTRUCK_RE.sub(r"- ~~\1~~", l) for l in lines]
         rec["force"] = True
         self.targets.add(issue.id)
 
@@ -1121,6 +1125,8 @@ class Runner:
             rooms = {u for u in note.get_list("threads") if self._is_room(u)}
             others = [i.note.get("title") for i in self.issues.values()
                       if i is not issue and i.status == "active" and rooms & set(i.note.get_list("threads"))]
+            timeline = note.section(self.L["timeline"]).strip()
+            detached = [l for u, lines in rec.get("detached", {}).items() if u not in note.get_list("threads") for l in lines]
             args = {
                 **self.common_args(),
                 "issue": {
@@ -1128,7 +1134,8 @@ class Runner:
                     "open_items": [{**i, "what": i["what"] or note.get("title")} for i in rec.get("open", [])], "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
                     "rejected": note.get_list("rejected"), "role": note.get("role"), "impact": note.get("impact"),
                     "favored": note.get("favored") == "true", "current_state": note.section(self.L["state"]).strip(),
-                    "timeline": note.section(self.L["timeline"]).strip()[-8000:],
+                    # Whole beside struck lines - an item whose own lines are cut off would seem to rest on those.
+                    "timeline": "\n".join([timeline, *detached]) if detached else timeline[-8000:],
                     "user_memo": note.section(self.L["memo"]).strip(),
                     "user_edited": bool(rec.get("edited")),
                     **({"same_room": others} if others else {}),
@@ -1165,7 +1172,7 @@ class Runner:
             rec["backfill"] = [u for u in rec.get("backfill", []) if u not in sent]
             self._checkpoint()  # the note holds this window's news, and what is in the note is not logged again
         if rounds:
-            for key in ("force", "edited", "unread"):
+            for key in ("force", "edited", "unread", "detached"):
                 rec.pop(key, None)
         # Only the newest window may close: an older one can call an issue finished that came back later.
         # By the user's own criteria it is finished though others are not; only what the user has to do holds it.

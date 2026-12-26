@@ -280,7 +280,7 @@ class BodyTest(unittest.TestCase):
         n = Note(NOTE)
         n.add_timeline(LABELS, [("2026-12-08", "- [status] other <!--ref:mail:th-9 m-1 status-->", "mail:th-9 m-1 status")], {})
         removed = n.remove_unit_lines(LABELS, "mail:th-9")
-        self.assertEqual(removed, 1)
+        self.assertEqual(removed, ["- [status] other <!--ref:mail:th-9 m-1 status-->"])
         out = n.render()
         self.assertNotIn("th-9", out)
         self.assertIn("m-1 status", out)
