@@ -212,7 +212,7 @@ def _section(L, title, *blocks):
 def spoken_for(L, issues, requests):
     """Keys of the requests these issues tell of: a timeline cites the message as asked or promised. Holding its thread is not enough."""
     cited = {tuple(ref.split(" ")[:2]) for i in issues for ref in i.note.refs(L) if ref.endswith(_ASKS)}
-    told = {r.get("same", k) for k, r in requests.items() if cited & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
+    told = {r.get("same", k) for k, r in requests.items() if not r["done"] and cited & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
     return {k for k, r in requests.items() if r.get("same", k) in told}
 
 

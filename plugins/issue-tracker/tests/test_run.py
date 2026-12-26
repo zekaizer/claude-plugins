@@ -3323,6 +3323,20 @@ class RoomTest(unittest.TestCase):
                 self.assertNotIn("comments", self.w.daily(11))
                 self.assertEqual([r["done"] for r in self.w.state()["requests"].values()], [True, True])
 
+    def test_a_later_request_in_the_thread_of_a_settled_one_is_shown(self):
+        w = self.w
+        cfg = w.home / "config.toml"
+        cfg.write_text(cfg.read_text().replace("rooms = true\n", ""))
+        w.issue(extra="threads:\n  - mail:t1\n")
+        first, again = (self.request(m, f"Kim {asks} comments on the test plan", f"2026-12-0{n}T10:00:00+09:00", unit=u)
+                        for m, asks, n, u in (("m1", "asks for", 8, "mail:u1"), ("m5", "asks again for", 9, "mail:t1")))
+        w.reply("track", track([fact("m5", "Kim asks again", "request")]), track())
+        w.reply("discover", self.found(requests=[first], verdict="none"), self.found(requests=[{**again, "id": "mail:u1"}], verdict="none"),
+                self.found(requests=[{**again, "id": "mail:t1", "answer": "done"}, self.request("m8", "Lee wants the budget sheet", "2026-12-10T10:00:00+09:00", unit="mail:u1")], verdict="none"))
+        for day in (9, 10, 11):
+            w.run(day)
+        self.assertIn("1. Lee wants the budget sheet", w.daily(11))
+
     def test_an_issue_that_tells_of_a_request_speaks_for_its_repetition_too(self):
         self.w.issue(extra="threads:\n  - mail:r1\n")
         self.w.reply("track", track([fact("m2", "Kim wants comments", "request", unit="mail:r1")]))
