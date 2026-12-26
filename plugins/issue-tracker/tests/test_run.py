@@ -28,7 +28,16 @@ def summary(*actions, changes=()):
     return {"actions": [{"issue": i, "do": d} for i, d in actions], "changes": [{"issue": i, "text": t} for i, t in changes]}
 
 
-def track(facts=(), state="- waiting", links=(), **more):
+def item(who="user", what="", due="", done=False, **more):
+    return {"who": who, "what": what, "due": due, "done": done, **more}
+
+
+def track(facts=(), state="- waiting", links=(), waiting_on_me=None, waiting_on_others=None, next_due="", **more):
+    """waiting_on_me and the two after it make the answer report exactly that much as open, under the ids the runner gave before."""
+    if waiting_on_me is not None or waiting_on_others is not None or next_due:
+        whose = ["user"] * (waiting_on_me or 0) + ["other"] * (waiting_on_others or bool(next_due and not waiting_on_me))
+        more["open_items"] = [item(w, due="" if n else next_due, id=str(n + 1)) for n, w in enumerate(whose)] + [
+            item(done=True, id=str(n)) for n in range(len(whose) + 1, 10)]
     return {"facts": list(facts), "current_state": state, "links": list(links), "covered": ["mail"], **more}
 
 
@@ -632,11 +641,11 @@ class AutomaticTest(unittest.TestCase):
 
     def test_a_deadline_that_is_no_date_keeps_the_recorded_one(self):
         for answer, left in (("12/20", "2026-12-18"), ("unknown", "2026-12-18"), ("2026-12-32", "2026-12-18"),
-                             ("2026-12-20 (Sun)", "2026-12-20"), ("", None)):
+                             ("2026-12-20 (Sun)", "2026-12-20"), ("", "2026-12-18")):
             with self.subTest(answer=answer):
                 self.setUp()
                 w = self.w
-                w.reply("track", track([fact("m1")], next_due="2026-12-18"), track([fact("m2")], next_due=answer))
+                w.reply("track", track([fact("m1")], next_due="2026-12-18"), track([fact("m2")], open_items=[item("other", due=answer, id="1")]))
                 w.run(9)
                 w.run(10, "--refresh", ISS)
                 self.assertEqual(self.owed().get("next_due"), left)
@@ -671,7 +680,7 @@ class AutomaticTest(unittest.TestCase):
     def test_the_tracking_agent_may_not_leave_out_what_the_user_owes(self):
         self.w.run(9)
         argv = self.w.calls("track")[0]["argv"]
-        self.assertIn("waiting_on_me", json.loads(argv[argv.index("--json-schema") + 1])["required"])
+        self.assertIn("open_items", json.loads(argv[argv.index("--json-schema") + 1])["required"])
 
     def test_the_first_answer_counts_even_without_facts(self):
         w = World(chunk_hours=168)
@@ -1187,7 +1196,7 @@ class PriorityTest(unittest.TestCase):
         w.run(11)  # Friday: the next note is Monday's
         self.assertIn("## What changed\n- [[Meeting]] (2 days left): The board decides on 1.4.\n", w.daily(11))
         w.run(14)
-        self.assertNotIn("Meeting", w.daily(14))
+        self.assertIn("\n- [[Meeting]] (promised date passed): 2026-12-13\n", w.daily(14))
 
     def test_the_summary_is_asked_again_for_what_it_left_out(self):
         w = self.w
@@ -1343,22 +1352,21 @@ class PriorityTest(unittest.TestCase):
         w.run(10)
         self.assertIn("## Do today\n1. [[Fault]] (fault or recurrence)\n", w.daily(10))
 
-    def mine(self, role="owner", due="2026-12-18", **counts):
-        """The note of the 9th about one issue the tracking agent judged, and what the summary agent was asked."""
+    def mine(self, role="owner", due="2026-12-18", waiting_on_others=0, status="active"):
+        """The note of the 9th about one issue of a version that counted, which found nothing for the user, and how often the summary agent was asked."""
         self.w = w = World()
-        self.find(("Fault", role, "fault"))
-        w.reply("track", track(**{"role": role, "impact": "fault", "next_due": due, "waiting_on_me": 0, "waiting_on_others": 0, **counts}))
+        w.write("Issues/Fault.md", f"---\ntitle: Fault\nid: iss-20261201-01\nstatus: {status}\nopened: 2026-12-01\nlast_event: 2026-12-07\nrole: {role}\nimpact: fault\n"
+                                   f"next_due: {due}\nwaiting_on_others: {waiting_on_others}\n---\n\n## Memo\n")
         w.run(9)
         return w.daily(9).split("## Do today\n")[1].split("\n")[0], len(w.calls("summary"))
 
     def test_work_of_the_users_own_with_a_deadline_ahead_is_to_do_though_nothing_is_counted(self):
         for role in ("owner", "asked", "decider"):
-            self.assertEqual(self.mine(role), ("1. [[Fault]] (new, fault or recurrence, 9 days left)", 2), role)
-        self.assertEqual(self.mine(due="2026-12-09"), ("1. [[Fault]] (new, fault or recurrence, due today)", 2))
+            self.assertEqual(self.mine(role), ("1. [[Fault]] (fault or recurrence, 9 days left)", 2), role)
+        self.assertEqual(self.mine(due="2026-12-09"), ("1. [[Fault]] (fault or recurrence, due today)", 2))
 
     def test_what_is_not_the_users_turn_is_not_to_do(self):
-        for case in ({"role": "affected"}, {"role": "informed"}, {"waiting_on_others": 1}, {"due": "2026-12-08"}, {"due": ""},
-                     {"close": {"met": True, "reason": "fixed"}}):
+        for case in ({"role": "affected"}, {"role": "informed"}, {"waiting_on_others": 1}, {"due": "2026-12-08"}, {"due": ""}, {"status": "closed"}):
             self.assertEqual(self.mine(**case), ("None", 1), case)
 
     def test_the_users_own_deadline_counts_for_work_of_their_own(self):
@@ -1566,7 +1574,7 @@ class LayoutTest(unittest.TestCase):
         self.issues(("Mine", "- s", mine), ("Counted", "- s", {**mine, "waiting_on_me": 2}), ("Theirs", "- s", {**mine, "waiting_on_others": 1}),
                     ("Free", "- s", {"role": "owner"}), ("Closed", "- s", mine))
         self.news(("Closed", []))
-        self.w.reply("track", track([fact("m1", "patch merged", unit="mail:Closed")], "", close={"met": True, "reason": "merged"}))
+        self.w.reply("track", track([fact("m1", "patch merged", unit="mail:Closed")], "", waiting_on_me=0, close={"met": True, "reason": "merged"}))
         self.w.run(9)
         first, second = self.w.calls("summary")
         self.assertEqual({r["title"]: r["waiting_on_me"] for r in first["args"]["issues"]}, {"Mine": "1", "Counted": "2", "Theirs": "0", "Free": "0", "Closed": "0"})
@@ -3315,7 +3323,7 @@ class EditCommandTest(unittest.TestCase):
         w.reply("track", track([fact("m1")], next_due="2026-12-20"))
         w.run(10, "--refresh", self.ID)
         w.run(11, "--refresh", self.ID)
-        self.assertEqual(w.calls("track")[-1]["args"]["issue"].get("next_due"), "2026-12-20")
+        self.assertEqual(w.calls("track")[-1]["args"]["issue"].get("open_items"), [{"id": "1", "who": "other", "what": "SMMU fault", "due": "2026-12-20"}])
 
     def test_edit_tracks_only_its_issue_and_leaves_other_edits_for_later(self):
         w = self.w
@@ -3674,6 +3682,136 @@ class FactOrderTest(unittest.TestCase):
         self.assertEqual(self.told(), ["b: old", "z: old", "x: morning", "y: noon"])
 
 
+class OpenItemsTest(unittest.TestCase):
+    """The tracking agent says what is open, item by item; the runner keeps the items and works out the numbers. The 9th is a Wednesday."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+
+    def answer(self, day, *items, facts=1, **more):
+        """One tracking of the issue whose answer holds these items and a new fact."""
+        self.w.reply("track", track([fact(f"d{day}")] * facts, "- as before", open_items=list(items), **more))
+        self.w.run(day, "--refresh", ISS) if (self.w.home / "state.json").exists() else self.w.run(day)
+
+    def numbers(self):
+        note = self.w.note("Issues/SMMU.md").split("\n---\n")[0]
+        return tuple((re.search(rf"^{k}: (.*)$", note, re.M) or ["", ""])[1] for k in ("waiting_on_me", "waiting_on_others", "next_due"))
+
+    def open(self):
+        """The items as the state keeps them, one string each."""
+        return [" ".join(filter(None, (i["id"], i["who"], i["what"], i["due"]))) for i in self.w.state()["issues"][ISS].get("open", [])]
+
+    def test_the_numbers_follow_from_the_items(self):
+        self.answer(9, item(what="send Kim the log", due="2026-12-20"), item(what="answer Lee"), item("other", "Kim sends a patch", "2026-12-12"))
+        self.assertEqual(self.numbers(), ("2", "1", "2026-12-12"))
+        self.answer(10, item(what="send Kim the log", due="2026-12-20", id="1"))
+        self.assertEqual(self.w.calls("track")[-1]["args"]["issue"]["open_items"], [
+            {"id": "1", "who": "user", "what": "send Kim the log", "due": "2026-12-20"}, {"id": "2", "who": "user", "what": "answer Lee", "due": ""},
+            {"id": "3", "who": "other", "what": "Kim sends a patch", "due": "2026-12-12"}])
+
+    def test_an_item_the_answer_does_not_mention_stays(self):
+        self.answer(9, item(what="a"), item(what="b", due="2026-12-20"), item("other", "c"))
+        self.answer(10, item(what="a", id="1", done=True))
+        self.assertEqual((self.open(), self.numbers()), (["2 user b 2026-12-20", "3 other c"], ("1", "1", "2026-12-20")))
+        self.answer(11)
+        self.assertEqual(self.numbers(), ("1", "1", "2026-12-20"))
+        self.answer(12, item(what="b", id="2", done=True), item("other", "c", id="3", done=True), item(what="d", done=True), item(what="e", id="9", done=True))
+        self.assertEqual((self.open(), self.numbers()), ([], ("", "", "")))
+
+    def test_an_answer_may_reword_an_item_hand_it_over_or_move_its_date(self):
+        self.answer(9, item(what="a", due="2026-12-17 15:00"), item(what="b", due="2026-12-20"))
+        self.answer(10, item("other", "a, by Kim", "2026-12-17", id="1"), item("", "", "", id="2"), item(what="c", id="7"))
+        self.assertEqual(self.open(), ["1 other a, by Kim 2026-12-17 15:00", "2 user b 2026-12-20", "3 user c"])
+        self.answer(11, item("other", "a", "2026-12-18", id="1"))
+        self.assertEqual(self.open()[0], "1 other a 2026-12-18")
+
+    def test_a_new_item_never_takes_the_id_of_one_finished_in_the_same_answer(self):
+        self.answer(9, item(what="a"))
+        self.answer(10, item(what="a", id="1", done=True), item(what="b"))
+        self.assertEqual(self.open(), ["2 user b"])
+
+    def test_a_date_is_kept_only_as_far_as_it_can_be_read(self):
+        for given, kept in (("2026-12-17", "2026-12-17"), ("2026-12-17 15:00", "2026-12-17 15:00"), ("2026-12-17T15:00:00+09:00", "2026-12-17 15:00"),
+                            ("2026-12-16T17:00:00+01:00", "2026-12-16"), ("2026-12-21 00:00", "2026-12-20"), ("2026-12-17 05:59", "2026-12-16"), ("2026-12-17 06:00", "2026-12-17 06:00"),
+                            ("2026-12-17 25:00", "2026-12-17"), ("2026-12-17 (Thu)", "2026-12-17"), ("Thursday 15:00", ""), ("2026-12-32", ""), ("", "")):
+            with self.subTest(given=given):
+                self.setUp()
+                self.answer(9, item(what="a", due=given))
+                self.assertEqual((self.open(), self.numbers()[2]), ([f"1 user a {kept}".strip()], kept[:10]))
+
+    def test_a_promise_whose_day_has_passed_does_not_hide_the_deadline_ahead(self):
+        self.answer(9, item(what="tell Kim", due="2026-12-10"), item(what="reply to Lee", due="2026-12-18"), item("other", "Kim signs", "2026-12-14"))
+        self.w.run(10)
+        self.assertIn("(due today)", self.w.daily(10))
+        self.w.run(11)
+        self.assertEqual(self.numbers()[2], "2026-12-14")
+        self.w.run(15)
+        self.assertEqual((self.numbers()[2], len(self.w.calls("track"))), ("2026-12-18", 1))
+        self.assertIn("(3 days left)", self.w.daily(15))
+
+    def test_a_deadline_with_nothing_after_it_shows_as_late(self):
+        self.answer(9, item(what="tell Kim", due="2026-12-10"), item(what="reply to Lee", due="2026-12-14"), item(what="undated"))
+        self.w.run(16)
+        self.assertEqual(self.numbers()[2], "2026-12-14")
+        self.assertIn("(2 days late)", self.w.daily(16))
+
+    def test_an_answer_with_neither_facts_nor_a_new_state_finishes_an_item_only_after_an_edit(self):
+        self.answer(9, item(what="answer Kim", due="2026-12-20"))
+        done = item(what="answer Kim", id="1", done=True)
+        self.answer(10, done, facts=0)
+        self.assertEqual(self.numbers(), ("1", "", "2026-12-20"))
+        self.w.write("Issues/SMMU.md", self.w.note("Issues/SMMU.md").replace("mine", "I answered by phone"))
+        self.answer(11, done, facts=0)
+        self.assertEqual(self.numbers(), ("", "", ""))
+
+    def test_an_issue_is_closed_only_when_nothing_is_open(self):
+        met = {"met": True, "reason": "ticket closed"}
+        for who in ("user", "other"):
+            with self.subTest(who=who):
+                self.setUp()
+                self.answer(9, item(who, "a"), close=met)
+                self.answer(10, close=met)
+                self.assertIn("status: active", self.w.note("Issues/SMMU.md"))
+                self.answer(11, item(who, "a", id="1", done=True), close=met)
+                self.assertIn("status: closed", self.w.note("Issues/SMMU.md"))
+
+    def test_a_passed_promise_of_others_is_told_though_a_later_one_is_ahead(self):
+        self.answer(9, item("other", "Kim sends a patch", "2026-12-10"), item("other", "Lee signs", "2026-12-18"))
+        self.w.run(11)
+        self.assertIn("- [[SMMU]] (promised date passed): 2026-12-10\n", self.w.daily(11))
+        self.assertEqual(self.numbers()[2], "2026-12-18")
+        self.w.run(14)
+        self.assertNotIn("promised date passed", self.w.daily(14))
+
+    def counted(self, **numbers):
+        """The issue as 0.17.61 left it on the 9th: numbers in the note, none in the state, and the act it told."""
+        self.setUp()
+        w = self.w
+        w.reply("summary", summary((ISS, "Send Kim the [log](https://x.example).")))
+        w.run(9)
+        w.write("Issues/SMMU.md", with_property(w.note("Issues/SMMU.md"), *(f"{k}: {v}" for k, v in numbers.items())))
+
+    def test_the_numbers_of_an_earlier_version_stand_until_an_answer_tells_more(self):
+        self.counted(waiting_on_me=2, waiting_on_others=1, next_due="2026-12-20")
+        self.w.reply("track", track([fact("m2")]))
+        self.answer(10)
+        self.assertEqual((self.numbers(), self.open()), (("2", "1", "2026-12-20"), ["1 user Send Kim the log. 2026-12-20"]))
+        self.assertEqual(self.w.calls("track")[-1]["args"]["issue"]["open_items"], [{"id": "1", "who": "user", "what": "Send Kim the log.", "due": "2026-12-20"}])
+        self.answer(11, item("other", "Lee signs"))
+        self.assertEqual(self.numbers(), ("1", "1", "2026-12-20"))
+        self.answer(12, item(id="1", done=True))
+        self.assertEqual(self.numbers(), ("", "1", ""))
+
+    def test_a_deadline_of_an_earlier_version_is_the_users_when_the_part_is(self):
+        for numbers, kept in (({"next_due": "2026-12-20", "role": "owner"}, ["1 user Send Kim the log. 2026-12-20"]), ({"next_due": "2026-12-20", "role": "informed"}, ["1 other 2026-12-20"]),
+                              ({"waiting_on_others": 2}, ["1 other"]), ({"role": "owner"}, [])):
+            with self.subTest(numbers=numbers):
+                self.counted(**numbers)
+                self.w.run(10)
+                self.assertEqual(self.open(), kept)
+
+
 class SettledTodoTest(unittest.TestCase):
     """What the user settled leaves today's note, though only a full run writes its sentences anew."""
 
@@ -3768,6 +3906,13 @@ class LatePromiseTest(unittest.TestCase):
         w.run(9)
         return w
 
+    def redate(self, w, due):
+        """Let the promise of a world made with the date of the 20th have been for this day."""
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("next_due: 2026-12-20", f"next_due: {due}"))
+        state = w.state()
+        state["issues"][ISS]["open"][0]["due"] = due
+        (w.home / "state.json").write_text(json.dumps(state))
+
     def moved(self, w, **answer):
         """The next runs find a message in the thread."""
         w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]}, NO_DISCOVERY)
@@ -3815,15 +3960,14 @@ class LatePromiseTest(unittest.TestCase):
         for due, told in (("2026-12-10", False), ("2026-12-09", True), ("2026-12-03", True), ("2026-12-02", False), ("", False)):
             with self.subTest(due=due):
                 w = self.waiting(due="2026-12-20")
-                w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("next_due: 2026-12-20", f"next_due: {due}"))
+                self.redate(w, due)
                 w.run(10)
                 self.assertEqual("promised date passed" in w.daily(10), told)
 
     def test_told_only_while_the_user_waits_and_owes_nothing(self):
-        for counts in ({"waiting_on_me": 1}, {"waiting_on_others": 0}):
-            w = self.waiting(**counts)
-            w.run(11)
-            self.assertNotIn("promised date passed", w.daily(11), counts)
+        w = self.waiting(waiting_on_me=1)
+        w.run(11)
+        self.assertNotIn("promised date passed", w.daily(11))
         for status in ("paused", "closed", "dropped"):
             w = self.waiting()
             w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", f"status: {status}"))
@@ -3842,7 +3986,8 @@ class LatePromiseTest(unittest.TestCase):
         w.run(11)
         self.assertIn("- [[SMMU]] (promised date passed): Kim needs another week.\n", w.daily(11))
         w = self.waiting(due="2026-12-20")
-        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", "status: closed").replace("2026-12-20", "2026-12-10"))
+        self.redate(w, "2026-12-10")
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", "status: closed"))
         w.reply("track", track())
         w.run(10)
         w.reply("discover", {**NO_DISCOVERY, "reopen": [{"issue": ISS, "reason": "fails again"}]})

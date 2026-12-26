@@ -25,6 +25,7 @@ _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add",
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
 _UNREAD_RUNS = 3  # runs in a row an issue may stay partly unread before the daily note says so
 _LATE_DAYS = 7  # a promised date that passed longer ago is old news, as on the first run of this version
+_MORNING = 6  # hour the day begins for a deadline
 _UNREAD_AGAIN = 5  # runs until it says so again: a week of working days
 _REMIND_DAYS = 7  # until the daily note says again what the user has not put right
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
@@ -286,6 +287,7 @@ class Runner:
             self._user_status_change(issue)
             self._user_edits(issue)
             self._catch_up(issue, before)
+            self._itemize(issue)
 
     def _originals(self, paths, texts):
         """{id: path} of the note that stands for each issue. Of several with one id it is the one the runner has been writing, whatever its name.
@@ -331,6 +333,20 @@ class Runner:
     def _skip(self, issue, tell, why, key, *args):
         tell(f"{issue.path}: skipped, {why}", key, f"[[{issue.stem}]]", *args)
         self.skipped.append(issue)
+
+    def _itemize(self, issue):
+        """Bring the open items up to this version and to this day.
+
+        Earlier versions kept numbers only: one item stands for them until an answer tells more, and the numbers stay as they are.
+        """
+        note, rec = issue.note, self.state.issue(issue.id)
+        due = parse_date(note.get("next_due"))
+        if "open" not in rec and (due or any(note.get(k) not in ("", "0") for k in ("waiting_on_me", "waiting_on_others"))):
+            mine = daily.is_owed(note, self.today)
+            acts = [d["_acts"][issue.id] for _, d in sorted(self.state.data["days"].items()) if mine and issue.id in d.get("_acts", {})]
+            rec["open"] = [{"id": "1", "who": "user" if mine else "other", "what": sanitize_line(acts[-1]) if acts else "", "due": due.isoformat() if due else ""}]
+        if due and due < self.today and issue.status == "active":
+            note.set("next_due", daily.next_due(rec["open"], self.today))
 
     def _hold(self, unknown):
         """Let skipped notes keep what they hold, so that the same matter gets no second issue, and have each read again once it is mended.
@@ -1109,7 +1125,7 @@ class Runner:
                 **self.common_args(),
                 "issue": {
                     "id": issue.id, "title": note.get("title"), "exit_criteria": note.get("exit_criteria"), "due": note.get("due"),
-                    "next_due": note.get("next_due"), "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
+                    "open_items": [{**i, "what": i["what"] or note.get("title")} for i in rec.get("open", [])], "anchors": note.get_list("anchors"), "threads": note.get_list("threads"),
                     "rejected": note.get_list("rejected"), "role": note.get("role"), "impact": note.get("impact"),
                     "favored": note.get("favored") == "true", "current_state": note.section(self.L["state"]).strip(),
                     "timeline": note.section(self.L["timeline"]).strip()[-8000:],
@@ -1152,7 +1168,7 @@ class Runner:
             for key in ("force", "edited", "unread"):
                 rec.pop(key, None)
         # Only the newest window may close: an older one can call an issue finished that came back later.
-        if done.get("met") and not rec.get("keep_open") and issue.note.get("waiting_on_me") in ("", "0"):
+        if done.get("met") and not rec.get("keep_open") and not rec.get("open"):
             self.close(issue, done.get("reason", ""))
             if not self.save(issue):
                 rec["force"] = True
@@ -1202,14 +1218,16 @@ class Runner:
         restated = state_text not in ("", note.section(self.L["state"]).strip())
         if state_text:
             note.set_section(self.L["state"], state_text)
-        # An answer that brings neither facts nor a new state changes none of these four, unless the user edited the issue or it was never read before.
+        # An answer that brings neither facts nor a new state changes none of these, unless the user edited the issue or it was never read before.
         owed = out if out["facts"] or restated or rec.get("edited") or not read else {}
-        owing = note.get("waiting_on_me") not in ("", "0")
-        for key in ("waiting_on_me", "waiting_on_others"):
-            if isinstance(owed.get(key), int):
-                note.set(key, max(0, owed[key]))
-        if owing and note.get("waiting_on_me") in ("", "0"):
-            self.state.day(self.today).get("_acts", {}).pop(issue.id, None)  # settled, and the summary may not run again today
+        if owed.get("open_items"):
+            owing = note.get("waiting_on_me") not in ("", "0")
+            rec["open"] = self._merge_items(rec.get("open", []), owed["open_items"])
+            for key, who in (("waiting_on_me", "user"), ("waiting_on_others", "other")):
+                note.set(key, sum(i["who"] == who for i in rec["open"]))
+            note.set("next_due", daily.next_due(rec["open"], self.today))
+            if owing and note.get("waiting_on_me") in ("", "0"):
+                self.state.day(self.today).get("_acts", {}).pop(issue.id, None)  # settled, and the summary may not run again today
         if owed.get("blocked"):
             if not note.get("blocked_since"):
                 note.set("blocked_since", self.today.isoformat())
@@ -1219,11 +1237,37 @@ class Runner:
         self.judge(issue, out)
         if was and was != note.get("impact"):
             self.state.log_change(self.today, issue.id, "was", was)
-        due = parse_date(owed.get("next_due"))
-        if due or owed.get("next_due") == "":  # what is no date says nothing, so the recorded one stays
-            note.set("next_due", due.isoformat() if due else "")
         for a in out.get("anchors", []):
             self.add_anchor(issue, sanitize_line(a["anchor"]))
+
+    def _merge_items(self, items, rows):
+        """The open items after an answer. One the answer does not mention stays: silence does not finish anything."""
+        last, items, new = max((int(i["id"]) for i in items), default=0), {i["id"]: i for i in items}, []
+        for r in rows:
+            item = items.get(r.get("id"))
+            if r.get("done"):
+                items.pop(r.get("id"), None)
+                continue
+            if not item:
+                item = {"id": "", "who": "", "what": "", "due": ""}
+                new.append(item)
+            item["who"] = "other" if r.get("who") == "other" else "user"
+            item["what"] = sanitize_line(r.get("what", "")) or item["what"]
+            due = self._due(r.get("due", ""))
+            if not item["due"].startswith(due):  # an answer that leaves out the date or its hour takes nothing back
+                item["due"] = due
+        return [*items.values(), *({**item, "id": str(n)} for n, item in enumerate(new, last + 1))]
+
+    def _due(self, value):
+        """`YYYY-MM-DD`, with ` HH:MM` when an hour is given; empty when it is no date. An hour in the night counts for the day before: the last to act on."""
+        day = parse_date(value)
+        if not day or len(value.strip()) <= 10:
+            return day.isoformat() if day else ""
+        try:
+            time = self.parse_ts(value)
+        except ValueError:
+            return day.isoformat()
+        return f"{time:%Y-%m-%d %H:%M}" if time.hour >= _MORNING else (time.date() - timedelta(days=1)).isoformat()
 
     def _link(self, unit, message_id):
         """Source link for a timeline line: the message when the provider can address it, else the unit's known URL."""
@@ -1299,15 +1343,17 @@ class Runner:
         An issue whose note could not be written is left to the next run, which reads the same messages again.
         """
         for issue in self.issues.values():
-            note, rec, days = issue.note, self.state.issue(issue.id), daily.due_in(issue.note, self.today)
+            note, rec = issue.note, self.state.issue(issue.id)
             if issue.status != "active" or note.get("waiting_on_others") in ("", "0") or note.get("waiting_on_me") not in ("", "0"):
                 continue
-            if days is None or not -_LATE_DAYS <= days < 0 or note.render() != issue.original:
+            own = parse_date(note.get("due"))
+            dates = [own] if own else [parse_date(i["due"]) for i in rec.get("open", [])]
+            passed = [d.isoformat() for d in dates if d and 0 < (self.today - d).days <= _LATE_DAYS]
+            if not passed or note.render() != issue.original:
                 continue
-            due = (self.today + timedelta(days=days)).isoformat()
-            if due > rec.get("late", ""):  # an agent that goes back to an earlier date brings no news
-                rec["late"] = due
-                self.log_event(issue, "late", due)
+            if max(passed) > rec.get("late", ""):  # an agent that goes back to an earlier date brings no news
+                rec["late"] = max(passed)
+                self.log_event(issue, "late", max(passed))
 
     def close_idle(self):
         """Close what has been quiet for limits.close_idle_days.

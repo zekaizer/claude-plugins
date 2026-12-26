@@ -26,6 +26,18 @@ def due_in(note, today):
     return (due - today).days if due else None
 
 
+def by_urgency(items, today):
+    """Open items with the one whose date counts first: the nearest ahead, then the last one passed, then those without a date."""
+    day = today.isoformat()
+    ahead = sorted((i for i in items if i["due"][:10] >= day), key=lambda i: f"{i['due']} 24:00"[:16])  # on one day a stated hour comes first
+    return ahead + sorted((i for i in items if i["due"][:10] < day), key=lambda i: i["due"], reverse=True)
+
+
+def next_due(items, today):
+    """The day of the deadline the issue goes by; empty without one."""
+    return by_urgency(items, today)[0]["due"][:10] if items else ""
+
+
 def quiet_days(note, resumed, today):
     """Days since the last event, or since the issue was opened or resumed when that is later; None without any date."""
     dates = [d for d in map(_day, (note.get("last_event"), note.get("opened"), resumed)) if d]
