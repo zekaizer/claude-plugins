@@ -929,7 +929,7 @@ class Runner:
                 rec["force"] = True
 
     def apply_track(self, issue, out):
-        note = issue.note
+        note, rec = issue.note, self.state.issue(issue.id)
         self.record_urls(out.get("urls", []))
         for l in out.get("links", []):
             self.record_title(l["unit"], l.get("title", ""))
@@ -967,20 +967,23 @@ class Runner:
         state_text = sanitize_block(out["current_state"])
         if state_text:
             note.set_section(self.L["state"], state_text)
+        # An answer without facts changes none of these four, unless the user edited the issue or it was never read before.
+        owed = out if out["facts"] or rec.get("edited") or not rec["last_ok"] else {}
         for key in ("waiting_on_me", "waiting_on_others"):
-            value = out.get(key, 0)
-            note.set(key, max(0, value) if isinstance(value, int) else 0)
-        if out.get("blocked"):
+            if isinstance(owed.get(key), int):
+                note.set(key, max(0, owed[key]))
+        if owed.get("blocked"):
             if not note.get("blocked_since"):
                 note.set("blocked_since", self.today.isoformat())
-        else:
+        elif "blocked" in owed:
             note.set("blocked_since", "")
         was = note.get("impact")
         self.judge(issue, out)
         if was and was != note.get("impact"):
             self.state.log_change(self.today, issue.id, "was", was)
-        due = parse_date(out.get("next_due", ""))
-        note.set("next_due", due.isoformat() if due else "")
+        if "next_due" in owed:
+            due = parse_date(owed["next_due"])
+            note.set("next_due", due.isoformat() if due else "")
         for a in out.get("anchors", []):
             self.add_anchor(issue, sanitize_line(a["anchor"]))
 

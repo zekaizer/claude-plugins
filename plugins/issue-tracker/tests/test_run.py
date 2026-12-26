@@ -408,6 +408,43 @@ class AutomaticTest(unittest.TestCase):
         w.run(25)
         self.assertIn("status: closed", w.note("Issues/SMMU.md"))
 
+    def owed(self):
+        """What the note records of the user's part: open answers both ways, the block and the deadline."""
+        return dict(re.findall(r"^(waiting_on_me|waiting_on_others|blocked_since|next_due): ?(.*)$", self.w.note("Issues/SMMU.md"), re.M))
+
+    def test_an_answer_that_leaves_out_the_users_part_keeps_what_was_recorded(self):
+        w = self.w
+        w.reply("track", track([fact("m1")], waiting_on_me=1, waiting_on_others=2, blocked=True, next_due="2026-12-20"), track([fact("m2")]),
+                track([fact("m3")], waiting_on_me=0, waiting_on_others=0, blocked=False, next_due=""))
+        w.run(9)
+        before = self.owed()
+        self.assertEqual(before, {"waiting_on_me": "1", "waiting_on_others": "2", "blocked_since": "2026-12-09", "next_due": "2026-12-20"})
+        w.run(10, "--refresh", ISS)
+        self.assertEqual(self.owed(), before)
+        w.run(11, "--refresh", ISS)
+        self.assertEqual(self.owed(), {"waiting_on_me": "0", "waiting_on_others": "0", "blocked_since": "", "next_due": ""})
+
+    def test_an_answer_without_facts_changes_the_users_part_only_after_an_edit(self):
+        w = self.w
+        nothing = track(state="", waiting_on_me=0, waiting_on_others=0, blocked=False, next_due="")
+        w.reply("track", track([fact("m1")], waiting_on_me=1, waiting_on_others=2, blocked=True, next_due="2026-12-20"), nothing)
+        w.run(9)
+        before = self.owed()
+        w.run(10, "--refresh", ISS)
+        self.assertEqual(self.owed(), before)
+        self.edit("mine", "I answered Kim by phone")
+        w.run(11)
+        self.assertEqual(self.owed(), {"waiting_on_me": "0", "waiting_on_others": "0", "blocked_since": "", "next_due": ""})
+
+    def test_the_first_answer_counts_even_without_facts(self):
+        w = World(chunk_hours=168)
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("track", track(waiting_on_me=1, next_due="2026-12-20"), track(waiting_on_me=0, next_due=""))
+        w.run(9)
+        self.assertEqual(len(w.calls("track")), 2)
+        self.assertIn("waiting_on_me: 1\n", w.note("Issues/SMMU.md"))
+        self.assertIn("next_due: 2026-12-20\n", w.note("Issues/SMMU.md"))
+
     def test_quiet_days_count_again_from_the_day_the_user_reopened(self):
         w = self.w
         w.run(1)
@@ -1804,7 +1841,7 @@ class EditCommandTest(unittest.TestCase):
 
     def test_tracking_is_told_the_deadline_found_before(self):
         w = self.w
-        w.reply("track", track(next_due="2026-12-20"))
+        w.reply("track", track([fact("m1")], next_due="2026-12-20"))
         w.run(10, "--refresh", self.ID)
         w.run(11, "--refresh", self.ID)
         self.assertEqual(w.calls("track")[-1]["args"]["issue"].get("next_due"), "2026-12-20")
@@ -1848,7 +1885,7 @@ class EditCommandTest(unittest.TestCase):
 
     def test_unreadable_hand_written_due_falls_back_to_next_due(self):
         w = self.w
-        w.reply("track", track(next_due="2026-12-13"))
+        w.reply("track", track([fact("m1")], next_due="2026-12-13"))
         w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("due:", "due: soon", 1) if "\ndue:" in w.note("Issues/SMMU.md")
                 else w.note("Issues/SMMU.md").replace("next_due:", "due: soon\nnext_due:"))
         w.reply("summary", summary((ISS, "Answer Kim.")))
