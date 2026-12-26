@@ -55,6 +55,13 @@ def due_text(L, days):
     return L["due_today"] if days == 0 else L["due_in" if days > 0 else "due_late"].format(abs(days))
 
 
+def _due_mark(L, issue, state, today):
+    """The deadline of an issue in words; on its last day with the hour, when an item of the user states one."""
+    days = due_in(issue.note, today)
+    hour = days == 0 and next((i["due"][11:] for i in to_do(issue, state, today) if i["due"][:10] == today.isoformat()), "")
+    return L["due_hour"].format(hour) if hour else due_text(L, days)
+
+
 def event(L, e):
     return L[f"e_{e['kind']}"] + (f": {e['why']}" if e["why"] else "")
 
@@ -145,9 +152,9 @@ def _entry(issue, marks, text):
     return _head(issue, marks) + (f": {text}" if text else "")
 
 
-def _reasons(L, impact, days):
+def _reasons(L, impact, due):
     """Why an entry stands where it does."""
-    return [L["why"].get(impact, ""), due_text(L, days)]
+    return [L["why"].get(impact, ""), due]
 
 
 def _events(entry):
@@ -220,7 +227,7 @@ def _actions(L, issues, state, today, idle_days):
     entries, unanswered, chores = [], [], []  # entries: (sort key, date of the last message, text and the lines below it, one-line text, issue)
     for i in owed:
         days = due_in(i.note, today)
-        entry, reasons = day.get(i.id, {}), _reasons(L, i.note.get("impact"), days)
+        entry, reasons = day.get(i.id, {}), _reasons(L, i.note.get("impact"), _due_mark(L, i, state, today))
         act = acts.get(i.id) or next((item["what"] for item in to_do(i, state, today)), "")
         line = _entry(i, reasons, act or _standing(L, i))
         quiet = quiet_days(i.note, state.issue(i.id).get("resumed", ""), today)
@@ -233,7 +240,7 @@ def _actions(L, issues, state, today, idle_days):
     for unit, r in _requests(L, issues, state, today).items():
         due = _day(r["due"])
         days = (due - today).days if due else None
-        text = r["title"] + _marks(_reasons(L, r["impact"], days)) + (f" ([{L['source']}]({urls[r.get('unit', unit)]}))" if r.get("unit", unit) in urls else "")
+        text = r["title"] + _marks(_reasons(L, r["impact"], due_text(L, days))) + (f" ([{L['source']}]({urls[r.get('unit', unit)]}))" if r.get("unit", unit) in urls else "")
         if r["impact"] == "chore":
             chores.append((_order(0, days), text))
         else:
@@ -276,7 +283,7 @@ def build(L, today, issues, state, problems, unit_md, idle_days, days_covered=1)
     due_now = _due_now(issues, today, days_covered)
 
     def due_mark(issue):
-        return due_text(L, due_in(issue.note, today)) if issue in due_now else ""
+        return _due_mark(L, issue, state, today) if issue in due_now else ""
     changes = []
     for i in due_now:
         if i not in changed and i not in acted:

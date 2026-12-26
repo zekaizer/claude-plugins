@@ -12,7 +12,7 @@ Return two fields. Either may be empty.
 
 `actions`: what the user themself should do today. Every issue whose `to_do` is not empty gets one entry, also when the act has to wait, and no other issue gets one; the runner ranks them. Go through INPUT to the last issue:
 - `issue`: the issue id.
-- `do`: one short sentence naming the concrete act and the person it is for: answer whose question about what, review which patch, send what to whom. Take the first of `to_do`; join another only when both are done in one go, and leave the rest. When the act has to wait for something, say for what ("measure again once the samples arrive"); when it only waits for its day, name the act alone, for the runner shows the deadline. No reason, no day counts, no dates. One exception: when `due_in_days` is 0 and INPUT states the hour it is due or takes place, name that hour, worded the way `language` puts it.
+- `do`: one short sentence naming the concrete act and the person it is for: answer whose question about what, review which patch, send what to whom. Take the first of `to_do`; join another only when both are done in one go, and leave the rest. When the act has to wait for something, say for what ("measure again once the samples arrive"); when it only waits for its day, name the act alone, for the runner shows the deadline. No reason, no day counts, no dates, no hours.
 
 `changes`: one entry for every issue whose `changes_today` holds at least one recorded fact, and no others. Go through INPUT to the last issue; do not stop after the first ones:
 - `issue`: the issue id.

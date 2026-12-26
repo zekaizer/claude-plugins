@@ -3822,6 +3822,56 @@ class OpenItemsTest(unittest.TestCase):
                 self.assertEqual(self.open(), kept)
 
 
+class DueHourTest(unittest.TestCase):
+    """On its last day a to-do shows the hour of the user's earliest item due that day, never a later one. The 9th is a Wednesday."""
+
+    def label(self, *items, day=9, extra="", language="en"):
+        """The brackets of the only to-do of this day's note, after a first tracking on the 9th."""
+        w = World()
+        cfg = w.home / "config.toml"
+        cfg.write_text(cfg.read_text().replace('language = "en"', f'language = "{language}"'))
+        w.issue(extra=f"threads:\n  - mail:t1\n{extra}")
+        w.reply("track", track([fact("m1")], open_items=list(items)))
+        for d in sorted({9, day}):
+            w.run(d)
+        self.w = w
+        return re.search(r"^1\. .*\[\[SMMU\]\](?: \((.*)\))?$", w.daily(day), re.M)[1]
+
+    def test_the_earliest_hour_of_the_day_is_shown(self):
+        late, early = item(what="send the order", due="2026-12-09 18:00"), item(what="confirm the number", due="2026-12-09 14:00")
+        self.assertEqual(self.label(late, early), "due today 14:00")
+        self.assertEqual(self.label(late, early, language="ko"), "오늘 14:00까지")
+        self.assertEqual(self.label(item(what="a", due="2026-12-09"), late), "due today 18:00")
+
+    def test_only_an_item_of_the_user_gives_the_hour(self):
+        self.assertEqual(self.label(item(what="a", due="2026-12-09"), item("other", "Kim files it", "2026-12-09 14:00")), "due today")
+        self.assertEqual(self.label(item(what="a", due="2026-12-09 18:00"), item("other", "Kim files it", "2026-12-09 14:00")), "due today 18:00")
+
+    def test_the_hour_of_another_day_is_not_shown(self):
+        a = item(what="a", due="2026-12-10 15:00")
+        self.assertEqual(self.label(a), "1 days left")
+        self.assertEqual(self.label(a, day=10), "due today 15:00")
+        self.assertEqual(self.label(a, day=11), "1 days late")
+
+    def test_the_users_own_date_goes_first(self):
+        a = item(what="a", due="2026-12-09 15:00")
+        self.assertEqual(self.label(a, extra="due: 2026-12-09\n"), "due today 15:00")
+        self.assertEqual(self.label(a, extra="due: 2026-12-10\n"), "1 days left")
+
+    def test_the_hour_stands_in_the_fold_too_and_a_request_shows_none(self):
+        w = World()
+        c = w.home / "config.toml"
+        c.write_text(c.read_text().replace("new_issue_cap = 1", "new_issue_cap = 20"))
+        names = [f"D{n}" for n in range(6)]
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": t, "units": [f"mail:{t}"], "role": "asked", "impact": "fault"} for t in names],
+                             "requests": [{"unit": "mail:u1", "title": "Kim asks for a review", "ts": "2026-12-08T10:00:00+09:00", "due": "2026-12-09", "impact": "fault"}]})
+        w.reply("track", track(open_items=[item(what="a", due="2026-12-09 15:00")]))
+        w.run(9)
+        self.assertRegex(w.daily(9), r"(?m)^> - \[\[D\d\]\] \(fault or recurrence, due today 15:00\)")
+        self.assertRegex(w.daily(9), r"(?m)^- \[\[D\d\]\] \(new, due today 15:00\)")
+        self.assertIn("Kim asks for a review (fault or recurrence, due today)\n", w.daily(9))
+
+
 class SettledTodoTest(unittest.TestCase):
     """What the user settled leaves today's note, though only a full run writes its sentences anew."""
 
