@@ -4317,6 +4317,57 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(len(w.calls()), calls)
 
 
+class SilentModelTest(unittest.TestCase):
+    """A model that stops answering in the middle of a run costs a few calls, not one per issue."""
+
+    def setUp(self):
+        self.w = World()
+        for n in range(1, 6):
+            self.w.issue(f"I{n}", extra=f"threads:\n  - mail:t{n}\n")
+
+    def tracked(self, since=0):
+        return [c["args"]["issue"]["id"][-1] for c in self.w.calls("track")[since:]]
+
+    def test_after_three_lost_calls_in_a_row_the_rest_is_left_to_the_next_run(self):
+        w = self.w
+        w.reply("track", "API500")
+        w.run(9)
+        self.assertEqual(self.tracked(), ["1", "1", "2", "2", "3", "3"])
+        for n in range(1, 6):
+            self.assertIn(f"- No news could be read for [[I{n}]]. The next run tries again.\n", w.daily(9))
+        w.reply("track", *["API500"] * 4, track())
+        w.run(10)
+        self.assertEqual(self.tracked(6), ["4", "4", "5", "5", "1", "2", "3"])
+        self.assertNotIn("[[I1]]. The next run", w.daily(10))
+
+    def test_issues_that_fail_every_day_do_not_keep_the_others_from_being_read(self):
+        w = self.w
+        w.reply("track", "API500")
+        w.run(9)
+        w.reply("track", track(), track(), "API500")
+        for day in (10, 11):
+            w.run(day)
+        self.assertEqual(w.state()["issues"]["iss-20261209-05"].get("force"), None)
+
+    def test_a_call_that_works_starts_the_count_anew(self):
+        self.w.reply("track", *["API500"] * 4, track(), *["API500"] * 4)
+        self.w.run(9)
+        self.assertEqual(self.tracked(), ["1", "1", "2", "2", "3", "4", "4", "5", "5"])
+
+    def test_closing_summaries_wait_too(self):
+        w = self.w
+        w.run(1)
+        w.reply("discover", "API500")
+        w.reply("track", "API500")
+        for n in range(1, 6):
+            w.write(f"Issues/I{n}.md", w.note(f"Issues/I{n}.md").replace("status: active", f"status: {'closed' if n > 3 else 'active'}"))
+        w.run(2)
+        self.assertEqual(w.calls("close"), [])
+        w.reply("track", track())
+        w.run(3)
+        self.assertEqual(len(w.calls("close")), 2)
+
+
 class ProbeTest(unittest.TestCase):
     def setUp(self):
         self.w = World()

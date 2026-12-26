@@ -33,6 +33,7 @@ _UNREADABLE = "it cannot be read as UTF-8 text"
 _UNSTRUCK_RE = re.compile(r"^- (?!~~)(.*?)(?= <!--ref:)")
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
 _MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
+_GIVE_UP = 3  # calls lost in a row after which a run reads no further: a model that hangs costs the call timeout each time
 _REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request, besides the last one before its deadline
 _FRONT_KEYS = (  # in the order of the note: what the reader opens it for, the lists, the runner's own
     "title", "status", "closed", "due", "next_due", "role", "impact", "favored", "waiting_on_me", "waiting_on_others", "blocked_since",
@@ -1088,7 +1089,10 @@ class Runner:
     # ---- step 4: tracking
 
     def track_targets(self, only=None, exclusive=False):
-        """exclusive (an edit) tracks only the named issues; what else this run touched is forced to the next full run."""
+        """exclusive (an edit) tracks only the named issues; what else this run touched is forced to the next full run.
+
+        What failed before comes last: three that fail every day must not keep the others from being read.
+        """
         ids = set(self.targets)
         if only is not None:
             ids |= set(only)
@@ -1105,7 +1109,8 @@ class Runner:
             for iid in (ids - set(only)) & set(self.issues):
                 self.state.issue(iid)["force"] = True
             ids = set(only)
-        return [self.issues[i] for i in sorted(ids) if i in self.issues and self.issues[i].status == "active"]
+        order = sorted(ids & set(self.issues), key=lambda i: (self.state.issue(i).get("unread", 0), i))
+        return [self.issues[i] for i in order if self.issues[i].status == "active"]
 
     def track(self, issue):
         rec = self.state.issue(issue.id)
@@ -1324,6 +1329,8 @@ class Runner:
             if not rec.get("close_pending") or issue.status != "closed":
                 rec.pop("close_pending", None)
                 continue
+            if self.claude.lost >= _GIVE_UP:
+                continue
             note = issue.note
             timeline = note.section(self.L["timeline"]).strip()
             args = {**self.common_args(), "issue": {
@@ -1541,6 +1548,10 @@ class Runner:
         self._checkpoint()
         if self.fresh:
             for issue in self.track_targets(refresh, exclusive=edit is not None):
+                if self.claude.lost >= _GIVE_UP:
+                    self.problem(f"{issue.stem}: not tried, the last {self.claude.lost} calls failed", "n_track", f"[[{issue.stem}]]")
+                    self.state.issue(issue.id)["force"] = True
+                    continue
                 try:
                     self.track(issue)
                 except Exception as e:  # one issue's failure must not cost the user the daily note

@@ -50,6 +50,7 @@ class Claude:
     def __init__(self, cfg, cwd, log, trace=None):
         self.cfg, self.cwd, self.log, self.trace = cfg, cwd, log, trace
         self.calls = []
+        self.lost = 0  # calls in a row that failed as a whole
         self.denied = []  # in the last call; empty when it failed, as the error names them
         # The run's model chain. Once a fallback answers or the current model is busy, the rest of the run starts
         # further down it - the CLI alone would retry the busier model at every turn of every call.
@@ -98,6 +99,7 @@ class Claude:
             try:
                 out, used = self._once(prompt, schema, list(tools))
                 self.calls.append((task, time.monotonic() - start, ""))
+                self.lost = 0
                 self._trace(task, args, out)
                 if self.denied:
                     self.log(f"{task}: denied tools: {', '.join(self.denied)}")
@@ -112,6 +114,7 @@ class Claude:
                     self._move(self.at + 1)
                 else:
                     tries = 0 if e.status == _TIMED_OUT else tries - 1
+        self.lost += 1
         raise err
 
     def _move(self, to):
