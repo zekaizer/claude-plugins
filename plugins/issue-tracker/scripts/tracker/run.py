@@ -1432,7 +1432,8 @@ class Runner:
         # The user reads the note of a scheduled day; a refresh or a run on another day leaves its news to the next one.
         days = self.cfg["schedule"]["days"]
         if refresh is None and (not days or DAYS[self.today.weekday()] in days):
-            self.state.data["untold"] = []
+            held = {i.id for i in self.skipped}  # the note could not tell the news of these
+            self.state.data["untold"] = [r for r in self.state.data["untold"] if r[1][0] in held]
         self.state.prune_days(30)
         self._checkpoint()
 

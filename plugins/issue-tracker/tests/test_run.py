@@ -2608,6 +2608,22 @@ class SkippedNoteTest(unittest.TestCase):
                 w.run(10)
                 self.assertIn("[[Boot hang]] (reopened): It hangs again", w.daily(10))
 
+    def test_news_read_before_its_note_was_skipped_is_told_once_it_is_mended(self):
+        for how in ("cp949", "no permission"):
+            with self.subTest(how):
+                w = World()
+                w.issue(extra="threads:\n  - mail:t1\n")
+                w.run(9)
+                w.reply("track", track([fact("m1", "the vendor found the cause", ts="2026-12-09T10:00:00+09:00")]), track())
+                w.run(9, "--refresh", ISS, hour=15)
+                mend = self.unreadable(w, how, "SMMU")
+                w.run(10)
+                self.assertNotIn("vendor", w.daily(10))
+                mend()
+                for day in (11, 14):
+                    w.run(day)
+                    self.assertEqual("the vendor found the cause" in w.daily(day), day == 11, day)
+
     def test_a_deleted_issue_holds_nothing_unless_the_note_that_cannot_be_read_may_be_its_own(self):
         for how, opened in (("cp949", ["Boot hangs anew"]), ("no permission", [])):
             with self.subTest(how):
