@@ -73,6 +73,13 @@ def _is_anchor(ref):
     return isinstance(ref, str) and 0 < len(ref) <= 40 and sanitize_line(ref) == ref
 
 
+def _bare_id(message_id, units):
+    """The provider's own id of a message in one of these units: agents may put the unit in front (`mail:43#131`), even twice."""
+    while front := next((f"{u}#" for u in units if message_id.startswith(f"{u}#")), ""):
+        message_id = message_id[len(front):]
+    return message_id
+
+
 def parse_date(value):
     """A date from user-editable frontmatter, or None - a hand-edited value must not abort the run."""
     try:
@@ -675,7 +682,7 @@ class Runner:
             "open_requests": [{"id": k, "unit": r.get("unit", k), "title": r["title"]} for k, r in self._open_requests().items()],
         }
         try:
-            out = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(spans))
+            out = self._ask_discovery(args, spans)
         except AgentError as e:
             self.problem(f"discovery failed: {e}", "n_discover")
             self.track_all = True
@@ -683,7 +690,7 @@ class Runner:
         if not set(out["covered"]) >= set(spans):
             self.ops.append("discovery: repeated, the first answer did not cover every source")
             try:
-                again = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(spans))
+                again = self._ask_discovery(args, spans)
             except AgentError as e:
                 self.ops.append(f"discovery: the repeat failed: {e}")
             else:
@@ -695,7 +702,7 @@ class Runner:
         if unreported:
             self.ops.append(f"discovery: asked again for {len(unreported)} threads it judged but did not report")
             try:
-                more = self.claude.call("discover", {**args, "unreported": unreported}, schemas.DISCOVER, self.provider_tools(spans))
+                more = self._ask_discovery({**args, "unreported": unreported}, spans)
             except AgentError as e:
                 self.ops.append(f"discovery: the second ask failed: {e}")
             else:
@@ -728,6 +735,15 @@ class Runner:
         for name in out["covered"]:
             if name in spans and saved:
                 self.state.set_last_ok("discover", name, min(spans[name][1], self.fresh[name]))
+
+    def _ask_discovery(self, args, names):
+        """One answer of the discovery agent, with every message named by its bare id."""
+        out = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(names))
+        for c in out["new_issues"]:
+            c["messages"] = [_bare_id(m, c["units"]) for m in c.get("messages", [])]
+        for r in out.get("requests", []):
+            r["message_id"] = _bare_id(r.get("message_id", ""), [r["unit"]])
+        return out
 
     @staticmethod
     def _add_unreported(out, more, asked):
@@ -968,7 +984,7 @@ class Runner:
         threads = set(note.get_list("threads"))
         items, dates = [], []
         for f in out["facts"]:
-            mid = f["message_id"]
+            mid = _bare_id(f["message_id"], [f["unit"]])
             if f["unit"] not in threads or not _TOKEN_RE.fullmatch(mid) or "--" in mid or "~~" in mid or f["kind"] not in schemas.KINDS:
                 self.ops.append(f"{issue.stem}: dropped a fact from an unlinked unit or with a malformed id")
                 continue

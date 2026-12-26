@@ -2364,6 +2364,44 @@ class RoomTest(unittest.TestCase):
         self.assertIn("- mail:t2", w.note("Issues/Crash.md"))
         self.assertEqual([r["title"] for r in w.state()["requests"].values()], ["Kim wants the log"])
 
+    def test_a_message_id_with_the_unit_in_front_is_the_same_message(self):
+        w = self.w
+        w.reply("discover",
+                self.found(self.issue("Crash", "mail:r1#m1", "mail:r1#mail:r1#m2"), requests=[self.request("mail:r1#mail:r1#m3", "Kim wants the log")]),
+                self.found(self.issue("App crashes", "m1"), self.issue("Log missing", "mail:t2#m9", "mail:r1#m3", units=["mail:r1", "mail:t2"])),
+                self.found(self.issue("The crash", "mail:r1#m1")))
+        w.reply("track", track([fact("mail:r1#m1", unit="mail:r1"), fact("mail:r1#mail:r1#m2", unit="mail:r1", kind="decision")]), track())
+        w.run(9)
+        self.assertEqual(re.findall("<!--ref:(.*)-->", w.note("Issues/Crash.md")), ["mail:r1 m1 status", "mail:r1 m2 decision"])
+        self.assertIn("(https://mail.example/t/r1#m=m1)", w.note("Issues/Crash.md"))
+        self.assertEqual({k: r["messages"] for k, r in w.state()["requests"].items()}, {"mail:r1#m3": ["m3"]})
+        self.assertIn("Kim wants the log", w.daily(9))
+        w.run(10)
+        self.assertNotIn("Kim wants the log", w.daily(10))
+        w.run(11)
+        self.assertEqual(self.stems(), ["Crash", "Log missing"])
+
+    def test_a_request_named_with_its_unit_is_left_to_the_issue_that_tells_of_it(self):
+        w = self.w
+        w.reply("discover", self.found(self.issue("Crash", "m1"), requests=[self.request("mail:r1#m3", "Kim wants the log")]))
+        w.reply("track", track([fact("m3", unit="mail:r1", kind="request")]))
+        w.run(9)
+        self.assertNotIn("Kim wants the log", w.daily(9))
+
+    def test_a_second_answer_names_the_same_message_without_its_unit(self):
+        w = self.w
+        first = self.found(self.issue("Crash", "mail:r1#m1"))
+        first["active_units"].append({"unit": "mail:t2", "about": "", "verdict": "known"})
+        w.reply("discover", first, self.found(self.issue("Crash with its ticket", "m1", units=["mail:r1", "mail:t2"])))
+        w.run(9)
+        self.assertEqual(self.stems(), ["Crash"])
+
+    def test_an_id_that_holds_a_hash_of_its_own_is_kept(self):
+        w = self.w
+        w.reply("discover", self.found(requests=[self.request(mid, mid) for mid in ("x#7", "mail:r12#8", "#9")]))
+        w.run(9)
+        self.assertEqual([r["messages"] for r in w.state()["requests"].values()], [["x#7"], ["mail:r12#8"], ["#9"]])
+
     def test_rooms_must_be_true_or_false(self):
         cfg = self.w.home / "config.toml"
         cfg.write_text(cfg.read_text().replace("rooms = true", 'rooms = "yes"'))
