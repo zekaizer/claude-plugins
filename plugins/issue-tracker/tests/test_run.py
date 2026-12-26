@@ -34,6 +34,16 @@ def fact(mid, text="reproduced after resume", kind="status", unit="mail:t1", ts=
     return {"unit": unit, "message_id": mid, "kind": kind, "text": text, "ts": ts}
 
 
+def with_property(note, *lines):
+    """The note with properties added the way Obsidian does it, at the end."""
+    front, body = note.split("\n---\n", 1)
+    return "\n".join([front, *lines]) + "\n---\n" + body
+
+
+def properties(note):
+    return re.findall(r"^([^\s#-][^:]*):", note.split("\n---\n", 1)[0], re.M)
+
+
 class World:
     """A vault, a data directory and a scripted claude."""
 
@@ -322,7 +332,7 @@ class AutomaticTest(unittest.TestCase):
         w.run(10)
         self.assertGreater(len(w.calls("track")), 1)
         self.assertIn("status: active", w.note("Issues/SMMU.md"))
-        self.assertIn("closed:\n", w.note("Issues/SMMU.md"))
+        self.assertNotIn("closed", properties(w.note("Issues/SMMU.md")))
 
     def test_agent_may_close_again_after_the_user_closed_a_reopened_issue(self):
         w = self.w
@@ -377,7 +387,7 @@ class AutomaticTest(unittest.TestCase):
         w.reply("discover", {**thanks, "reopen": [{"issue": ISS, "reason": "fails again"}, {"issue": "iss-20000101-01"}]})
         w.run(11)
         self.assertIn("status: active", w.note("Issues/SMMU.md"))
-        self.assertIn("closed:\n", w.note("Issues/SMMU.md"))
+        self.assertNotIn("closed", properties(w.note("Issues/SMMU.md")))
         self.assertIn("- [[SMMU]] (reopened): fails again", w.daily(11))
         self.assertEqual(w.calls("track")[-1]["args"]["issue"]["id"], ISS)
 
@@ -400,7 +410,7 @@ class AutomaticTest(unittest.TestCase):
             w = self.hint(status)
             note = w.note("Issues/SMMU.md")
             self.assertIn("status: active", note)
-            self.assertIn("closed:\n", note)
+            self.assertNotIn("closed", properties(note))
             self.assertIn("  - mail:t9\n", note)
             self.assertIn("- [[SMMU]] (reopened): fails again Linked: Fault again", w.daily(11))
             self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:t9"])
@@ -583,7 +593,7 @@ class AutomaticTest(unittest.TestCase):
         w.run(10, "--refresh", ISS)
         self.assertEqual(self.owed(), before)
         w.run(11, "--refresh", ISS)
-        self.assertEqual(self.owed(), {"waiting_on_me": "0", "waiting_on_others": "0", "blocked_since": "", "next_due": ""})
+        self.assertEqual(self.owed(), {})
 
     def test_an_answer_without_facts_changes_the_users_part_only_after_an_edit(self):
         w = self.w
@@ -595,7 +605,7 @@ class AutomaticTest(unittest.TestCase):
         self.assertEqual(self.owed(), before)
         self.edit("mine", "I answered Kim by phone")
         w.run(11)
-        self.assertEqual(self.owed(), {"waiting_on_me": "0", "waiting_on_others": "0", "blocked_since": "", "next_due": ""})
+        self.assertEqual(self.owed(), {})
 
     def test_the_first_answer_counts_even_without_facts(self):
         w = World(chunk_hours=168)
@@ -1185,7 +1195,7 @@ class UpgradeTest(unittest.TestCase):
 
     def setUp(self):
         self.w = w = World()
-        owed = {"Ask": ("waiting_on_me: 0", "waiting_on_me: 1"), "No": ("waiting_on_me: 0", "waiting_on_me: 2"), "Due": ("next_due:", "next_due: 2026-12-20")}
+        owed = {"Ask": ["waiting_on_me: 1"], "No": ["waiting_on_me: 2"], "Due": ["next_due: 2026-12-20"]}
         for stem in ("Ask", "Idle", "Yes", "No", "Due"):
             w.issue(stem, extra=f"threads:\n  - mail:{stem}\n")
         w.issue(extra="threads:\n  - mail:t1\n  - mail:t3\n")
@@ -1194,7 +1204,7 @@ class UpgradeTest(unittest.TestCase):
         for p in (w.vault / "Tracker" / "Issues").iterdir():
             self.ids[p.stem] = re.search(r"^id: (iss-\S+)", p.read_text(), re.M).group(1)
             if p.stem != "SMMU":
-                p.write_text(p.read_text().replace("status: active", "status: candidate").replace(*owed.get(p.stem, ("", ""))))
+                p.write_text(with_property(p.read_text().replace("status: active", "status: candidate"), *owed.get(p.stem, [])))
         state = w.state()
         for stem, iid in self.ids.items():
             if stem != "SMMU":
@@ -1240,7 +1250,7 @@ class UpgradeTest(unittest.TestCase):
 
     def test_an_old_refusal_does_not_undo_what_the_user_attached_since(self):
         w = self.w
-        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("anchors: []", "anchors:\n  - BSP-2").replace("  - mail:t3\n", "  - mail:t3\n  - mail:t5\n"))
+        w.write("Issues/SMMU.md", with_property(w.note("Issues/SMMU.md").replace("  - mail:t3\n", "  - mail:t3\n  - mail:t5\n"), "anchors:", "  - BSP-2"))
         w.run(10)
         note = w.note("Issues/SMMU.md")
         self.assertRegex(note, r"rejected:\n  - mail:t3\n\w")
@@ -1555,7 +1565,7 @@ class ReviewRegressionTest(unittest.TestCase):
     def test_bad_user_dates_do_not_abort_the_run(self):
         w = self.w
         w.run(9)
-        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("last_event:", "last_event: 2026/12/01").replace("next_due:", "next_due: 2026-12-20T10:00"))
+        w.write("Issues/SMMU.md", with_property(w.note("Issues/SMMU.md"), "last_event: 2026/12/01", "next_due: 2026-12-20T10:00"))
         w.reply("summary", summary((ISS, "Answer Kim.")))
         self.assertEqual(w.run(10), 0, w.out)
         self.assertIn("1. Answer Kim. — [[SMMU]] (10 days left)", w.daily(10))
@@ -1656,6 +1666,109 @@ class ReviewRegressionTest(unittest.TestCase):
         self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:t3"])
 
 
+class PropertyTest(unittest.TestCase):
+    """The properties of an issue note fill the screen the user opens it on: only what says something, what matters first."""
+
+    OLD = ("---\ntags: [issue-tracker]\ncreated: 2026-12-09 06:30\nid: iss-20261209-01\ntitle: SMMU fault\nstatus: active\n담당자: 홍길동\norigin: auto\n"
+           "opened: 2026-12-09\nclosed:\nexit_criteria:\n# ask Kim for one\nlast_event: 2026-12-08\nrole: owner\nimpact: fault\nfavored:\nblocked_since:\n"
+           "waiting_on_me: 0\nwaiting_on_others: 1\ndue:\nnext_due:\nanchors: []\nthreads:\n  - mail:t1\nrejected: []\nmodified: 2026-12-09 06:30\n"
+           "Due Date: soon\n---\n# SMMU fault\n\n## Current state\n- waiting\n\n## Timeline\n\n### 2026-12-08\n"
+           "- reproduced ([source](https://mail.example/t/t1#m=m1)) <!--ref:mail:t1 m1 status-->\n\n## Memo\nmine\n")
+
+    def setUp(self):
+        self.w = World()
+        self.w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]})
+
+    def track(self, *facts, **more):
+        self.w.reply("track", track(facts, role="owner", impact="fault", **{"waiting_on_others": 1, **more}))
+
+    def test_a_new_note_opens_on_what_matters_and_leaves_out_the_rest(self):
+        w = self.w
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": "Boot", "units": ["mail:t1"], "role": "owner", "impact": "fault", "anchors": ["BSP-1"]}]})
+        self.track(fact("m1"), waiting_on_me=1, next_due="2026-12-12")
+        w.run(9)
+        self.assertTrue(w.note("Issues/Boot.md").startswith(
+            "---\ntags: [issue-tracker]\ncreated: 2026-12-09 06:30\ntitle: Boot\nstatus: active\nnext_due: 2026-12-12\nrole: owner\nimpact: fault\n"
+            "waiting_on_me: 1\nwaiting_on_others: 1\nanchors:\n  - BSP-1\nthreads:\n  - mail:t1\nlast_event: 2026-12-08\nopened: 2026-12-09\n"
+            "id: iss-20261209-01\norigin: auto\nmodified: 2026-12-09 06:30\n---\n# Boot\n"), w.note("Issues/Boot.md"))
+
+    def test_a_property_goes_when_it_has_nothing_to_say_any_more(self):
+        w = self.w
+        w.issue(extra="threads:\n  - mail:t1\n")
+        self.track(fact("m1"), waiting_on_me=1, next_due="2026-12-12", blocked=True, favored=True)
+        w.run(9)
+        self.assertLess({"next_due", "waiting_on_me", "waiting_on_others", "blocked_since", "favored"}, set(properties(w.note("Issues/SMMU.md"))))
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("  - mail:t1\n", ""))
+        self.track(waiting_on_me=0, waiting_on_others=0, favored=False, blocked=False, next_due="")
+        w.run(10)
+        self.assertEqual(properties(w.note("Issues/SMMU.md")),
+                         ["title", "status", "role", "impact", "rejected", "last_event", "opened", "id", "origin", "modified"])
+
+    def test_a_note_of_an_earlier_version_is_not_rewritten_only_to_tidy_it(self):
+        w = self.w
+        w.write("Issues/SMMU.md", self.OLD)
+        self.track(fact("m1"))
+        for day in (9, 10):
+            w.run(day)
+        w.run(11, "--refresh", ISS)
+        self.assertEqual(len(w.calls("track")), 3)
+        self.assertEqual(w.note("Issues/SMMU.md"), self.OLD)
+
+    def test_a_note_of_an_earlier_version_is_tidied_with_the_next_write(self):
+        w = self.w
+        w.write("Issues/SMMU.md", self.OLD)
+        self.track(fact("m2"))
+        w.run(9)
+        note = w.note("Issues/SMMU.md")
+        self.assertEqual(properties(note), ["tags", "created", "title", "status", "담당자", "role", "impact", "waiting_on_others", "exit_criteria", "threads",
+                                            "last_event", "opened", "id", "origin", "modified", "Due Date"])
+        self.assertIn("\nexit_criteria:\n# ask Kim for one\n", note)  # a comment of the user's hangs on the key above it
+        self.assertEqual({l for l in self.OLD.split("\n") if l and not l.startswith("modified")} - set(note.split("\n")),
+                         {"closed:", "favored:", "blocked_since:", "waiting_on_me: 0", "due:", "next_due:", "anchors: []", "rejected: []"})
+        w.run(10)
+        self.assertEqual(w.note("Issues/SMMU.md"), note)
+        self.assertFalse(w.calls("track")[-1]["args"]["issue"]["user_edited"])
+
+    def test_no_key_and_an_empty_key_mean_the_same(self):
+        w = self.w
+        w.write("Issues/SMMU.md", self.OLD)
+        self.track(fact("m1"))
+        w.run(9)
+        shown, sent = (w.cli("issues", ISS), w.out)[1], w.calls("track")[-1]["args"]["issue"]
+        bare = re.sub(r"^(closed|favored|blocked_since|due|next_due|anchors|rejected|waiting_on_me):.*\n", "", self.OLD, flags=re.M)
+        w.write("Issues/SMMU.md", bare.replace("exit_criteria:\n# ask Kim for one\n", ""))
+        w.run(10)
+        self.assertEqual((w.cli("issues", ISS), w.out)[1], shown)
+        self.assertEqual(w.calls("track")[-1]["args"]["issue"], {**sent, "user_edited": False})
+        self.assertEqual(w.note("Issues/SMMU.md"), bare.replace("exit_criteria:\n# ask Kim for one\n", ""))
+
+    def test_a_key_the_user_empties_or_takes_out_is_understood(self):
+        for old, new in (("threads:\n  - mail:t1\n", ""), ("  - mail:t1\n", "")):
+            w = self.w = World()
+            w.issue(extra="threads:\n  - mail:t1\n")
+            self.track(fact("m1"))
+            w.run(9)
+            assert old in w.note("Issues/SMMU.md")
+            w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace(old, new))
+            self.track()
+            w.run(10)
+            note = w.note("Issues/SMMU.md")
+            self.assertIn("rejected:\n  - mail:t1\n", note)
+            self.assertNotIn("m1 status", note)
+            self.assertNotIn("threads", properties(note))
+
+    def test_the_update_skill_sets_and_clears_a_property_that_is_not_there(self):
+        w = self.w
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.run(9)
+        for value, changed in (("2026-12-15", ["+due: 2026-12-15"]), ("", ["-due: 2026-12-15"]), ("", [])):
+            self.assertEqual(w.cli("edit", ISS, stdin=json.dumps({"set": {"due": value}})), 0, w.err)
+            self.assertEqual([l for l in w.out.split("\n\n")[0].split("\n")[2:] if l[0] in "+-"], changed)
+            self.assertEqual("due" in properties(w.note("Issues/SMMU.md")), bool(value))
+            self.assertEqual(json.loads((w.cli("issues", ISS), w.out)[1])["due"], value)
+        self.assertEqual(properties(w.note("Issues/SMMU.md"))[:2], ["title", "status"])
+
+
 class ContextLinkTest(unittest.TestCase):
     """Links come only from URLs the agents saw for a unit or ticket - the runner never builds one."""
 
@@ -1750,7 +1863,7 @@ class UserEditTest(unittest.TestCase):
         self.edit("- reproduced", "- ~~reproduced~~")
         w.run(11)
         self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
-        self.edit("exit_criteria:", "exit_criteria: patch merged")
+        w.write("Issues/SMMU.md", with_property(w.note("Issues/SMMU.md"), "exit_criteria: patch merged"))
         w.run(14)
         self.assertEqual(len(w.calls("track")), 4)
 
@@ -2015,7 +2128,6 @@ class EditCommandTest(unittest.TestCase):
         code = w.cli("edit", self.ID, "--dry-run", stdin=self.patch(memo_add=["벤더가 12-15까지 패치 약속"], set={"due": "2026-12-15"}))
         self.assertEqual(code, 0, w.err)
         self.assertIn("+- 2026-12-10: 벤더가 12-15까지 패치 약속", w.out)
-        self.assertIn("-due:", w.out)
         self.assertIn("+due: 2026-12-15", w.out)
         self.assertEqual(w.note("Issues/SMMU.md"), before)
         self.assertEqual(w.state(), state)
@@ -2038,7 +2150,8 @@ class EditCommandTest(unittest.TestCase):
         self.assertIn("- waiting on Kim, patch due 12-15", w.out)
         diff = w.out.split("\n\n")[0]
         self.assertIn("+- 2026-12-10: vendor contact is Kim\n", diff)
-        self.assertIn("-due:\n+due: 2026-12-15", diff)
+        self.assertEqual([l for l in diff.split("\n")[2:] if l[0] in "+-"],
+                         ["+due: 2026-12-15", "+exit_criteria: patch merged", "+- 2026-12-10: vendor contact is Kim"])
         self.assertNotIn("waiting on Kim", diff)  # only what the patch changed, not what tracking wrote after it
         w.run(11)
         self.assertEqual(len(w.calls("track")), 3)
@@ -2103,8 +2216,7 @@ class EditCommandTest(unittest.TestCase):
     def test_unreadable_hand_written_due_falls_back_to_next_due(self):
         w = self.w
         w.reply("track", track([fact("m1")], next_due="2026-12-13"))
-        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("due:", "due: soon", 1) if "\ndue:" in w.note("Issues/SMMU.md")
-                else w.note("Issues/SMMU.md").replace("next_due:", "due: soon\nnext_due:"))
+        w.write("Issues/SMMU.md", with_property(w.note("Issues/SMMU.md"), "due: soon"))
         w.reply("summary", summary((ISS, "Answer Kim.")))
         w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]})
         w.run(10)
@@ -2537,7 +2649,7 @@ class MidRunEditTest(unittest.TestCase):
 
     def test_any_other_change_leaves_the_note_to_the_next_run(self):
         w = self.w
-        with self.during("track", lambda: self.edit(("exit_criteria:", "exit_criteria: patch merged"), ("mine", "my note"))):
+        with self.during("track", lambda: self.edit(("id: ", "exit_criteria: patch merged\nid: "), ("mine", "my note"))):
             self.assertEqual(w.run(10), 0)
         self.assertIn("exit_criteria: patch merged", self.path.read_text())
         self.assertIn("my note", self.path.read_text())
@@ -2579,7 +2691,7 @@ class MidRunEditTest(unittest.TestCase):
     def test_a_close_and_a_link_that_were_not_written_are_told_once_they_are(self):
         w = self.w
         w.reply("track", track(links=[{"unit": "mail:t2", "via": "anchor", "title": "Resume fault"}]))
-        with self.during("track", lambda: self.edit(("exit_criteria:", "exit_criteria: patch merged"))):
+        with self.during("track", lambda: self.edit(("id: ", "exit_criteria: patch merged\nid: "))):
             w.run(10)
         self.assertEqual(self.news(10), "None")
         w.run(11)

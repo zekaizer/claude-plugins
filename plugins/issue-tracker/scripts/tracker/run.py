@@ -27,9 +27,9 @@ _RESTING = ("closed", "expired")  # new messages may bring these back; paused an
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
 _MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
 _REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request, besides the last one before its deadline
-_FRONT_KEYS = (
-    "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
-    "role", "impact", "favored", "blocked_since", "waiting_on_me", "waiting_on_others", "due", "next_due",
+_FRONT_KEYS = (  # in the order of the note: what the reader opens it for, the lists, the runner's own
+    "title", "status", "closed", "due", "next_due", "role", "impact", "favored", "waiting_on_me", "waiting_on_others", "blocked_since",
+    "exit_criteria", "anchors", "threads", "rejected", "last_event", "opened", "id", "origin",
 )
 
 
@@ -136,6 +136,7 @@ class Runner:
         key = self.cfg["vault"]["modified_key"]
         if key:
             issue.note.set(key, self.now.strftime(self.cfg["vault"]["modified_format"]))
+        issue.note.tidy(_FRONT_KEYS)
         text = issue.note.render()
         try:
             self.put(issue.path, text)
@@ -263,12 +264,6 @@ class Runner:
         self.registered.add(note.get("id"))
 
     def _fill(self, note):
-        for key in _FRONT_KEYS:
-            if not note.has(key):
-                note.set(key, "0" if key.startswith("waiting") else "")
-        for key in ("anchors", "threads", "rejected"):
-            if not note.has(key):
-                note.set_list(key, [])
         for name in ("state", "timeline", "memo"):
             if not note.has_section(self.L[name]):
                 note.set_section(self.L[name], "", before=self.L["memo"])

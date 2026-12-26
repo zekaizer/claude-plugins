@@ -39,7 +39,7 @@ You can also just tell `/issue-tracker:update`.
 
 | Part | Written by | What it is |
 |---|---|---|
-| Frontmatter | Both | `status`, `exit_criteria`, `anchors`, `threads` and more; see "What you can change" below |
+| Frontmatter | Both | `status`, `exit_criteria`, `anchors`, `threads` and more, as far as they have a value; see "Telling the tracker what you know" below |
 | Current state | Tracker | Rewritten when new messages arrive or you changed something. Edits here are overwritten; put corrections in the memo |
 | Timeline | Tracker | Facts from messages, by date. Unlinking a thread removes the lines that came from it, and only those |
 | Closing summary | Tracker | Outcome, decisions and loose ends, written when the issue is closed |
@@ -50,6 +50,8 @@ You can also just tell `/issue-tracker:update`.
 The easiest way is `/issue-tracker:update` in Claude Code, for example: "SMMU issue: the vendor will send a patch by next Tuesday, set the due date to that day." It applies the change, re-tracks the issue at once, and shows the lines it changed and the new current state.
 
 You can also edit the note yourself. For a tracked (`active`) issue, a change to the memo, struck lines, `exit_criteria`, `anchors` or `threads` is picked up by the next run (or a `/issue-tracker:refresh` that names no issue), which rewrites the current state even when no new message arrived. A paused or closed issue picks it up once it is tracked again.
+
+A key without a value is not written. When a key from the table is not in the note, add it as a property (`Add property` in Obsidian). To take back what you set, delete the value or the key.
 
 | You do | Result |
 |---|---|

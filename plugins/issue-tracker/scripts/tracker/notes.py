@@ -85,6 +85,12 @@ def _split_inline(v):
     return [_unquote(i) for i in items if i.strip()]
 
 
+def _is_blank(key, lines):
+    """Whether a property says nothing: no value, no items and nobody waiting. A line below it counts, a comment too."""
+    value = lines[0].split(":", 1)[1].strip()
+    return (value in ("", '""', "''", "[]") or value == "0" and key.startswith("waiting_on_")) and not any(l.strip() for l in lines[1:])
+
+
 class Note:
     """A note split into frontmatter entries and body lines; untouched parts render byte-identical."""
 
@@ -131,8 +137,12 @@ class Note:
         return [_unquote(l.strip()[1:]) for l in e[1][1:] if l.strip().startswith("-")]
 
     def _put(self, key, lines):
+        """A blank value takes the key off; a key that is blank already stays, as dropping it is no reason to write the note."""
         e = self._entry(key)
-        if e:
+        if _is_blank(key, lines):
+            if e and not _is_blank(*e):
+                self._fm.remove(e)
+        elif e:
             e[1] = lines
         else:
             self._fm.append([key, lines])
@@ -146,6 +156,21 @@ class Note:
             self._put(key, [f"{key}:"] + [f"  - {_quote(i)}" for i in items])
         else:
             self._put(key, [f"{key}: []"])
+
+    def tidy(self, keys):
+        """Put the given keys in that order and drop the blank ones.
+
+        Any other entry stays where it is: before all of them, after all of them, or behind the one it follows.
+        """
+        end = max(i for i, e in enumerate(self._fm) if e[0] in keys) + 1
+        groups = [[]]
+        for e in self._fm[:end]:
+            if e[0] not in keys:
+                groups[-1].append(e)
+            elif not _is_blank(*e):
+                groups.append([e])
+        ordered = sorted(groups[1:], key=lambda g: keys.index(g[0][0]))
+        self._fm = groups[0] + [e for g in ordered for e in g] + self._fm[end:]
 
     def render(self):
         fm = [l for _, ls in self._fm for l in ls]

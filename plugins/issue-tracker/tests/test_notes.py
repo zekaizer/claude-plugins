@@ -131,6 +131,39 @@ class FrontmatterTest(unittest.TestCase):
         n.set("title", 'a: b # "c"')
         self.assertEqual(Note(n.render()).get("title"), 'a: b # "c"')
 
+    def test_a_value_that_says_nothing_is_not_written(self):
+        n = Note("---\ntitle: x\nclosed:\nanchors: []\nwaiting_on_others: 0\n---\n")
+        before = n.render()
+        for key in ("closed", "due", "waiting_on_me", "waiting_on_others"):
+            n.set(key, "")
+        for key in ("waiting_on_me", "waiting_on_others"):
+            n.set(key, 0)
+        for key in ("anchors", "threads"):
+            n.set_list(key, [])
+        self.assertEqual(n.render(), before)
+        for text in ("0", "[]"):
+            n.set("title", text)
+            n.tidy(("title",))
+            self.assertEqual(n.get("title"), text)
+
+    def test_clearing_takes_the_key_with_its_items_off(self):
+        n = Note("---\nstatus: active\nexit_criteria:\n  - patch merged\nthreads:\n  - mail:t1\nwaiting_on_me: 2\nmine: 1\n---\n")
+        n.set("exit_criteria", "")
+        n.set_list("threads", [])
+        n.set("waiting_on_me", 0)
+        self.assertEqual(n.render(), "---\nstatus: active\nmine: 1\n---\n")
+
+    def test_tidy_orders_the_given_keys_and_drops_the_empty_ones(self):
+        n = Note("---\nfirst: 1\n\nid: a\nunder id: 2\ndue: \"\"\nunder due: 3\nrejected: []\nthreads:\n  - t\nmine:\ntitle: x\nlast: 4\n---\nbody\n")
+        n.tidy(("title", "due", "threads", "rejected", "id"))
+        self.assertEqual(n.render(), "---\nfirst: 1\n\ntitle: x\nthreads:\n  - t\nmine:\nid: a\nunder id: 2\nunder due: 3\nlast: 4\n---\nbody\n")
+
+    def test_tidy_keeps_what_the_user_wrote_under_an_empty_key(self):
+        text = "---\ndue:\n# ask Kim\nexit_criteria:\n  - merged\nid:\n\n---\n"
+        n = Note(text)
+        n.tidy(("due", "exit_criteria", "id"))
+        self.assertEqual(n.render(), "---\ndue:\n# ask Kim\nexit_criteria:\n  - merged\n---\n")
+
     def test_note_without_frontmatter_is_an_error(self):
         with self.assertRaises(ValueError):
             Note("no frontmatter")
