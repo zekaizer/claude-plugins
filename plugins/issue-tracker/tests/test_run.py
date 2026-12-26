@@ -934,7 +934,21 @@ class DiscoveryTest(unittest.TestCase):
         w = self.w
         w.reply("discover", self.asked(title="Han asks for the vacation sheet", impact="chore", due="2026-12-09"))
         w.run(9)
-        self.assertIn("## Do today\n> [!note]- Chores (1)\n> - Han asks for the vacation sheet (due today)\n\n## What", w.daily(9))
+        self.assertIn("## Do today\n> [!note]- Chores (1, 1 due today)\n> - Han asks for the vacation sheet (due today)\n\n## What", w.daily(9))
+
+    def test_the_folded_chores_say_how_many_fall_due_before_the_next_note(self):
+        # The 11th is a Friday, so its note covers the weekend.
+        for day, dues, title, first in ((9, ("", "2026-12-08", "2026-12-09", "2026-12-10"), "Chores (4, 1 due today)", "C2"),
+                                        (9, ("", "2026-12-08", "2026-12-10"), "Chores (3)", "C1"),
+                                        (11, ("2026-12-14", "2026-12-13", "2026-12-11"), "Chores (3, 2 due by 12/13)", "C2"),
+                                        (11, ("2026-12-14", "2026-12-11"), "Chores (2, 1 due today)", "C1")):
+            with self.subTest(day=day, dues=dues):
+                w = World()
+                w.reply("discover", {**NO_DISCOVERY, "requests": [
+                    {"unit": f"mail:c{n}", "message_id": f"m{n}", "title": f"C{n}", "ts": "2026-12-07T10:00:00+09:00", "impact": "chore", "due": due} for n, due in enumerate(dues)]})
+                w.run(day)
+                self.assertIn(f"## Do today\n> [!note]- {title}\n> - {first}", w.daily(day))
+        self.assertEqual(LABELS["ko"].get("chores_due", "").format(3, LABELS["ko"]["due_today"], 1), "잡무 3건 (오늘까지 1건)")
 
     def test_requests_remembered_by_an_earlier_version_are_not_shown_again(self):
         w = self.w

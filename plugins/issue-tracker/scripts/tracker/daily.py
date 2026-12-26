@@ -218,7 +218,7 @@ def _requests(L, issues, state, today):
     return {k: r for k, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"] and k not in spoken}
 
 
-def _actions(L, issues, state, today, idle_days):
+def _actions(L, issues, state, today, idle_days, days_covered=1):
     """(blocks of the section, issues told): the numbered entries, then what is folded - the other to-dos, the long unanswered, the chores.
 
     An issue the summary agent said nothing about speaks by its first open item, or by its name when that has no words.
@@ -244,7 +244,7 @@ def _actions(L, issues, state, today, idle_days):
         days = (due - today).days if due else None
         text = r["title"] + _marks(_reasons(L, r["impact"], due_text(L, days))) + (f" ([{L['source']}]({urls[r.get('unit', unit)]}))" if r.get("unit", unit) in urls else "")
         if r["impact"] == "chore":
-            chores.append((_order(0, days), text))
+            chores.append((days is None or not 0 <= days < days_covered, _order(0, days), text, due))
         else:
             entries.append((_order(weight("asked", r["impact"], r["favored"]), days), r["ts"][:10], text, text, None))
     entries.sort(key=lambda e: e[1], reverse=True)
@@ -253,8 +253,11 @@ def _actions(L, issues, state, today, idle_days):
 
     def capped(label, rows):
         return _folded(L[label].format(len(rows)), rows[:_MAX_NAMED] + ([L["more"].format(len(rows) - _MAX_NAMED)] if rows[_MAX_NAMED:] else []))
+    title, soon = L["chores"].format(len(chores)), [due for later, _, _, due in chores if not later]
+    if soon:
+        title = L["chores_due"].format(len(chores), L["due_today"] if max(soon) == today else L["due_by"].format(f"{max(soon):%m/%d}"), len(soon))
     blocks = [[f"{n}. {e[2]}" for n, e in enumerate(top, 1)], capped("also_do", rest), capped("unanswered", unanswered),
-              _folded(L["chores"].format(len(chores)), [t for _, t in sorted(chores)])]
+              _folded(title, [c[2] for c in sorted(chores)])]
     return blocks, [e[4] for e in top if e[4]]
 
 
@@ -278,7 +281,7 @@ def build(L, today, issues, state, problems, unit_md, idle_days, days_covered=1)
     """
     day = state.day(today)
     linked = {u for i in issues for u in i.note.get_list("threads")}
-    actions, acted = _actions(L, issues, state, today, idle_days)
+    actions, acted = _actions(L, issues, state, today, idle_days, days_covered)
 
     changed, worth = _changed(issues, day, today)
     told = [i for i in worth if i not in acted][:_MAX_CHANGES]
