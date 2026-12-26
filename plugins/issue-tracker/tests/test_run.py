@@ -1314,15 +1314,16 @@ class LayoutTest(unittest.TestCase):
 
     def test_what_is_unanswered_for_two_weeks_makes_room(self):
         old = {"waiting_on_me": 1, "impact": "fault", "opened": "2026-11-01", "last_event": "2026-12-01"}
-        ids = self.issues(("Quiet", "- Kim waits.", old), ("Late", "- Lee waits.", {**old, "due": "2026-12-14"}), ("Bare", "", {**old, "last_event": ""}),
+        ids = self.issues(("Quiet", "- Kim waits.", old), ("Late", "- Lee waits.", {**old, "due": "2026-12-07"}), ("Bare", "", {**old, "last_event": ""}),
                           ("Yesterday", "- s", {**old, "last_event": "2026-12-02"}), ("Due", "- s", {**old, "next_due": "2026-12-15"}),
-                          ("Ahead", "- s", {**old, "due": "2027-03-01"}), ("Young", "- s", {**old, "opened": "2026-12-02"}))
+                          ("Ahead", "- s", {**old, "due": "2027-03-01"}), ("Young", "- s", {**old, "opened": "2026-12-02"}),
+                          ("Missed", "- s", {**old, "due": "2026-12-08"}))
         self.w.reply("summary", summary((ids[1], "Answer Lee.")))
         self.w.run(15)
-        self.assertEqual(sorted(re.findall(r"^\d\. \[\[(.*?)\]\]", self.w.daily(15), re.M)), ["Ahead", "Due", "Yesterday", "Young"])
+        self.assertEqual(sorted(re.findall(r"^\d\. \[\[(.*?)\]\]", self.w.daily(15), re.M)), ["Ahead", "Due", "Missed", "Yesterday", "Young"])
         self.assertTrue(self.part(15, "Do today").endswith(
-            "\n\n> [!note]- Unanswered for long (3)\n> - [[Late]] (fault or recurrence, 1 days late): Answer Lee.\n"
-            "> - [[Quiet]] (fault or recurrence): Kim waits.\n> - [[Bare]] (fault or recurrence)"), self.w.daily(15))
+            "\n\n> [!note]- Unanswered for long (3)\n> - [[Quiet]] (fault or recurrence): Kim waits.\n"
+            "> - [[Late]] (fault or recurrence, 8 days late): Answer Lee.\n> - [[Bare]] (fault or recurrence)"), self.w.daily(15))
 
     def test_an_issue_unanswered_for_long_comes_back_with_news_or_when_it_is_resumed(self):
         old = {"waiting_on_me": 1, "opened": "2026-11-01", "last_event": "2026-11-20"}

@@ -66,14 +66,18 @@ def is_owed(note, today):
             and days is not None and days >= 0)
 
 
+def _no_deadline(days):
+    """One long past counts as none, or forgotten issues would hold the top for good."""
+    return days is None or days < -7
+
+
 def _pressure(days):
-    """A deadline long past counts no more than none, or forgotten issues would hold the top for good."""
-    return 0 if days is None or days < -7 or days > 7 else 2 if days <= 3 else 1
+    return 0 if _no_deadline(days) or days > 7 else 2 if days <= 3 else 1
 
 
 def _order(weight, days):
     """Sort key: most important first, then the nearer deadline; none, or one long past, comes last."""
-    return -weight - _pressure(days), float("inf") if days is None or days < -7 else days
+    return -weight - _pressure(days), float("inf") if _no_deadline(days) else days
 
 
 def _ranked(issues, today, extra=lambda issue: 0):
@@ -198,7 +202,7 @@ def _actions(L, issues, state, today, idle_days):
         entry, reasons = day.get(i.id, {}), _reasons(L, i.note.get("impact"), days)
         line = _entry(i, reasons, acts.get(i.id) or _standing(L, i))
         quiet = quiet_days(i.note, state.issue(i.id).get("resumed", ""), today)
-        if quiet is not None and quiet >= idle_days and (days is None or days < 0):
+        if quiet is not None and quiet >= idle_days and _no_deadline(days):
             unanswered.append(line)
             continue
         text = (f"{acts[i.id]} — " if i.id in acts else "") + _head(i, [_event_mark(L, entry), *reasons])
