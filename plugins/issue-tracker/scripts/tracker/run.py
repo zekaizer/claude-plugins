@@ -1235,9 +1235,11 @@ class Runner:
                 self.problem(f"{issue.stem}: tracking failed: {e}", "n_track", f"[[{issue.stem}]]")
                 rec["force"] = True
                 return
+            before = [dict(i) for i in rec.get("open", [])]
             self.apply_track(issue, out)
             done = out.get("close") or {}
             if not self.save(issue):
+                rec["open"] = before  # as in the note, for the next run reads the same messages again
                 rec["force"] = True
                 return
             # A source without a thread of this issue counts as read even if the agent leaves it out - discovery looks there for the anchors.

@@ -3946,6 +3946,18 @@ class OpenItemsTest(unittest.TestCase):
         self.assertEqual((self.numbers()[2], len(self.w.calls("track"))), ("2026-12-18", 1))
         self.assertIn("(3 days left)", self.w.daily(15))
 
+    def test_a_to_do_settled_in_a_refused_note_is_settled_by_the_next_run(self):
+        w = self.w
+        self.answer(9, item(what="send Kim the log"))
+        sent = [fact("m2", "you sent the log")]
+        w.reply("track", track(sent, "- sent", open_items=[item(what="send Kim the log", id="1", done=True)]))
+        with refusing("Issues/"):
+            w.run(10, "--refresh", ISS)
+        self.assertEqual(self.open(), ["1 user send Kim the log"])
+        w.run(11)
+        self.assertEqual((self.open(), self.numbers()[0]), ([], ""))
+        self.assertNotIn("SMMU", w.daily(11).split("## What changed")[0])
+
     def test_a_date_others_missed_makes_nothing_of_the_user_late(self):
         self.answer(9, item(what="write the report"), item("other", "Kim sends the log", "2026-12-08"))
         self.assertIn("1. write the report — [[SMMU]]\n", self.w.daily(9))
