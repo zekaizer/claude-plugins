@@ -847,9 +847,11 @@ class Runner:
                 messages = [*known.get(key, {}).get("messages", []), message]
             if key in known and (not ts or ts <= known[key]["ts"]):
                 continue
-            due = parse_date(r.get("due", ""))
+            due, old = parse_date(r.get("due", "")), known.get(key, {})
+            # A reminder may leave the date out. What follows an answered request is a new one.
+            kept = "" if old.get("done") else old.get("due", "")
             known[key] = {"unit": unit, "messages": messages, "ts": ts or self.now.isoformat(), "title": title, "impact": r.get("impact", ""),
-                           "favored": r.get("favored") is True, "due": due.isoformat() if due else "", "days": [], "done": False}
+                           "favored": r.get("favored") is True, "due": due.isoformat() if due else kept, "days": [], "done": False}
         oldest = (self.now - timedelta(days=60)).isoformat()
         today = self.today.isoformat()
         self.state.data["requests"] = {u: r for u, r in known.items() if r["ts"] >= oldest or not r["done"] and r["due"] >= today}

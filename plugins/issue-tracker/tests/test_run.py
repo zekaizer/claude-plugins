@@ -750,6 +750,39 @@ class DiscoveryTest(unittest.TestCase):
             w.run(day)
         self.assertIn("1. Kim asks for a review (due today)\n", w.daily(15))
 
+    def test_a_reminder_without_a_date_keeps_the_deadline(self):
+        reminded = "2026-12-10T10:00:00+09:00"
+        for due, last in ({}, 16), ({"due": ""}, 16), ({"due": "soon"}, 16), ({"due": "2026-12-17"}, 17):
+            with self.subTest(**due):
+                w = World()
+                w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", due="2026-12-16"), NO_DISCOVERY, NO_DISCOVERY,
+                        self.asked(reminded, "Kim reminds you of the review", **due), NO_DISCOVERY)
+                shown = {}
+                for day in (8, 9, 10, 11, 14, 15, 16, 17, 18):
+                    w.run(day)
+                    if "Kim reminds" in w.daily(day):
+                        shown[day] = w.daily(day)
+                self.assertEqual(sorted(shown), [11, 14, 15, last])
+                self.assertIn("1. Kim reminds you of the review (due today)\n", shown[last])
+
+    def test_a_new_request_does_not_take_the_deadline_of_an_answered_one(self):
+        w = self.w
+        w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", due="2026-12-15"), {**NO_DISCOVERY, "settled_requests": ["mail:u1"]},
+                self.asked("2026-12-09T10:00:00+09:00", "Kim asks for the log"))
+        for day in (8, 9, 10):
+            w.run(day)
+        self.assertIn("1. Kim asks for the log\n", w.daily(10))
+
+    def test_a_request_remembered_by_an_earlier_version_can_be_repeated(self):
+        w = self.w
+        w.run(8)
+        state = w.state()
+        state["requests"] = {"mail:u1": "2026-12-07T10:00:00+09:00"}
+        (w.home / "state.json").write_text(json.dumps(state))
+        w.reply("discover", self.asked())
+        self.assertEqual(w.run(9), 0, w.out)
+        self.assertIn("1. Kim asks for a review\n", w.daily(9))
+
     def test_answered_request_goes(self):
         w = self.w
         w.reply("discover", self.asked(), {**NO_DISCOVERY, "settled_requests": ["mail:u1"]}, NO_DISCOVERY)
