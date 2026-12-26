@@ -2,7 +2,7 @@
 
 Tracks issues across your message sources and writes a daily note to your vault before work.
 
-Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note that holds what to do today and what changed, nothing else. Both are ranked by what matters for your work: your part in it, what is at stake, and how close the deadline is. What ranks lower is named in a folded callout (Obsidian shows it closed), so the note stays short and nothing disappears silently. Where an issue stands is in its own note. You only have to read: it creates, groups and closes issues without asking, and what you correct stays corrected. It is built for one person.
+Each morning a scheduled runner asks Claude to read what changed in your mail, chat or tickets, then updates one note per issue and one daily note that holds what to do today and what changed, nothing else. Both are ranked by what matters for your work: your part in it, what is at stake, and how close the deadline is. What ranks lower gets one line each in a folded callout (Obsidian shows it closed), so the note stays short and nothing disappears silently. Where an issue stands is in its own note. You only have to read: it creates, groups and closes issues without asking, and what you correct stays corrected. It is built for one person.
 
 ## Requirements
 

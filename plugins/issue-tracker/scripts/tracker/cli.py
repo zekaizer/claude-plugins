@@ -24,10 +24,26 @@ EXIT_REFUSED = 3  # a patch was refused; 2 stays for config errors
 _DAYS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
 
 
+def vault_dir(cfg):
+    """The user's vault folder. Raises ValueError when it is not there - one made in its place would swallow the notes."""
+    root = Path(cfg["vault"]["path"]).expanduser()
+    if not root.is_absolute():
+        raise ValueError(f"vault.path must start with / or ~: {root}")
+    if not root.is_dir():
+        raise ValueError(f"vault.path is not a folder: {root}")
+    return root
+
+
+def config_error(home, e):
+    print(f"config: {e}\nrun /issue-tracker:setup or fix {home / 'config.toml'}", file=sys.stderr)
+    return 2
+
+
 def make_vault(cfg, home, claude):
+    """Raises ValueError when the configured vault folder is not there."""
     v = cfg["vault"]
     if v["mode"] == "dir":
-        return DirVault(Path(v["path"]).expanduser() / v["tracker_dir"])
+        return DirVault(vault_dir(cfg) / v["tracker_dir"])
     guide = home / v["guide"]
     return AgentVault(claude, cfg, guide.read_text(encoding="utf-8") if guide.is_file() else "")
 
@@ -49,8 +65,7 @@ def with_runner(home, a, dry_run, body, lock=True):
     try:
         cfg = config.load(home / "config.toml")
     except (OSError, ValueError) as e:
-        print(f"config: {e}\nrun /issue-tracker:setup or fix {home / 'config.toml'}", file=sys.stderr)
-        return 2
+        return config_error(home, e)
     tz = ZoneInfo(cfg["timezone"])
     now = datetime.fromisoformat(a.now) if a.now else datetime.now(tz)
     now = (now if now.tzinfo else now.replace(tzinfo=tz)).astimezone(tz).replace(microsecond=0)
@@ -63,7 +78,12 @@ def with_runner(home, a, dry_run, body, lock=True):
                 print("another run is in progress", file=sys.stderr)
                 return 75
         claude = Claude(cfg, home, log, home / "log" / f"{now:%Y-%m-%d}.calls.jsonl")
-        runner = Runner(cfg, home, make_vault(cfg, home, claude), claude, State(home / "state.json"), now, log, dry_run)
+        try:
+            vault = make_vault(cfg, home, claude)
+        except ValueError as e:
+            log(f"{a.cmd} failed: {e}")
+            return config_error(home, e)
+        runner = Runner(cfg, home, vault, claude, State(home / "state.json"), now, log, dry_run)
         try:
             return body(runner, now)
         except VaultError as e:
@@ -202,7 +222,10 @@ def cmd_probe(home, a):
     claude = Claude(cfg, home, lambda m: None)
     try:
         if a.target == "vault":
-            vault = make_vault(cfg, home, claude)
+            try:
+                vault = make_vault(cfg, home, claude)
+            except ValueError as e:
+                return config_error(home, e)
             path = "Daily/.probe.md"
             text = f"---\nprobe: {now.isoformat()}\n---\nissue-tracker probe 한글 ✓\n"
             vault.write(path, text)
@@ -251,8 +274,10 @@ def cmd_doctor(home, a):
         same = installed.read_text() == (PKG / "__init__.py").read_text()
         report(same, "installed runner matches the plugin version", "run /issue-tracker:setup to update the runner")
     if cfg["vault"]["mode"] == "dir":
-        root = Path(cfg["vault"]["path"]).expanduser()
-        report(root.is_dir(), f"vault directory {root}", "set vault.path to your vault folder")
+        try:
+            report(True, f"vault directory {vault_dir(cfg)}")
+        except ValueError as e:
+            report(False, str(e), "set vault.path to your vault folder, or make the folder available")
     else:
         report((home / cfg["vault"]["guide"]).is_file(), f"vault guide {cfg['vault']['guide']}", "write the guide or rerun setup")
     report(bool(cfg["providers"]), f"{len(cfg['providers'])} provider(s) configured", "add a [[providers]] entry or rerun setup")

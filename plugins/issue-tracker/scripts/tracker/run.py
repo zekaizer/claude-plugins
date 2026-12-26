@@ -11,23 +11,28 @@ from urllib.parse import quote
 from . import __version__, daily, schemas
 from .agent import AgentError
 from .config import DAYS, STATUSES
-from .notes import Note, sanitize_block, sanitize_line
+from .notes import REF_RE, Note, salvage, sanitize_block, sanitize_line
 from .state import State, parse_decisions, windows
-from .vault import VaultError
+from .vault import DirVault, VaultError
 
 _ID_RE = re.compile(r"iss-\d{8}-\d{2}")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣_.@:+=,;~$%&/-]+")
 # No quotes, brackets, parentheses, spaces, `|` or `^`: the URL must stay inert inside a markdown link.
 _URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#@!$&*+,;=%-]+")
+_STEM_BYTES = 230  # a file name holds 255 bytes, and an issue id, ".md" and ".tmp" may follow the stem
 _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add", "anchors_remove")
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
+_UNREAD_RUNS = 3  # runs in a row an issue may stay partly unread before the daily note says so
+_LATE_DAYS = 7  # a promised date that passed longer ago is old news, as on the first run of this version
+_UNREAD_AGAIN = 5  # runs until it says so again: a week of working days
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
+_UNREADABLE = "it cannot be read as UTF-8 text"
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
-_MAX_REQUESTS = 10
-_REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request
-_FRONT_KEYS = (
-    "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
-    "role", "impact", "favored", "blocked_since", "waiting_on_me", "waiting_on_others", "due", "next_due",
+_MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
+_REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request, besides the last one before its deadline
+_FRONT_KEYS = (  # in the order of the note: what the reader opens it for, the lists, the runner's own
+    "title", "status", "closed", "due", "next_due", "role", "impact", "favored", "waiting_on_me", "waiting_on_others", "blocked_since",
+    "exit_criteria", "anchors", "threads", "rejected", "last_event", "opened", "id", "origin",
 )
 
 
@@ -69,6 +74,14 @@ def _is_anchor(ref):
     return isinstance(ref, str) and 0 < len(ref) <= 40 and sanitize_line(ref) == ref
 
 
+def _bare_id(message_id, units):
+    """The provider's own id of a message in one of these units: agents may put the unit in front (`mail:43#131`), even twice, or the provider (`mail:131`)."""
+    while front := next((f"{u}#" for u in units if message_id.startswith(f"{u}#")), ""):
+        message_id = message_id[len(front):]
+    provider, _, rest = message_id.partition(":")
+    return rest if "#" not in rest and any(u.startswith(f"{provider}:") for u in units) else message_id
+
+
 def parse_date(value):
     """A date from user-editable frontmatter, or None - a hand-edited value must not abort the run."""
     try:
@@ -78,8 +91,10 @@ def parse_date(value):
 
 
 def file_stem(title):
-    stem = re.sub(r'[\\/:*?"<>|#^\[\]]', " ", title)
-    return " ".join(stem.split())[:80].strip(" .") or "issue"
+    """The title as a file name legal on every system; `<` and `>` become their full-width forms, so a comparison stays one."""
+    stem = re.sub(r'[\\/:*?"|#^\[\]]', " ", title.translate(str.maketrans("<>", "＜＞")))
+    stem = " ".join(stem.split())[:80].encode()[:_STEM_BYTES].decode(errors="ignore")
+    return stem.strip(" .") or "issue"
 
 
 class Runner:
@@ -89,23 +104,28 @@ class Runner:
         self.L, self.lim = cfg["labels"], cfg["limits"]
         self.providers = {p["name"]: p for p in cfg["providers"]}
         self.issues = {}
+        self.skipped = []  # notes this run cannot use, as far as they can be read; never written. One without an id is no issue of its own
         self.dailies = {}
         self.instructions = ""
         self.ops = []  # everything worth a line in the log
         self.problems = []  # the part of it the daily note tells the user, in their language
         self.fresh = {}
         self.targets = set()
+        self.moved = set()  # units that brought news in this run, rooms left out: there only the agent knows which matter moved
         self.track_all = False
+        self.unsearched = set()  # sources discovery did not read to the end: nobody knows which of their threads moved
         self.plan = []
         self.registered = set()
         self.migrating = []
-        self.unsettled = set()
+        self.unsettled = set()  # issues whose old baseline stays, so the next run still sees the user's edit
         self.settled = []
         self.edited = None  # (path, before, after) of the user's patch
 
     def problem(self, detail, key, *args):
         self.ops.append(detail)
-        self.problems.append(self.L[key].format(*args))
+        line = self.L[key].format(*args)
+        if line not in self.problems:
+            self.problems.append(line)
 
     # ---- vault helpers
 
@@ -119,13 +139,17 @@ class Runner:
         return self.cfg["vault"].get("note_frontmatter", "").strip("\n").replace("{now}", stamp)
 
     def save(self, issue):
-        """Write the issue note if the runner changed it. Returns False when the vault refused the write."""
+        """Write the issue note if the runner changed it. Returns False when the vault refused the write or the note is no longer the one read."""
         if issue.note.render() == issue.original:
             self._remember(issue)
             return True
+        if not self._take_memo(issue):
+            self.ops.append(f"{issue.stem}: changed, moved or deleted during the run, so it was not written; the next run reads it again")
+            return False
         key = self.cfg["vault"]["modified_key"]
         if key:
             issue.note.set(key, self.now.strftime(self.cfg["vault"]["modified_format"]))
+        issue.note.tidy(_FRONT_KEYS)
         text = issue.note.render()
         try:
             self.put(issue.path, text)
@@ -134,6 +158,33 @@ class Runner:
             return False
         issue.original = text
         self._remember(issue)
+        return True
+
+    def _take_memo(self, issue):
+        """Take over a memo the user wrote since the note was read. Returns False when anything else changed.
+
+        A vault agent is not asked - a read there costs a model call.
+        """
+        if self.dry_run or not isinstance(self.vault, DirVault):
+            return True
+        text = self.vault.read([issue.path]).get(issue.path, "")
+        if text == issue.original:
+            return True
+        try:
+            now, read = Note(text), Note(issue.original)
+        except ValueError:
+            return False
+        memo = now.section(self.L["memo"])
+        if issue.note.section(self.L["memo"]) != read.section(self.L["memo"]):
+            return False
+        for note in (now, read):
+            note.set_section(self.L["memo"], "")
+            if self.cfg["vault"]["modified_key"]:  # an editor may stamp it along with the memo
+                note.set(self.cfg["vault"]["modified_key"], "")
+        if now.render() != read.render():
+            return False
+        issue.note.set_section(self.L["memo"], memo)
+        self.unsettled.add(issue.id)
         return True
 
     def set_status(self, issue, status, why=""):
@@ -148,7 +199,9 @@ class Runner:
     def close(self, issue, why):
         self.set_status(issue, "closed", why)
         issue.note.set("closed", self.today.isoformat())
-        self.state.issue(issue.id)["close_pending"] = True
+        rec = self.state.issue(issue.id)
+        rec["close_pending"] = True
+        rec.pop("quiet", None)
 
     def reopen(self, issue, why=""):
         self.set_status(issue, "active", why)
@@ -162,13 +215,24 @@ class Runner:
 
     # ---- step 1: read the vault, apply what the user did
 
-    def load(self):
+    def note_paths(self):
+        """Every note in the tracker folder. Raises VaultError when there is none though issues are known: an unmounted vault leaves an empty folder."""
         paths = self.vault.list()
+        if self.state.data["issues"] and not paths:
+            raise VaultError("the tracker folder holds no note, though earlier runs left issues there. Is the vault mounted, or its server available? "
+                             f"If the notes are gone for good, remove {self.state.path} to start over")
+        return paths
+
+    def load(self):
+        paths = self.note_paths()
         issue_paths = [p for p in paths if p.startswith("Issues/")]
         daily_paths = sorted(p for p in paths if p.startswith("Daily/"))[-14:]
         extra = [p for p in (self.L["instructions"], self.L["guide_note"]) if p in paths]
         texts = self.vault.read(issue_paths + daily_paths + extra)
-        self.guide_note = texts.get(self.L["guide_note"]) if self.L["guide_note"] in paths else None
+        for path in daily_paths + extra:
+            if path not in texts:
+                self._name_skipped(path, _UNREADABLE)
+        self.guide_note = texts.get(self.L["guide_note"], "") if self.L["guide_note"] in paths else None
         cap = self.lim["instructions_max_chars"]
         self.instructions = texts.get(self.L["instructions"], "")
         if len(self.instructions) > cap:
@@ -176,34 +240,94 @@ class Runner:
             self.problem(f"{self.L['instructions']}: truncated to {cap} chars", "n_instructions", cap, self.L["instructions"])
         self.dailies = {p: texts[p] for p in daily_paths if p in texts}
         self.taken_stems = {PurePosixPath(p).stem for p in issue_paths}
-        self.taken_ids = {m for t in texts.values() for m in re.findall(r"^id:\s*[\"']?(iss-\d{8}-\d{2})", t, re.M)}
+        # The news of an issue whose note is gone is still on record under its id.
+        self.taken_ids = set(self.state.data["issues"]) | {m for t in texts.values() for m in re.findall(r"^id:\s*[\"']?(iss-\d{8}-\d{2})", t, re.M)}
+        unknown = False
         for path in issue_paths:
             if path in texts:
                 self._index(path, texts[path])
+            else:
+                scraps = self.vault.read_garbled(path)
+                unknown |= not scraps
+                issue = Issue(path, salvage(scraps), "")
+                if "\ufffd" in issue.note.get("title"):
+                    issue.note.set("title", issue.stem)
+                self._skip(issue, _UNREADABLE)
+        self._hold(unknown)
         for issue in list(self.issues.values()):
             if issue.status == "candidate":
                 self._settle_candidate(issue)
+            before = self.state.issue(issue.id).get("status")
             self._user_status_change(issue)
             self._user_edits(issue)
+            self._catch_up(issue, before)
 
     def _index(self, path, text):
         try:
             issue = Issue(path, Note(text), text)
         except ValueError as e:
-            self.problem(f"{path}: skipped, {e}", "n_skipped", path)
+            self._skip(Issue(path, salvage(text), text), e)
             return
         note = issue.note
         if not note.get("status"):
             note.set("status", "active")
         if note.get("status").lower() not in STATUSES:
-            self.problem(f"{path}: skipped, unknown status {note.get('status')!r}", "n_skipped", path)
+            self._skip(issue, f"unknown status {note.get('status')!r}")
             return
         if not note.get("id"):
             self._register(issue)
         if issue.id in self.issues:
-            self.problem(f"{path}: skipped, duplicate id {issue.id}", "n_skipped", path)
+            self._skip(issue, f"duplicate id {issue.id}")
             return
         self.issues[issue.id] = issue
+
+    def _name_skipped(self, path, why):
+        self.problem(f"{path}: skipped, {why}", "n_skipped", path)
+
+    def _skip(self, issue, why):
+        self._name_skipped(issue.path, why)
+        self.skipped.append(issue)
+
+    def _hold(self, unknown):
+        """Let skipped notes keep what they hold, so that the same matter gets no second issue, and have each read again once it is mended.
+
+        unknown: one of them could not even be opened, so it may be any issue the state knows and no note stands for.
+        """
+        if unknown:
+            ids = {i.id for i in self._all()}
+            self.skipped += [Issue("", Note(f"---\nid: {iid}\n---\n"), "") for iid in self.state.data["issues"] if iid not in ids]
+        for issue in self.skipped:
+            note = issue.note
+            if issue.id in self.issues:
+                note.set("id", "")
+            if not issue.id:
+                continue
+            rec = self.state.issue(issue.id)
+            seen, left = rec.get("seen", {}), rec.get("put_off", {})
+            note.set("status", rec.get("status", "active"))
+            for key in ("threads", "anchors"):
+                note.set_list(key, list(dict.fromkeys(note.get_list(key) + seen.get(key, []) + left.get(key, []))))
+            rec["force"] = True
+
+    def _all(self):
+        return [*self.issues.values(), *self.skipped]
+
+    def _put_off(self, issue_id, why, threads=()):
+        """Keep what discovery found about an issue whose note is skipped: _catch_up applies it, _remember forgets it."""
+        left = self.state.issue(issue_id).setdefault("put_off", {"why": "", "threads": []})
+        left["why"] = why or left["why"]
+        left["threads"] = list(dict.fromkeys([*left["threads"], *threads]))
+
+    def _catch_up(self, issue, before):
+        """Apply what was put off while the note was skipped. before: its status then - an issue the user closed since stays closed."""
+        left = self.state.issue(issue.id).get("put_off")
+        if not left or issue.status not in ("active", *_RESTING):
+            return
+        if issue.status in _RESTING and issue.status == before:
+            self.reopen(issue, left["why"])
+        for unit in left["threads"]:
+            if self._free(unit) and self._linkable(issue, unit):
+                self.link(issue, unit)
 
     def _next_id(self):
         prefix = f"iss-{self.today:%Y%m%d}-"
@@ -224,12 +348,6 @@ class Runner:
         self.registered.add(note.get("id"))
 
     def _fill(self, note):
-        for key in _FRONT_KEYS:
-            if not note.has(key):
-                note.set(key, "0" if key.startswith("waiting") else "")
-        for key in ("anchors", "threads", "rejected"):
-            if not note.has(key):
-                note.set_list(key, [])
         for name in ("state", "timeline", "memo"):
             if not note.has_section(self.L[name]):
                 note.set_section(self.L[name], "", before=self.L["memo"])
@@ -254,6 +372,7 @@ class Runner:
         prev = rec.get("status")
         if prev and prev != status:
             self.log_event(issue, "reopened" if status == "active" else status)
+            rec.pop("quiet", None)
             if status == "active":
                 rec["resumed"] = self.today.isoformat()
                 rec["keep_open"] = prev == "closed"
@@ -302,22 +421,33 @@ class Runner:
         cap = self.lim["migrate_cap"]
         for issue in self.migrating[:cap]:
             self.state.issue(issue.id)["edited"] = True
-        self.unsettled = {i.id for i in self.migrating[cap:]}
+        self.unsettled |= {i.id for i in self.migrating[cap:]}
 
     def _remember(self, issue):
         """Take what is on disk as the baseline for spotting the user's next edit. Call only when disk and note agree."""
+        if issue.status != "closed":
+            self.state.issue(issue.id).pop("quiet", None)  # not before the reopened note is on disk, or a refused write would lose it
+        self.state.issue(issue.id).pop("put_off", None)
         if issue.id not in self.unsettled:
             note = issue.note
             self.state.issue(issue.id)["seen"] = {
                 "fp": self._fingerprint(note), "threads": note.get_list("threads"), "anchors": note.get_list("anchors")}
 
     def remember(self):
-        """A note the vault refused keeps its last baseline and status, so neither side's change is lost or misread."""
+        """A note that was not written keeps its last baseline and status, so neither side's change is lost or misread.
+
+        A status or link it does not have is no news yet: the run that writes it tells it.
+        """
         for issue in self.issues.values():
             if issue.note.render() == issue.original:
                 self._remember(issue)
             elif issue.original:
-                self.state.issue(issue.id)["status"] = Note(issue.original).get("status").lower() or issue.status
+                kept = Note(issue.original)
+                status = kept.get("status").lower() or issue.status
+                self.state.issue(issue.id)["status"] = status
+                undone = self.state.day(self.today).get(issue.id, {}).get("events", [])[-1:] if status != issue.status else []
+                self.state.forget(self.today, issue.id, lambda kind, item: kind == "links" and item not in kept.get_list("threads")
+                                  or kind == "events" and item in undone)
 
     def apply_old_answers(self):
         """Apply what the user ticked or refused while the tracker still asked, then forget the proposals."""
@@ -384,9 +514,7 @@ class Runner:
         note.remove_unit_lines(self.L, unit)
         note.set_list("threads", [u for u in note.get_list("threads") if u != unit])
         self.reject(issue, unit)
-        entry = self.state.day(self.today).get(issue.id, {})
-        entry["lines"] = [l for l in entry.get("lines", []) if f"<!--ref:{unit} " not in l]
-        entry["links"] = [u for u in entry.get("links", []) if u != unit]
+        self.state.forget(self.today, issue.id, lambda kind, item: kind == "links" and item == unit or kind == "lines" and f"<!--ref:{unit} " in item)
         self.state.day(self.today).get("_changes", {}).pop(issue.id, None)  # the sentence may tell of this thread
         rec = self.state.issue(issue.id)
         rec["backfill"] = [u for u in rec.get("backfill", []) if u != unit]
@@ -445,7 +573,7 @@ class Runner:
 
     def describe(self, issue_id=None):
         """Issue rows for the update skill, or one issue in full. Reads only; no agent besides a vault agent is called."""
-        paths = [p for p in self.vault.list() if p.startswith("Issues/")]
+        paths = [p for p in self.note_paths() if p.startswith("Issues/")]
         rows = []
         for path, text in sorted(self.vault.read(paths).items()):
             try:
@@ -525,6 +653,7 @@ class Runner:
         for key, value in fields.items():
             note.set(key, value)
         if "status" in fields:
+            self.state.issue(issue.id).pop("quiet", None)  # the user's "closed" means finished
             self._user_status_change(issue)
         for unit in lists["threads_add"]:
             note.set_list("rejected", [u for u in note.get_list("rejected") if u != unit])
@@ -613,6 +742,8 @@ class Runner:
                 spans[name] = w[0]
         if not spans:
             return
+        known = {i.id: i for i in self._all() if i.id}
+        quiet = [i for i in known.values() if i.status == "closed" and self.state.issue(i.id).get("quiet")]
         args = {
             **self.common_args(), "max_requests": _MAX_REQUESTS,
             "providers": [self._provider_arg(n, *spans[n]) for n in spans],
@@ -622,20 +753,22 @@ class Runner:
                 "rejected": i.note.get_list("rejected"),
                 # Resting issues pile up over the months, so only the open ones carry their state.
                 **({"current_state": i.note.section(self.L["state"]).strip()} if i.status == "active" else {}),
-            } for i in self.issues.values()],
+                **({"quiet": True} if i in quiet else {}),
+            } for i in known.values() if i.path],
             "history_since": (self.now - timedelta(days=self.lim["backfill_days"])).isoformat(),
             "open_requests": [{"id": k, "unit": r.get("unit", k), "title": r["title"]} for k, r in self._open_requests().items()],
         }
         try:
-            out = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(spans))
+            out = self._ask_discovery(args, spans)
         except AgentError as e:
             self.problem(f"discovery failed: {e}", "n_discover")
             self.track_all = True
+            self.unsearched = set(spans)
             return
         if not set(out["covered"]) >= set(spans):
             self.ops.append("discovery: repeated, the first answer did not cover every source")
             try:
-                again = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(spans))
+                again = self._ask_discovery(args, spans)
             except AgentError as e:
                 self.ops.append(f"discovery: the repeat failed: {e}")
             else:
@@ -643,11 +776,12 @@ class Runner:
                     out = again
             if not set(out["covered"]) >= set(spans):
                 self.problem("discovery: the repeat did not cover every source either", "n_partial")
+                self.unsearched = set(spans) - set(out["covered"])
         unreported = self._unreported(out)
         if unreported:
             self.ops.append(f"discovery: asked again for {len(unreported)} threads it judged but did not report")
             try:
-                more = self.claude.call("discover", {**args, "unreported": unreported}, schemas.DISCOVER, self.provider_tools(spans))
+                more = self._ask_discovery({**args, "unreported": unreported}, spans)
             except AgentError as e:
                 self.ops.append(f"discovery: the second ask failed: {e}")
             else:
@@ -656,15 +790,26 @@ class Runner:
         for row in out["active_units"]:
             self.record_title(row["unit"], row.get("title", ""))
             self.targets |= {i.id for i in self.issues.values() if i.status == "active" and row["unit"] in i.note.get_list("threads")}
+        self.moved = {r["unit"] for r in out["active_units"] if r.get("verdict") != "none" and not self._is_room(r["unit"])}
+        back = {row["issue"]: row.get("reason", "") for row in out.get("reopen", [])}
+        for issue in quiet:
+            if self.moved & set(issue.note.get_list("threads")):
+                back.setdefault(issue.id, "")
         changed = {}
-        for row in out.get("reopen", []):
-            issue = self.issues.get(row["issue"])
-            if issue and issue.status in _RESTING:
-                self.reopen(issue, row.get("reason", ""))
+        for iid, reason in back.items():
+            issue = known.get(iid)
+            if issue in self.skipped:
+                self._put_off(iid, reason)
+            elif issue and issue.status in _RESTING:
+                self.reopen(issue, reason)
                 changed[issue.id] = issue
         for hint in out.get("link_hints", []):
-            issue = self.issues.get(hint["issue"])
-            if issue and issue.status == "active" and self._free(hint["unit"]) and self._linkable(issue, hint["unit"]):
+            issue = known.get(hint["issue"])
+            if issue in self.skipped:
+                self._put_off(issue.id, hint.get("reason", ""), [hint["unit"]])
+            elif issue and issue.status in ("active", *_RESTING) and self._free(hint["unit"]) and self._linkable(issue, hint["unit"]):
+                if issue.status in _RESTING:
+                    self.reopen(issue, hint.get("reason", ""))
                 self.link(issue, hint["unit"])
                 changed[issue.id] = issue
         saved = all([self.save(i) for i in changed.values()])
@@ -673,6 +818,15 @@ class Runner:
         for name in out["covered"]:
             if name in spans and saved:
                 self.state.set_last_ok("discover", name, min(spans[name][1], self.fresh[name]))
+
+    def _ask_discovery(self, args, names):
+        """One answer of the discovery agent, with every message named by its bare id."""
+        out = self.claude.call("discover", args, schemas.DISCOVER, self.provider_tools(names))
+        for c in out["new_issues"]:
+            c["messages"] = [_bare_id(m, c["units"]) for m in c.get("messages", [])]
+        for r in out.get("requests", []):
+            r["message_id"] = _bare_id(r.get("message_id", ""), [r["unit"]])
+        return out
 
     @staticmethod
     def _add_unreported(out, more, asked):
@@ -692,11 +846,12 @@ class Runner:
         out["urls"] = out.get("urls", []) + more.get("urls", [])
 
     def _unreported(self, out):
-        """Units discovery judged to matter without saying where they belong."""
-        reported = {h["unit"] for h in out.get("link_hints", [])} | {u for c in out["new_issues"] for u in c["units"]}
+        """Units discovery judged to matter without saying where they belong, or naming an issue that does not exist."""
+        ids = {i.id for i in self._all()}
+        reported = {h["unit"] for h in out.get("link_hints", []) if h["issue"] in ids} | {u for c in out["new_issues"] for u in c["units"]}
         requests = {r["unit"] for r in out.get("requests", [])}
         asked = {r.get("unit", k) for k, r in self.state.data["requests"].items()}
-        held = {u for i in self.issues.values() for u in i.note.get_list("threads") + i.note.get_list("rejected")}
+        held = {u for i in self._all() for u in i.note.get_list("threads") + i.note.get_list("rejected")}
         # An issue that holds a room says nothing about a new matter in it.
         placed = {"new": reported | requests | {u for u in held if not self._is_room(u)}, "known": reported | held | asked,
                   "request": reported | requests | held | asked}
@@ -719,19 +874,19 @@ class Runner:
         return self.valid_unit(unit) and unit not in note.get_list("threads") and unit not in note.get_list("rejected")
 
     def _owners(self):
-        return {u: i for i in self.issues.values() for u in i.note.get_list("threads")}
+        return {u: i for i in [*self.skipped, *self.issues.values()] for u in i.note.get_list("threads")}
 
     def _known(self, units, anchors):
         """The issue a reported one already belongs to: it holds one of the threads, or one of the ticket keys."""
         owner = self._owners()
         held = next((owner[u] for u in units if not self._free(u)), None)
-        return held or next((i for i in self.issues.values() if set(anchors) & set(i.note.get_list("anchors"))
+        return held or next((i for i in self._all() if set(anchors) & set(i.note.get_list("anchors"))
                              and any(self._linkable(i, u) or self._is_room(u) and u in i.note.get_list("threads") for u in units)), None)
 
     def _recorded(self, units, messages):
         """Whether one issue already tells of all these messages of a room: the matter was read again in the overlap."""
         rooms = {u for u in units if self._is_room(u)}
-        refs = [{r.split(" ")[1] for r in i.note.refs(self.L) if r.split(" ")[0] in rooms} for i in self.issues.values()]
+        refs = [{r.split(" ")[1] for r in i.note.refs(self.L) if r.split(" ")[0] in rooms} for i in self._all()]
         return bool(rooms and messages) and any(set(messages) <= ids for ids in refs)
 
     def _new_issues(self, found):
@@ -745,7 +900,11 @@ class Runner:
             if not units or any(k in title.lower() for k in keywords) or self._recorded(units, c.get("messages", [])):
                 continue
             known = self._known(units, anchors)
-            if known and known.status in ("active", *_RESTING):
+            if known in self.skipped:
+                self.ops.append(f"not opened, a skipped note holds its thread or ticket key: {title}")
+                if known.id:
+                    self._put_off(known.id, title, units)
+            elif known and known.status in ("active", *_RESTING):
                 if known.status in _RESTING:
                     self.reopen(known, title)
                 for u in units:
@@ -765,48 +924,78 @@ class Runner:
                 else:
                     saved = False
             elif not any(r["unit"] == units[0] and (not r.get("room") or r["title"] == title) for r in day.get("_untracked", [])):
-                day.setdefault("_untracked", []).append({"unit": units[0], "title": title, "room": self._is_room(units[0])})
+                self.state.log_untracked(self.today, {"unit": units[0], "title": title, "room": self._is_room(units[0])})
         return saved
 
     def _requests(self, found, settled):
         """Take in requests to the user that are no issue. A known one counts as new only with a newer message.
 
-        A thread holds one request, under the unit; a room holds several, each under the unit and the message that asked first.
+        `messages` are the ones asking for it. Only a room adds them up - a later request in a thread may want something else.
         """
         known = self.state.data["requests"]
         for key in settled:
             if key in known:
                 known[key]["done"] = True
-        for r in found[:_MAX_REQUESTS]:
-            unit, title = r["unit"], sanitize_line(r["title"])
+        rows = []
+        for r in found:
             try:
                 ts = self.parse_ts(r["ts"]).isoformat()
             except ValueError:
                 ts = ""
-            if not title or not self.valid_unit(unit):
-                continue
-            key, room = unit, {}
-            if self._is_room(unit):
-                message = r.get("message_id") or ts
-                key = r["id"] if r.get("id") in known else f"{unit}#{message}"
-                room = {"unit": unit, "messages": [*known.get(key, {}).get("messages", []), message]}
+            if sanitize_line(r["title"]) and self.valid_unit(r["unit"]):
+                rows.append((r, ts, r.get("message_id") or ts))
+        for key, (r, ts, message) in zip(self._request_keys([(r["unit"], r.get("id"), m) for r, _, m in rows]), rows):
             if key in known and (not ts or ts <= known[key]["ts"]):
                 continue
-            due = parse_date(r.get("due", ""))
-            known[key] = {**room, "ts": ts or self.now.isoformat(), "title": title, "impact": r.get("impact", ""),
-                           "favored": r.get("favored") is True, "due": due.isoformat() if due else "", "days": [], "done": False}
+            unit, title = r["unit"], sanitize_line(r["title"])
+            messages = [*known.get(key, {}).get("messages", []), message] if self._is_room(unit) else [message]
+            due, old = parse_date(r.get("due", "")), known.get(key, {})
+            # A reminder may leave the date out. What follows an answered request is a new one.
+            kept = "" if old.get("done") else old.get("due", "")
+            known[key] = {"unit": unit, "messages": messages, "ts": ts or self.now.isoformat(), "title": title, "impact": r.get("impact", ""),
+                           "favored": r.get("favored") is True, "due": due.isoformat() if due else kept, "days": [], "done": False}
         oldest = (self.now - timedelta(days=60)).isoformat()
-        self.state.data["requests"] = {u: r for u, r in known.items() if r["ts"] >= oldest}
+        today = self.today.isoformat()
+        self.state.data["requests"] = {u: r for u, r in known.items() if r["ts"] >= oldest or not r["done"] and r["due"] >= today}
+
+    def _request_keys(self, asked):
+        """One key for each (unit, id, message) of an answer: that of the known request it repeats, else a new one.
+
+        Where neither message nor id tells, the only open request of a thread is the one asked again; in a room, or among several, nobody can tell.
+        """
+        known, keys = self.state.data["requests"], [""] * len(asked)
+
+        def left(unit):
+            return [k for k, r in known.items() if r.get("unit", k) == unit and k not in keys]
+        for n, (unit, _, message) in enumerate(asked):
+            keys[n] = next((k for k in left(unit) if message in known[k].get("messages", [])), "")
+        for n, (unit, rid, _) in enumerate(asked):
+            # An agent may name the request of another unit, or give the id of a thread's first request to all of them.
+            if not keys[n] and rid in known and known[rid].get("unit", rid) == unit and (self._is_room(unit) or rid not in keys):
+                keys[n] = rid
+        for n, (unit, _, message) in enumerate(asked):
+            if not keys[n]:
+                waiting = [k for k in left(unit) if not known[k]["done"]]
+                key = f"{unit}#{message}" if self._is_room(unit) or len(waiting) > 1 else next(iter(waiting), unit)
+                if key in keys:
+                    key = f"{unit}#{message}"
+                while key in keys:
+                    key += "+"
+                keys[n] = key
+        return keys
 
     def _open_requests(self):
-        """Requests still due a place in the note: unanswered and shown in fewer than _REQUEST_NOTES notes."""
+        """Unanswered requests this note or a later one may show. Discovery watches them all, or an answered one would return."""
         today = self.today.isoformat()
         return {u: r for u, r in self.state.data["requests"].items()
-                if not r["done"] and (today in r["days"] or len(r["days"]) < _REQUEST_NOTES)}
+                if not r["done"] and (today in r["days"] or len(r["days"]) < _REQUEST_NOTES or r["due"] >= today)}
 
     def show_requests(self):
+        """Put into today's note what was shown in fewer than _REQUEST_NOTES notes, or falls due before the next one."""
+        today, last = self.today.isoformat(), (self.today + timedelta(days=self.days_covered() - 1)).isoformat()
         for r in self._open_requests().values():
-            r["days"] = sorted({*r["days"], self.today.isoformat()})
+            if len(r["days"]) < _REQUEST_NOTES or today <= r["due"] <= last:
+                r["days"] = sorted({*r["days"], today})
 
     # ---- step 4: tracking
 
@@ -834,6 +1023,8 @@ class Runner:
         if not rounds and (rec.get("backfill") or rec.get("force") or rec.get("edited")):
             spans = {n: [(f - timedelta(hours=self.lim["overlap_hours"]), self.now)] for n, f in self.fresh.items()}
             rounds = 1 if spans else 0
+        if rounds:
+            rec["unread"] = rec.get("unread", 0) + 1
         done = {}
         for i in range(rounds):
             part = {n: w[i] for n, w in spans.items() if len(w) > i}
@@ -869,23 +1060,36 @@ class Runner:
             if not self.save(issue):
                 rec["force"] = True
                 return
-            for name in out["covered"]:
-                if name in part:
+            # A source without a thread of this issue counts as read even if the agent leaves it out - discovery looks there for the anchors.
+            held = {u.split(":", 1)[0] for u in note.get_list("threads") + sent} & set(self.providers)
+            covered = set(out["covered"]) | {n for n in part if held and n not in held and "list_active" in self.providers[n]["capabilities"]}
+            for name in part:
+                if name in covered:
                     self.state.set_last_ok(issue.id, name, min(part[name][1], self.fresh[name]))
-            if not set(out["covered"]) >= set(part):
+            if not covered >= set(part):
                 rec["force"] = True
+                late, detail = rec["unread"] - _UNREAD_RUNS, f"{issue.stem}: not read to the end in {rec['unread']} runs in a row"
+                if late >= 0 and late % _UNREAD_AGAIN == 0:
+                    self.problem(detail, "n_unread", f"[[{issue.stem}]]")
+                elif late > 0:
+                    self.ops.append(detail)
                 return
             rec["backfill"] = [u for u in rec.get("backfill", []) if u not in sent]
+            self._checkpoint()  # the note holds this window's news, and what is in the note is not logged again
         if rounds:
-            rec.pop("force", None)
-            rec.pop("edited", None)
+            for key in ("force", "edited", "unread"):
+                rec.pop(key, None)
         # Only the newest window may close: an older one can call an issue finished that came back later.
-        if done.get("met") and not rec.get("keep_open"):
+        if done.get("met") and not rec.get("keep_open") and issue.note.get("waiting_on_me") in ("", "0"):
             self.close(issue, done.get("reason", ""))
-            self.save(issue)
+            if not self.save(issue):
+                rec["force"] = True
+                return
+            for key in daily.spoken_for(self.L, [issue], self.state.data["requests"]):
+                self.state.data["requests"][key]["done"] = True  # else it returns, as only an active issue speaks for it
 
     def apply_track(self, issue, out):
-        note = issue.note
+        note, rec = issue.note, self.state.issue(issue.id)
         self.record_urls(out.get("urls", []))
         for l in out.get("links", []):
             self.record_title(l["unit"], l.get("title", ""))
@@ -895,12 +1099,12 @@ class Runner:
         threads = set(note.get_list("threads"))
         items, dates = [], []
         for f in out["facts"]:
-            mid = f["message_id"]
+            mid = _bare_id(f["message_id"], [f["unit"]])
             if f["unit"] not in threads or not _TOKEN_RE.fullmatch(mid) or "--" in mid or "~~" in mid or f["kind"] not in schemas.KINDS:
                 self.ops.append(f"{issue.stem}: dropped a fact from an unlinked unit or with a malformed id")
                 continue
             try:
-                day = self.parse_ts(f["ts"]).date().isoformat()
+                time = self.parse_ts(f["ts"]).isoformat()
             except ValueError:
                 self.ops.append(f"{issue.stem}: dropped a fact with an unreadable time")
                 continue
@@ -909,32 +1113,43 @@ class Runner:
                 continue
             ref = f"{f['unit']} {mid} {f['kind']}"
             shown = f"- {text}{self._link(f['unit'], mid)}"
-            items.append((day, f"{shown} <!--ref:{ref}-->", ref))
-            dates.append(day)
+            items.append((time, f"{shown} <!--ref:{ref}-->", ref))
+            dates.append(time[:10])
         note.drop_kind_tags(self.L)
         before = note.refs(self.L)
-        if note.add_timeline(self.L, items):
-            for day, line, ref in items:
+        read = bool(rec["last_ok"] or before)  # a first tracking that did not finish leaves facts but no last_ok
+        # A fact in the log is told from there: the run that read it could not write the note.
+        logged = {r: daily.fact_time(l) for d in self.state.data["days"].values() for l in d.get(issue.id, {}).get("lines", []) for r in REF_RE.findall(l)}
+        before |= set(logged)
+        if note.add_timeline(self.L, items, logged):
+            for time, line, ref in items:
                 if ref not in before:
-                    self.state.log_change(self.today, issue.id, "lines", f"{day} {line}")
+                    self.state.log_change(self.today, issue.id, "lines", f"{time[:10]} {line} {time}")
             note.set("last_event", max([d.isoformat() for d in [parse_date(note.get("last_event"))] if d] + dates))
         state_text = sanitize_block(out["current_state"])
+        restated = state_text not in ("", note.section(self.L["state"]).strip())
         if state_text:
             note.set_section(self.L["state"], state_text)
+        # An answer that brings neither facts nor a new state changes none of these four, unless the user edited the issue or it was never read before.
+        owed = out if out["facts"] or restated or rec.get("edited") or not read else {}
+        owing = note.get("waiting_on_me") not in ("", "0")
         for key in ("waiting_on_me", "waiting_on_others"):
-            value = out.get(key, 0)
-            note.set(key, max(0, value) if isinstance(value, int) else 0)
-        if out.get("blocked"):
+            if isinstance(owed.get(key), int):
+                note.set(key, max(0, owed[key]))
+        if owing and note.get("waiting_on_me") in ("", "0"):
+            self.state.day(self.today).get("_acts", {}).pop(issue.id, None)  # settled, and the summary may not run again today
+        if owed.get("blocked"):
             if not note.get("blocked_since"):
                 note.set("blocked_since", self.today.isoformat())
-        else:
+        elif "blocked" in owed:
             note.set("blocked_since", "")
         was = note.get("impact")
         self.judge(issue, out)
         if was and was != note.get("impact"):
             self.state.log_change(self.today, issue.id, "was", was)
-        due = parse_date(out.get("next_due", ""))
-        note.set("next_due", due.isoformat() if due else "")
+        due = parse_date(owed.get("next_due"))
+        if due or owed.get("next_due") == "":  # what is no date says nothing, so the recorded one stays
+            note.set("next_due", due.isoformat() if due else "")
         for a in out.get("anchors", []):
             self.add_anchor(issue, sanitize_line(a["anchor"]))
 
@@ -1004,19 +1219,44 @@ class Runner:
 
     # ---- step 5: runner judgments, summary, daily note
 
-    def close_idle(self):
-        """Close what has been quiet for limits.close_idle_days, counted from the last event or from when it was opened or resumed.
+    def tell_late(self):
+        """Tell once that a date others promised the user has passed. Nothing about the issue changes.
 
-        One the user still owes an answer on stays open: silence there means it was forgotten, not finished.
+        Only in a full run: what a refresh logs is told a second time by the next morning's note.
+        Before close_idle, which may close the issue on the very day after the date.
+        An issue whose note could not be written is left to the next run, which reads the same messages again.
         """
         for issue in self.issues.values():
-            note = issue.note
-            dates = [parse_date(v) for v in (note.get("last_event"), note.get("opened"), self.state.issue(issue.id).get("resumed", ""))]
-            if issue.status != "active" or not any(dates) or self._due_ahead(note) or note.get("waiting_on_me") not in ("", "0"):
+            note, rec, days = issue.note, self.state.issue(issue.id), daily.due_in(issue.note, self.today)
+            if issue.status != "active" or note.get("waiting_on_others") in ("", "0") or note.get("waiting_on_me") not in ("", "0"):
                 continue
-            quiet = (self.today - max(d for d in dates if d)).days
+            if days is None or not -_LATE_DAYS <= days < 0 or note.render() != issue.original:
+                continue
+            due = (self.today + timedelta(days=days)).isoformat()
+            if due > rec.get("late", ""):  # an agent that goes back to an earlier date brings no news
+                rec["late"] = due
+                self.log_event(issue, "late", due)
+
+    def close_idle(self):
+        """Close what has been quiet for limits.close_idle_days.
+
+        One the user still owes an answer on stays open: silence there means it was forgotten, not finished.
+        So does one this run could not read: its tracking did not finish, or a source of its threads (any, if it has none) was down or not searched to the end.
+        So does one whose thread moved in this run: the next window reads those messages again and would reopen it.
+        """
+        down = set(self.providers) - set(self.fresh) | self.unsearched
+        for issue in self.issues.values():
+            note, rec = issue.note, self.state.issue(issue.id)
+            quiet = daily.quiet_days(note, rec.get("resumed", ""), self.today)
+            if issue.status != "active" or quiet is None or self._due_ahead(note) or note.get("waiting_on_me") not in ("", "0"):
+                continue
+            threads = set(note.get_list("threads"))
+            sources = {u.split(":", 1)[0] for u in threads} & set(self.providers) or set(self.providers)
+            if rec.get("force") or self.moved & threads or down & sources:
+                continue
             if quiet >= self.lim["close_idle_days"]:
                 self.close(issue, self.L["idle"].format(days=quiet))
+                rec["quiet"] = True  # not finished: any news reopens it
                 self.save(issue)
 
     def summarize(self):
@@ -1027,16 +1267,18 @@ class Runner:
             kind = line.rsplit("-->", 1)[0].rsplit(" ", 1)[-1]
             return f"[{kind}] " + _SOURCE_LINK_RE.sub("", line[13:].split(" <!--ref:")[0])
         issues, changed = {}, {}
-        headliners = {i.id for i in daily.headliners(self.issues.values(), day, self.today)[0]}
+        headliners = {i.id for i in daily.headliners(self.L, self.issues.values(), self.state, self.today, self.lim["close_idle_days"])}
         for i in sorted(self.issues.values(), key=lambda i: i.id):
             entry = day.get(i.id, {}) if i.id in headliners else {}
-            news = [daily.event(self.L, e) for e in entry.get("events", [])] + [told(l) for l in sorted(entry.get("lines", []))]
+            news = [daily.event(self.L, e) for e in entry.get("events", [])] + [told(l) for l in sorted(entry.get("lines", []), key=daily.fact_time)]
             if entry.get("lines"):
                 changed[i.id] = len(entry["lines"])
             if i.status == "active" or i.status == "closed" and i.id in changed:
                 due = daily.due_in(i.note, self.today)
+                counted = i.note.get("waiting_on_me") or "0"
+                owed = i.status == "active" and daily.is_owed(i.note, self.today)
                 issues[i.id] = {
-                    "id": i.id, "title": i.note.get("title"), "status": i.status, "waiting_on_me": i.note.get("waiting_on_me") or "0",
+                    "id": i.id, "title": i.note.get("title"), "status": i.status, "waiting_on_me": "1" if owed and counted == "0" else counted,
                     "due_in_days": "" if due is None else str(due), "exit_criteria": i.note.get("exit_criteria"),
                     "current_state": i.note.section(self.L["state"]).strip(), "changes_today": news,
                 }
@@ -1125,7 +1367,8 @@ class Runner:
         self.ops.append(f"{len(self.claude.calls)} agent calls, {sum(c[1] for c in self.claude.calls):.0f}s total" + "".join(f"; {t} {s:.0f}s" for t, s, _ in slow))
         for o in self.ops:
             self.log(o)
-        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, self.problems, self.unit_md, self.days_covered())
+        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, self.problems, self.unit_md,
+                           self.lim["close_idle_days"], self.days_covered())
         old = self.dailies.get(path, "")
         key = self.cfg["vault"]["modified_key"]
         new_front = self.front() or (key and f"{key}:")
@@ -1145,6 +1388,8 @@ class Runner:
 
         edit is (issue id, patch) from the update skill, applied right after loading so a refused patch writes nothing.
         """
+        if refresh is None:
+            self.state.carry(self.today)
         self.load()
         if edit:
             self.apply_edit(*edit)
@@ -1161,9 +1406,10 @@ class Runner:
         self.check_providers()
         if self.fresh and refresh is None:
             self.discover()
-            self._checkpoint()
-        if refresh is None:
-            self.show_requests()
+        # Discovery names a thread once, so a target stays on record until it has been tracked to the end.
+        for iid in self.targets:
+            self.state.issue(iid)["force"] = True
+        self._checkpoint()
         if self.fresh:
             for issue in self.track_targets(refresh, exclusive=edit is not None):
                 try:
@@ -1174,14 +1420,23 @@ class Runner:
                     self.state.issue(issue.id)["force"] = True
                 self._checkpoint()
         if refresh is None:
+            self.tell_late()
             self.close_idle()
+            self._checkpoint()  # why an issue was closed stands only in the state
         self.close_pending()
+        self.remember()
         if refresh is None:
             self.summarize()
-        self.remember()
         self._checkpoint()
         self.write_guide_note()
+        if refresh is None:
+            self.show_requests()  # the state is not saved between this and the note: only a note that was written counts as shown
         self.write_daily()
+        # The user reads the note of a scheduled day; a refresh or a run on another day leaves its news to the next one.
+        days = self.cfg["schedule"]["days"]
+        if refresh is None and (not days or DAYS[self.today.weekday()] in days):
+            held = {i.id for i in self.skipped}  # the note could not tell the news of these
+            self.state.data["untold"] = [r for r in self.state.data["untold"] if r[1][0] in held]
         self.state.prune_days(30)
         self._checkpoint()
 

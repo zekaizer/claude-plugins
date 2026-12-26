@@ -27,7 +27,7 @@ A JSON object with any of these keys:
 | `anchors_add` / `anchors_remove` | list of keys | Ticket keys or change numbers whose mentions should be followed. A removed key is not added again |
 
 - A deadline the user states goes in `set.due`. It is the user's own and wins over `next_due`, which the tracker keeps finding in messages. Add a memo line too when the user says where the deadline came from.
-- Closing (`status: closed`) writes a closing summary and stops tracking.
+- Closing (`status: closed`) writes a closing summary and stops tracking. New work on the issue reopens it; only `dropped` keeps it away for good.
 - Dates are absolute. Turn "next Tuesday" into a date.
 - Put in only what the user's words say. Ask one short question when they allow two different patches; otherwise do not ask.
 
@@ -47,7 +47,7 @@ A paused or closed issue is written but not re-tracked; the output says so.
 
 | Exit code | Meaning |
 |---|---|
-| 1 | A write to the vault failed. Show the error, say whether the printed state is the saved one, and suggest `/issue-tracker:doctor` |
+| 1 | The vault could not be read or written. Show the error, say whether the printed state is the saved one, and suggest `/issue-tracker:doctor` |
 | 2 | A configuration or usage problem. Read the message, and suggest `/issue-tracker:doctor` if it names the config |
 | 3 | The patch was refused and nothing was written. The message says why, for example a thread already linked to another issue. Fix the patch and run again |
 | 75 | A scheduled run holds the lock. Say so and offer to try again in a few minutes |

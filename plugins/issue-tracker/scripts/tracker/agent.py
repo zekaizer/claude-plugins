@@ -49,7 +49,8 @@ class Claude:
         """Append the call to the trace file - the only record of why a note changed."""
         if self.trace:
             slim = json.loads(json.dumps(args), object_hook=lambda d: {k: v for k, v in d.items() if k != "guide"})
-            with open(self.trace, "a", encoding="utf-8") as f:
+            # Half an emoji in an answer is written as the JSON escape it came as.
+            with open(self.trace, "a", encoding="utf-8", errors="backslashreplace") as f:
                 f.write(json.dumps({"task": task, "args": slim, "result": result}, ensure_ascii=False) + "\n")
 
     def command(self, schema, tools):

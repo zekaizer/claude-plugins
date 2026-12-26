@@ -37,7 +37,7 @@ def parse_decisions(text):
 class State:
     def __init__(self, path):
         self.path = path
-        self.data = {"format": 1, "issues": {}, "discover": {}, "proposals": {}, "days": {}, "requests": {}, "urls": {}, "titles": {}}
+        self.data = {"format": 1, "issues": {}, "discover": {}, "proposals": {}, "days": {}, "untold": [], "requests": {}, "urls": {}, "titles": {}}
         if path.exists():
             self.data.update(json.loads(path.read_text(encoding="utf-8")))
         # Versions that showed a request once stored only its time.
@@ -63,9 +63,36 @@ class State:
     def day(self, day):
         return self.data["days"].setdefault(day.isoformat(), {})
 
+    def _log(self, day, keys, item):
+        """Add to the day, from which its note is built, and to the untold: [day, keys, item] rows, oldest first."""
+        self._slot(day, keys).append(item)
+        self.data["untold"].append([day.isoformat(), keys, item])
+
+    def _slot(self, day, keys):
+        at = self.day(day)
+        for key in keys[:-1]:
+            at = at.setdefault(key, {})
+        return at.setdefault(keys[-1], [])
+
     def log_change(self, day, issue_id, kind, item):
         """Accumulate what changed today so a same-day rerun rebuilds the daily note without losing content."""
-        self.day(day).setdefault(issue_id, {}).setdefault(kind, []).append(item)
+        self._log(day, [issue_id, kind], item)
+
+    def log_untracked(self, day, row):
+        self._log(day, ["_untracked"], row)
+
+    def carry(self, day):
+        """Move untold news of earlier days into this day, ahead of its own."""
+        for row in reversed([r for r in self.data["untold"] if r[0] != day.isoformat()]):
+            self._slot(day, row[1]).insert(0, row[2])
+            row[0] = day.isoformat()
+
+    def forget(self, day, issue_id, drop):
+        """Take back an issue's news from this day and from the untold; drop(kind, item) picks it."""
+        entry = self.day(day).get(issue_id, {})
+        for kind, items in entry.items():
+            entry[kind] = [i for i in items if not drop(kind, i)]
+        self.data["untold"] = [r for r in self.data["untold"] if r[1][0] != issue_id or not drop(r[1][1], r[2])]
 
     def prune_days(self, keep):
         for k in sorted(self.data["days"])[:-keep]:
