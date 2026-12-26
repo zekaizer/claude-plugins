@@ -12,6 +12,7 @@ from unittest import mock
 from tracker import __version__
 from tracker.cli import main
 from tracker.config import LABELS
+from tracker.run import Runner
 from tracker.vault import DirVault, VaultError
 
 FAKE = str(Path(__file__).parent / "fake" / "claude")
@@ -1884,6 +1885,105 @@ class FallbackRunTest(unittest.TestCase):
         self.assertIn("model opus -> sonnet for the rest of this run", w.out)
         self.assertNotIn("sonnet", w.daily(9))
         self.assertIn("model opus -> sonnet", (w.home / "log" / "2026-12-09.log").read_text())
+
+
+class UntoldNewsTest(unittest.TestCase):
+    """News stays untold until a full run has written its note on a scheduled day. The 9th is a Wednesday, the 12th a Saturday."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+        self.w.run(9)
+        self.w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]}, NO_DISCOVERY)
+        self.w.reply("track", track([fact("m5", "vendor confirms", "decision")]), track())
+
+    def changed(self, day):
+        return self.w.daily(day).split("## What changed\n")[1].split("\n## ")[0].strip()
+
+    def test_news_of_a_run_that_died_before_its_note_is_told_by_the_next(self):
+        w = self.w
+        with mock.patch.object(Runner, "write_daily", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            w.run(10)
+        w.run(11)
+        self.assertEqual(self.changed(11), "- [[SMMU]]\n  - vendor confirms ([source](https://mail.example/t/t1#m=m5))")
+        self.assertEqual(w.calls("summary")[-1]["args"]["issues"][0]["changes_today"], ["[decision] vendor confirms"])
+        w.run(14)
+        self.assertEqual(self.changed(14), "None")
+
+    def test_news_of_a_note_that_could_not_be_written_is_told_by_the_next(self):
+        w = self.w
+        with refusing("Daily/"):
+            self.assertEqual(w.run(10), 1)
+        w.run(11)
+        self.assertIn("vendor confirms", self.changed(11))
+
+    def test_news_told_in_the_morning_is_not_told_again(self):
+        w = self.w
+        w.run(10)
+        self.assertIn("vendor confirms", self.changed(10))
+        w.run(11)
+        self.assertEqual(self.changed(11), "None")
+
+    def test_news_read_by_a_refresh_is_shown_at_once_and_told_the_next_morning(self):
+        w = self.w
+        w.reply("discover", NO_DISCOVERY)
+        w.run(10)
+        w.run(10, "--refresh", ISS, hour=17)
+        self.assertIn("vendor confirms", self.changed(10))
+        w.run(11)
+        self.assertIn("vendor confirms", self.changed(11))
+        w.run(14)
+        self.assertEqual(self.changed(14), "None")
+
+    def test_news_of_a_weekend_run_is_told_on_monday(self):
+        w = self.w
+        w.run(12)
+        w.run(12, hour=9)
+        self.assertEqual(self.changed(12).count("vendor confirms"), 1)
+        w.run(14)
+        w.run(14, hour=9)
+        self.assertEqual(self.changed(14).count("vendor confirms"), 1)
+        w.run(15)
+        self.assertEqual(self.changed(15), "None")
+
+    def test_every_day_counts_when_no_day_is_scheduled(self):
+        w = self.w
+        with open(w.home / "config.toml", "a") as f:
+            f.write("[schedule]\ndays = []\n")
+        w.run(10)
+        w.run(11)
+        self.assertEqual(self.changed(11), "None")
+
+    def test_untold_events_and_links_come_before_those_of_the_day(self):
+        w = self.w
+        w.reply("track", track([fact("m5", "vendor confirms")], links=[{"unit": "mail:t2", "via": "anchor", "title": "Resume fault"}],
+                               close={"met": True, "reason": "fix merged"}), track())
+        w.run(12)
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: closed", "status: active"))
+        w.run(14)
+        self.assertIn("- [[SMMU]] (reopened)", self.changed(14))
+        self.assertIn("Linked: Resume fault", self.changed(14))
+
+    def test_names_over_the_daily_cap_are_told_too(self):
+        w = self.w
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": t, "units": [f"mail:{t}"], "role": "owner", "impact": "fault"} for t in ("one", "two")]},
+                NO_DISCOVERY)
+        w.run(12)
+        w.run(14)
+        self.assertIn("(new)", self.changed(14))
+        self.assertEqual(self.changed(14).count("Seen but not tracked: two"), 1)
+        w.run(15)
+        self.assertEqual(self.changed(15), "None")
+
+    def test_a_thread_detached_before_its_news_was_told_takes_it_along(self):
+        w = self.w
+        w.reply("track", track([fact("m5", "kept"), fact("m7", "wrong", unit="mail:t3")], links=[{"unit": "mail:t3", "via": "anchor"}]), track())
+        w.run(12)
+        self.assertEqual(w.cli("edit", ISS, stdin=json.dumps({"threads_remove": ["mail:t3"]}), day=13), 0, w.err)
+        w.run(14)
+        self.assertIn("kept", self.changed(14))
+        self.assertNotIn("wrong", self.changed(14))
+        self.assertNotIn("Linked", self.changed(14))
 
 
 class GuideNoteTest(unittest.TestCase):

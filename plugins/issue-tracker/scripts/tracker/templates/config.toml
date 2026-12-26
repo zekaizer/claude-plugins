@@ -23,7 +23,7 @@ modified_format = "%Y-%m-%d %H:%M"
 note_frontmatter = ""           # extra frontmatter for new notes; {now} expands to the current time
 
 [schedule]
-days = ["mon", "tue", "wed", "thu", "fri"]
+days = ["mon", "tue", "wed", "thu", "fri"]  # what a run on another day finds is told again in the note of the next of these
 time = "06:30"
 
 [limits]

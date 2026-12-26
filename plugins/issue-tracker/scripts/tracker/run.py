@@ -384,9 +384,7 @@ class Runner:
         note.remove_unit_lines(self.L, unit)
         note.set_list("threads", [u for u in note.get_list("threads") if u != unit])
         self.reject(issue, unit)
-        entry = self.state.day(self.today).get(issue.id, {})
-        entry["lines"] = [l for l in entry.get("lines", []) if f"<!--ref:{unit} " not in l]
-        entry["links"] = [u for u in entry.get("links", []) if u != unit]
+        self.state.forget(self.today, issue.id, lambda kind, item: kind == "links" and item == unit or kind == "lines" and f"<!--ref:{unit} " in item)
         self.state.day(self.today).get("_changes", {}).pop(issue.id, None)  # the sentence may tell of this thread
         rec = self.state.issue(issue.id)
         rec["backfill"] = [u for u in rec.get("backfill", []) if u != unit]
@@ -765,7 +763,7 @@ class Runner:
                 else:
                     saved = False
             elif not any(r["unit"] == units[0] and (not r.get("room") or r["title"] == title) for r in day.get("_untracked", [])):
-                day.setdefault("_untracked", []).append({"unit": units[0], "title": title, "room": self._is_room(units[0])})
+                self.state.log_untracked(self.today, {"unit": units[0], "title": title, "room": self._is_room(units[0])})
         return saved
 
     def _requests(self, found, settled):
@@ -1150,6 +1148,8 @@ class Runner:
 
         edit is (issue id, patch) from the update skill, applied right after loading so a refused patch writes nothing.
         """
+        if refresh is None:
+            self.state.carry(self.today)
         self.load()
         if edit:
             self.apply_edit(*edit)
@@ -1187,6 +1187,10 @@ class Runner:
         self._checkpoint()
         self.write_guide_note()
         self.write_daily()
+        # The user reads the note of a scheduled day; a refresh or a run on another day leaves its news to the next one.
+        days = self.cfg["schedule"]["days"]
+        if refresh is None and (not days or DAYS[self.today.weekday()] in days):
+            self.state.data["untold"] = []
         self.state.prune_days(30)
         self._checkpoint()
 

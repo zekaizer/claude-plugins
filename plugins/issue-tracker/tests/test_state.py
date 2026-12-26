@@ -55,6 +55,24 @@ class StateTest(unittest.TestCase):
         self.assertIsNone(r.last_ok("iss-1", "jira"))
         self.assertEqual(r.day(date(2026, 12, 9))["iss-1"]["lines"], ["- x"])
 
+    def test_untold_news_moves_ahead_of_the_days_own_once(self):
+        s, ninth, tenth = State(self.path), date(2026, 12, 9), date(2026, 12, 10)
+        for day, item in ((ninth, "a"), (ninth, "b"), (tenth, "c")):
+            s.log_change(day, "iss-1", "lines", item)
+        s.log_untracked(ninth, {"unit": "mail:t9"})
+        s.save()
+        r = State(self.path)
+        r.carry(tenth)
+        r.carry(tenth)
+        self.assertEqual(r.day(tenth), {"iss-1": {"lines": ["a", "b", "c"]}, "_untracked": [{"unit": "mail:t9"}]})
+        self.assertEqual(r.day(ninth)["iss-1"]["lines"], ["a", "b"])
+
+    def test_state_of_earlier_versions_has_nothing_untold(self):
+        self.path.write_text('{"format": 1, "days": {"2026-12-09": {"iss-1": {"lines": ["a"]}, "_untracked": []}}}')
+        s = State(self.path)
+        s.carry(date(2026, 12, 10))
+        self.assertEqual(s.day(date(2026, 12, 10)), {})
+
 
 if __name__ == "__main__":
     unittest.main()
