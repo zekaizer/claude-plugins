@@ -2400,6 +2400,21 @@ class RoomTest(unittest.TestCase):
         self.assertTrue(w.calls("discover")[2]["args"]["issues"][0].get("quiet"))
         self.assertIn("`quiet`", w.calls("discover")[2]["prompt"])
 
+    def test_a_matter_named_as_not_tracked_on_saturday_and_tracked_on_monday_is_told_once(self):
+        w = self.w
+        cfg = w.home / "config.toml"
+        cfg.write_text(cfg.read_text().replace("new_issue_cap = 5", "new_issue_cap = 1"))
+        # An old issue of the same name is another matter.
+        w.write("Issues/Fan.md", "---\nid: iss-20261101-01\ntitle: Fan noise\nstatus: closed\nthreads:\n  - mail:r1\n---\n\n## Memo\n")
+        w.reply("discover", self.found(self.issue("Crash", "m1"), self.issue("USB drop", "m2"), self.issue("Fan noise", "m3")),
+                self.found(self.issue("USB drop", "m4")), NO_DISCOVERY)
+        w.run(12)
+        self.assertIn("Seen but not tracked: USB drop, Fan noise\n", w.daily(12))
+        for hour in (6, 9):
+            w.run(14, hour=hour)
+            self.assertIn("[[USB drop]] (new)", w.daily(14))
+            self.assertIn("Seen but not tracked: Fan noise\n", w.daily(14))
+
     def test_a_ticket_key_still_tells_that_a_matter_is_known(self):
         w = self.w
         w.reply("discover", self.found(self.issue("Crash", "m1", anchors=["APP-7"])), self.found(self.issue("App crashes", "m5", anchors=["APP-7"])))

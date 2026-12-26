@@ -276,7 +276,11 @@ def build(L, today, issues, state, problems, unit_md, idle_days, days_covered=1)
             grouped.append(_entry(i, [], linked_text))
     rest += grouped
     count = len(rest)
-    untracked = [unit_md(r["unit"], r["title"]) for r in day.get("_untracked", []) if r.get("room") or r["unit"] not in linked]
+    # What was named before and has become an issue since is told by that issue. A room holds many matters, so there the title tells which.
+    opened = {(u, i.note.get("title")) for i in issues if any(e["kind"] == "new" for e in day.get(i.id, {}).get("events", []))
+              for u in i.note.get_list("threads")}
+    untracked = [unit_md(r["unit"], r["title"]) for r in day.get("_untracked", [])
+                 if ((r["unit"], r["title"]) not in opened if r.get("room") else r["unit"] not in linked)]
     if untracked:
         rest.append(f"{L['untracked']}: {', '.join(untracked)}")
     if changed and not changes and not rest:
