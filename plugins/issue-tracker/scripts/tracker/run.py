@@ -1470,13 +1470,14 @@ class Runner:
             if issue.status != "active" or note.get("waiting_on_others") in ("", "0") or note.get("waiting_on_me") not in ("", "0"):
                 continue
             own = parse_date(note.get("due"))
-            dates = [own] if own else [parse_date(i["due"]) for i in rec.get("open", [])]
-            passed = [d.isoformat() for d in dates if d and 0 < (self.today - d).days <= _LATE_DAYS]
+            dates = [(own, "")] if own else [(parse_date(i["due"]), i["what"]) for i in rec.get("open", [])]
+            passed = [(d.isoformat(), what.rstrip(".")) for d, what in dates if d and 0 < (self.today - d).days <= _LATE_DAYS]
             if not passed or note.render() != issue.original:
                 continue
-            if max(passed) > rec.get("late", ""):  # an agent that goes back to an earlier date brings no news
-                rec["late"] = max(passed)
-                self.log_event(issue, "late", max(passed))
+            day, what = max(passed)
+            if day > rec.get("late", ""):  # an agent that goes back to an earlier date brings no news
+                rec["late"] = day
+                self.log_event(issue, "late", f"{what} ({day})" if what else day)
 
     def close_idle(self):
         """Close what has been quiet for limits.close_idle_days.

@@ -4110,7 +4110,7 @@ class OpenItemsTest(unittest.TestCase):
     def test_a_passed_promise_of_others_is_told_though_a_later_one_is_ahead(self):
         self.answer(9, item("other", "Kim sends a patch", "2026-12-10"), item("other", "Lee signs", "2026-12-18"))
         self.w.run(11)
-        self.assertIn("- [[SMMU]] (promised date passed): 2026-12-10\n", self.w.daily(11))
+        self.assertIn("- [[SMMU]] (promised date passed): Kim sends a patch (2026-12-10)\n", self.w.daily(11))
         self.assertEqual(self.numbers()[2], "2026-12-18")
         self.w.run(14)
         self.assertNotIn("promised date passed", self.w.daily(14))
