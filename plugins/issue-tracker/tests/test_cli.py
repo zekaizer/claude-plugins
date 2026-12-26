@@ -50,6 +50,11 @@ class CliTest(unittest.TestCase):
         self.assertIn("/data/issue_tracker.py --home /data run", units["issue-tracker.service"])
         self.assertIn('Environment="PATH=', units["issue-tracker.service"])
 
+    def test_the_service_is_started_again_when_a_run_fails_but_not_for_ever(self):
+        unit, service = unit_files(Path("/data"), DEFAULTS)["issue-tracker.service"].split("[Service]")
+        self.assertIn("\nStartLimitBurst=4\nStartLimitIntervalSec=43200\n", unit)
+        self.assertIn("\nRestart=on-failure\nRestartSec=900\n", service)
+
 
 if __name__ == "__main__":
     unittest.main()

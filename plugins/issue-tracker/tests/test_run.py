@@ -1908,7 +1908,7 @@ class ResilienceTest(unittest.TestCase):
     def test_unreachable_provider_is_named_in_plain_words(self):
         w = self.w
         w.reply("check", {"providers": [{"name": "mail", "reachable": False}]})
-        self.assertEqual(w.run(9), 0)
+        w.run(9)
         self.assertIn("## Not completed\n- mail could not be reached, so nothing from it is in this note. Once it answers, the tracker reads on from where it stopped.\n",
                       w.daily(9))
         self.assertIn("mail: unreachable", w.out)
@@ -4366,6 +4366,57 @@ class SilentModelTest(unittest.TestCase):
         w.reply("track", track())
         w.run(3)
         self.assertEqual(len(w.calls("close")), 2)
+
+
+class NothingReadTest(unittest.TestCase):
+    """A run that read no message ends with 69, on which the systemd unit starts it again a little later. The 12th is a Saturday."""
+
+    AGAIN = "- A scheduled run that reads nothing is repeated up to 3 times, 15 minutes apart. If this line is still here after that, run `/issue-tracker:doctor` to see why.\n"
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+        self.w.run(9)
+
+    def test_the_exit_code_and_the_note_say_so(self):
+        down = {"providers": [{"name": "mail", "reachable": False}]}
+        for name, check, discover, answer, code in (
+                ("the check failed", "API500", NO_DISCOVERY, track(), 69), ("no source answers", down, NO_DISCOVERY, track(), 69),
+                ("every reading call failed", CHECK_OK, "API500", "API500", 69), ("discovery alone failed", CHECK_OK, "API500", track(), 0),
+                ("all is well", CHECK_OK, NO_DISCOVERY, track(), 0)):
+            with self.subTest(name):
+                w = self.w
+                for task, reply in (("check", check), ("discover", discover), ("track", answer)):
+                    w.reply(task, reply)
+                self.assertEqual(w.run(10), code)
+                self.assertEqual(self.AGAIN in w.daily(10), code == 69)
+                self.assertEqual(w.run(10, "--refresh"), 0)
+                self.assertNotIn(self.AGAIN, w.daily(10))
+
+    def test_one_source_of_two_is_enough(self):
+        w = self.w
+        with open(w.home / "config.toml", "a") as f:
+            f.write('[[providers]]\nname = "chat"\nguide = "guides/mail.md"\ntools = ["mcp__chat__search"]\n')
+        self.assertEqual(w.run(10), 0)
+        self.assertIn("chat could not be reached", w.daily(10))
+
+    def test_a_config_without_a_source_is_not_tried_again(self):
+        config = self.w.home / "config.toml"
+        config.write_text(config.read_text().split("[[providers]]")[0])
+        self.assertEqual(self.w.run(10), 0)
+
+    def test_the_second_run_of_the_day_keeps_the_news_the_first_one_carried(self):
+        w = self.w
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]})
+        w.reply("track", track([fact("m5", "found on Saturday")]), track([fact("m6", "found on Monday")]), track())
+        w.run(12)
+        w.reply("check", "API500", "API500", CHECK_OK)
+        self.assertEqual((w.run(14), w.run(14, hour=7)), (69, 0))
+        for text in ("found on Saturday", "found on Monday"):
+            self.assertEqual(w.daily(14).split("## What changed\n")[1].count(text), 1)
+        self.assertNotIn("## Not completed", w.daily(14))
+        w.run(15)
+        self.assertNotIn("found on", w.daily(15).split("## What changed\n")[1])
 
 
 class ProbeTest(unittest.TestCase):

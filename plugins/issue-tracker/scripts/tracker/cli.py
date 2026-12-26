@@ -22,6 +22,7 @@ from .vault import AgentVault, DirVault, VaultError
 PKG = Path(__file__).parent
 UNIT = "issue-tracker"
 EXIT_REFUSED = 3  # a patch was refused; 2 stays for config errors
+EXIT_UNREAD = 69  # a full run read no message; its note is written, and systemd starts it again
 _DAYS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
 
 
@@ -114,7 +115,7 @@ def cmd_run(home, a):
             print(json.dumps({"would_write": runner.plan, "ops": runner.ops}, ensure_ascii=False, indent=1))
         else:
             report_run(runner, now)
-        return 0
+        return EXIT_UNREAD if a.refresh is None and runner.read_nothing() else 0
     return with_runner(home, a, a.dry_run, body, start=f"run start refresh={a.refresh} dry_run={a.dry_run}")
 
 
@@ -174,10 +175,14 @@ def cmd_install(home, a):
 
 
 def unit_files(home, cfg):
-    """systemd units. PATH is captured now - a user service does not see the login shell's PATH, where claude lives."""
+    """systemd units. PATH is captured now - a user service does not see the login shell's PATH, where claude lives.
+
+    The start limit is what ends the restarts. Its interval outlasts four slow runs and is over before the next morning.
+    """
     days = ",".join(_DAYS[d] for d in cfg["schedule"]["days"])
     service = (
-        "[Unit]\nDescription=Issue tracker daily run\n\n[Service]\nType=oneshot\n"
+        f"[Unit]\nDescription=Issue tracker daily run\nStartLimitBurst={config.RETRIES + 1}\nStartLimitIntervalSec=43200\n\n"
+        f"[Service]\nType=oneshot\nRestart=on-failure\nRestartSec={config.RETRY_MIN * 60}\n"
         f'Environment="PATH={os.environ.get("PATH", "")}"\n'
         f"ExecStart={sys.executable} {home / 'issue_tracker.py'} --home {home} run\n"
     )

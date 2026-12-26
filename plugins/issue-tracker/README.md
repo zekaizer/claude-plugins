@@ -6,7 +6,7 @@ Each morning a scheduled runner asks Claude to read what changed in your mail, c
 
 ## Requirements
 
-- Linux or WSL2 with systemd user services
+- Linux or WSL2 with systemd user services (systemd 244 or newer)
 - Python 3.11 or newer (standard library only)
 - Claude Code CLI on `PATH`
 - A Markdown vault, and at least one message source reachable from Claude Code as an MCP server, a CLI or a skill
@@ -20,6 +20,8 @@ Each morning a scheduled runner asks Claude to read what changed in your mail, c
 ```
 
 `setup` asks where your vault is, which message sources to read, and what you care about, then tests each piece with the same flags a scheduled run uses and installs a systemd timer.
+
+A scheduled run that fails or can read no message is started again up to three times, 15 minutes apart. The daily note written meanwhile says so, and the next one replaces it.
 
 ## Updating
 

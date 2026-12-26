@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from . import __version__, daily, schemas
 from .agent import AgentError
-from .config import DAYS, STATUSES
+from .config import DAYS, RETRIES, RETRY_MIN, STATUSES
 from .notes import REF_RE, Note, salvage, sanitize_block, sanitize_line
 from .state import State, parse_decisions, windows
 from .vault import DirVault, VaultError
@@ -803,6 +803,11 @@ class Runner:
                 self.problem(f"{name}: nothing has come in since {alive:%Y-%m-%d %H:%M}", "n_stale", name, f"{alive:%Y-%m-%d %H:%M}")
             self.fresh[name] = fresh
 
+    def read_nothing(self):
+        """Whether this run read no source at all: none answered, or every call that reads messages failed."""
+        errors = [e for task, _, e in self.claude.calls if task in ("discover", "track")]
+        return bool(self.providers) and (not self.fresh or bool(errors) and all(errors))
+
     def valid_unit(self, unit):
         return (
             bool(_TOKEN_RE.fullmatch(unit)) and unit.split(":", 1)[0] in self.providers
@@ -1571,6 +1576,8 @@ class Runner:
         self.write_guide_note()
         if refresh is None:
             self.show_requests()  # the state is not saved between this and the note: only a note that was written counts as shown
+            if self.read_nothing():
+                self.problem("no message was read", "n_retry", RETRY_MIN, RETRIES)
         self.write_daily()
         # The user reads the note of a scheduled day; a refresh or a run on another day leaves its news to the next one.
         days = self.cfg["schedule"]["days"]

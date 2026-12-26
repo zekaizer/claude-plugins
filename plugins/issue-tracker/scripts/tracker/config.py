@@ -3,6 +3,8 @@ import tomllib
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+RETRIES, RETRY_MIN = 3, 15  # how often and how far apart systemd starts a failed run again; the daily note names both
+
 DEFAULTS = {
     "language": "ko",
     "timezone": "Asia/Seoul",
@@ -34,6 +36,7 @@ LABELS = {
         "style": 'Call the user "나", never "사용자" and never by account name or address. End every sentence in the plain style (-다), including what the user has to do ("김도윤에게 로그를 보낸다").',
         "n_no_providers": "읽을 메시지 출처가 없습니다. `/issue-tracker:setup`으로 추가하세요.",
         "n_check": "메시지 출처를 확인하지 못해 새 소식을 읽지 못했습니다. 다음 실행에서 이어서 읽습니다.",
+        "n_retry": "소식을 하나도 읽지 못한 예약 실행은 {}분 간격으로 {}번까지 다시 합니다. 그 뒤에도 이 줄이 남아 있으면 `/issue-tracker:doctor`로 원인을 확인하세요.",
         "n_unreachable": "{}에 연결하지 못해 이 노트에 그쪽 소식이 없습니다. 다시 연결되면 빠진 부분부터 읽습니다.",
         "n_stale": "{}에 {} 이후로 들어온 것이 없습니다. 수집이 멈췄다면 빠진 소식이 있을 수 있습니다.",
         "n_discover": "새 이슈를 찾는 작업이 실패했습니다. 새로 생긴 일이 이 노트에 없을 수 있고, 다음 실행에서 다시 찾습니다.",
@@ -65,6 +68,7 @@ LABELS = {
         "style": 'Call the user "you", never "the user" and never by account name or address. Tell what the user has to do as an instruction ("Send Kim the log").',
         "n_no_providers": "There is no message source to read. Add one with `/issue-tracker:setup`.",
         "n_check": "The message sources could not be checked, so no news was read. The next run reads on from where the last one stopped.",
+        "n_retry": "A scheduled run that reads nothing is repeated up to {1} times, {0} minutes apart. If this line is still here after that, run `/issue-tracker:doctor` to see why.",
         "n_unreachable": "{} could not be reached, so nothing from it is in this note. Once it answers, the tracker reads on from where it stopped.",
         "n_stale": "Nothing has come in from {} since {}. If its ingestion has stopped, news may be missing.",
         "n_discover": "The search for new issues failed. Something new may be missing from this note; the next run looks again.",
