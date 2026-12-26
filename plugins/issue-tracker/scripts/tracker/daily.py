@@ -8,6 +8,7 @@ _MAX_FACTS = 3
 _ROLE = {"owner": 2, "decider": 2, "asked": 2, "affected": 1, "informed": 0}
 _IMPACT = {"schedule": 3, "fault": 3, "blocking": 2, "direction": 2, "progress": 1, "chore": 0}
 _UNJUDGED = 1  # notes from versions that did not ask for role and impact
+_ASKS = ("request", "question", "commitment")
 
 
 def _day(value):
@@ -175,8 +176,10 @@ def build(L, today, issues, state, problems, unit_md, days_covered=1):
     day = state.day(today)
     linked = {u for i in issues for u in i.note.get_list("threads")}
 
-    requests = {u: r for u, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"]
-                and ("unit" in r or u not in linked)}  # only a request from a room names its unit, and a room is never one issue's alone
+    # Only an active issue that cites the message as asked or promised speaks for a request; holding its thread is not enough.
+    spoken = {tuple(ref.split(" ")[:2]) for i in issues if i.status == "active" for ref in i.note.refs(L) if ref.endswith(_ASKS)}
+    requests = {k: r for k, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"]
+                and not spoken & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
     acts, more, chores, acted = _actions(L, issues, day, today, requests, state.data["urls"])
 
     told, named = headliners(issues, day, today)

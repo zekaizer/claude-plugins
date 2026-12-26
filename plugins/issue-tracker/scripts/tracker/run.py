@@ -772,6 +772,7 @@ class Runner:
         """Take in requests to the user that are no issue. A known one counts as new only with a newer message.
 
         A thread holds one request, under the unit; a room holds several, each under the unit and the message that asked first.
+        `messages` are the ones asking for it. Only a room adds them up - a later request in a thread may want something else.
         """
         known = self.state.data["requests"]
         for key in settled:
@@ -785,15 +786,15 @@ class Runner:
                 ts = ""
             if not title or not self.valid_unit(unit):
                 continue
-            key, room = unit, {}
+            message = r.get("message_id") or ts
+            key, messages = unit, [message]
             if self._is_room(unit):
-                message = r.get("message_id") or ts
                 key = r["id"] if r.get("id") in known else f"{unit}#{message}"
-                room = {"unit": unit, "messages": [*known.get(key, {}).get("messages", []), message]}
+                messages = [*known.get(key, {}).get("messages", []), message]
             if key in known and (not ts or ts <= known[key]["ts"]):
                 continue
             due = parse_date(r.get("due", ""))
-            known[key] = {**room, "ts": ts or self.now.isoformat(), "title": title, "impact": r.get("impact", ""),
+            known[key] = {"unit": unit, "messages": messages, "ts": ts or self.now.isoformat(), "title": title, "impact": r.get("impact", ""),
                            "favored": r.get("favored") is True, "due": due.isoformat() if due else "", "days": [], "done": False}
         oldest = (self.now - timedelta(days=60)).isoformat()
         today = self.today.isoformat()

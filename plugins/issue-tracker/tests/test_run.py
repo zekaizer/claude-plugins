@@ -591,6 +591,68 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(w.run(9), 0, w.out)
         self.assertNotIn("Kim asks", w.daily(9))
 
+    def linked(self, kind, message="m9", status="active"):
+        """Discovery finds a request in message m9 of mail:u1; the same day tracking links the thread and cites `message`."""
+        w = World()
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("discover", self.asked(message_id="m9"), NO_DISCOVERY)
+        w.reply("track", track([fact(message, unit="mail:u1", kind=kind)], links=[{"unit": "mail:u1", "via": "anchor"}]), track())
+        w.run(9)
+        if status != "active":
+            w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", f"status: {status}"))
+            w.run(10)
+        self.assertIn("  - mail:u1", w.note("Issues/SMMU.md"))
+        return w.daily(9 if status == "active" else 10)
+
+    def test_request_is_left_to_an_issue_only_when_the_issue_tells_of_it(self):
+        for kind in ("request", "question", "commitment"):
+            self.assertNotIn("Kim asks", self.linked(kind), kind)
+        for kind in ("status", "decision", "blocker"):
+            self.assertIn("1. Kim asks for a review\n", self.linked(kind), kind)
+        self.assertIn("1. Kim asks for a review\n", self.linked("request", message="m1"))
+
+    def test_an_issue_that_is_not_active_hides_no_request(self):
+        for status in ("closed", "expired", "paused", "dropped"):
+            self.assertIn("1. Kim asks for a review\n", self.linked("request", status=status), status)
+
+    def test_a_later_request_in_a_thread_is_not_hidden_by_the_one_the_issue_tells_of(self):
+        w = self.w
+        w.issue(extra="threads:\n  - mail:u1\n")
+        w.reply("discover", self.asked(message_id="m1"), self.asked("2026-12-09T10:00:00+09:00", "Kim asks for the log", message_id="m5"))
+        w.reply("track", track([fact("m1", unit="mail:u1", kind="request")]), track())
+        w.run(9)
+        self.assertNotIn("Kim asks", w.daily(9))
+        w.run(10)
+        self.assertIn("1. Kim asks for the log\n", w.daily(10))
+
+    def test_a_mail_request_that_grew_into_an_issue_goes(self):
+        for messages, shown in ((["m9", "m12"], False), (["m12"], True)):
+            with self.subTest(messages=messages):
+                w = World()
+                w.reply("discover", self.asked(message_id="m9"),
+                        {**NO_DISCOVERY, "new_issues": [{"title": "Build broken", "units": ["mail:u1"], "messages": messages}]}, NO_DISCOVERY)
+                w.run(9)
+                w.run(10)
+                self.assertIn("[[Build broken]]", w.daily(10))
+                self.assertEqual("Kim asks" in w.daily(10), shown)
+                w.write("Issues/Build broken.md", w.note("Issues/Build broken.md").replace("status: active", "status: closed"))
+                w.run(11)
+                self.assertEqual("Kim asks" in w.daily(11), shown)
+
+    def test_a_request_stored_without_its_message_stays_in_the_note(self):
+        w = self.w
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.reply("discover", self.asked(message_id="m9"), {**NO_DISCOVERY, "new_issues": [{"title": "Build", "units": ["mail:u1"], "messages": ["m9"]}]})
+        w.run(9)
+        state = w.state()
+        for key in ("unit", "messages"):
+            state["requests"]["mail:u1"].pop(key, None)
+        (w.home / "state.json").write_text(json.dumps(state))
+        w.reply("track", track([fact("m9", unit="mail:u1", kind="request")]))
+        self.assertEqual(w.run(10), 0, w.out)
+        self.assertIn("m9 request-->", w.note("Issues/Build.md"))
+        self.assertIn("1. Kim asks for a review\n", w.daily(10))
+
     def test_anchor_hint_from_discovery_links_and_tracks(self):
         w = self.w
         w.issue(extra="threads:\n  - mail:t1\n")
@@ -1707,8 +1769,9 @@ class EditCommandTest(unittest.TestCase):
         w = self.w
         w.issue("Other", extra="threads:\n  - mail:o1\n")
         w.reply("discover", {"active_units": [], "new_issues": [], "covered": ["mail"],
-                             "requests": [{"unit": "mail:u1", "title": "please review", "ts": "2026-12-09T10:00:00+09:00"}]})
+                             "requests": [{"unit": "mail:u1", "message_id": "m9", "title": "please review", "ts": "2026-12-09T10:00:00+09:00"}]})
         w.run(10)
+        w.reply("track", track([fact("m9", unit="mail:u1", kind="request")]))
         self.assertIn("please review", w.daily(10))
         self.assertEqual(w.cli("edit", self.ID, day=10, stdin=self.patch(threads_add=["mail:o1"])), 3)
         self.assertIn("iss-20261210-01", w.err)
