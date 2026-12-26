@@ -702,7 +702,9 @@ class Runner:
                 changed[issue.id] = issue
         for hint in out.get("link_hints", []):
             issue = self.issues.get(hint["issue"])
-            if issue and issue.status == "active" and self._free(hint["unit"]) and self._linkable(issue, hint["unit"]):
+            if issue and issue.status in ("active", *_RESTING) and self._free(hint["unit"]) and self._linkable(issue, hint["unit"]):
+                if issue.status in _RESTING:
+                    self.reopen(issue, hint.get("reason", ""))
                 self.link(issue, hint["unit"])
                 changed[issue.id] = issue
         saved = all([self.save(i) for i in changed.values()])
@@ -730,8 +732,8 @@ class Runner:
         out["urls"] = out.get("urls", []) + more.get("urls", [])
 
     def _unreported(self, out):
-        """Units discovery judged to matter without saying where they belong."""
-        reported = {h["unit"] for h in out.get("link_hints", [])} | {u for c in out["new_issues"] for u in c["units"]}
+        """Units discovery judged to matter without saying where they belong, or naming an issue that does not exist."""
+        reported = {h["unit"] for h in out.get("link_hints", []) if h["issue"] in self.issues} | {u for c in out["new_issues"] for u in c["units"]}
         requests = {r["unit"] for r in out.get("requests", [])}
         asked = {r.get("unit", k) for k, r in self.state.data["requests"].items()}
         held = {u for i in self.issues.values() for u in i.note.get_list("threads") + i.note.get_list("rejected")}

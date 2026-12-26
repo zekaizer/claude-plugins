@@ -381,6 +381,42 @@ class AutomaticTest(unittest.TestCase):
         self.assertIn("- [[SMMU]] (reopened): fails again", w.daily(11))
         self.assertEqual(w.calls("track")[-1]["args"]["issue"]["id"], ISS)
 
+    def hint(self, status, unit="mail:t9", issue=None):
+        """A world whose issue has this status, after a run in which discovery hints that a thread belongs to the issue."""
+        w = World()
+        w.issue(extra="threads:\n  - mail:t1\nrejected:\n  - mail:no\n")
+        w.issue("Other", extra="threads:\n  - mail:o1\n")
+        w.run(9)
+        issue = issue or re.search(r"^id: (\S+)", w.note("Issues/SMMU.md"), re.M)[1]
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("status: active", f"status: {status}"))
+        w.run(10)
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": unit, "title": "Fault again", "about": "it is back", "verdict": "known"}],
+                             "link_hints": [{"unit": unit, "issue": issue, "via": "judgment", "reason": "fails again"}]}, NO_DISCOVERY)
+        w.run(11)
+        return w
+
+    def test_a_new_thread_brings_a_closed_issue_back(self):
+        for status in ("closed", "expired"):
+            w = self.hint(status)
+            note = w.note("Issues/SMMU.md")
+            self.assertIn("status: active", note)
+            self.assertIn("closed:\n", note)
+            self.assertIn("  - mail:t9\n", note)
+            self.assertIn("- [[SMMU]] (reopened): fails again Linked: Fault again", w.daily(11))
+            self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:t9"])
+            self.assertEqual(len(w.calls("discover")), 3)
+
+    def test_a_new_thread_does_not_bring_back_what_the_user_set_aside(self):
+        for status, unit in (("paused", "mail:t9"), ("dropped", "mail:t9"), ("closed", "mail:no"), ("closed", "mail:o1")):
+            w = self.hint(status, unit)
+            self.assertIn(f"status: {status}", w.note("Issues/SMMU.md"))
+            self.assertNotIn(f"threads:\n  - mail:t1\n  - {unit}", w.note("Issues/SMMU.md"))
+            self.assertEqual(len(w.calls("discover")), 3)
+
+    def test_a_hint_to_an_unknown_issue_is_asked_about_again(self):
+        w = self.hint("active", issue="iss-20000101-01")
+        self.assertEqual([c["args"].get("unreported") for c in w.calls("discover")], [None, None, None, ["mail:t9"]])
+
     def test_paused_and_dropped_issues_are_never_reopened(self):
         for status in ("paused", "dropped"):
             w = World()
