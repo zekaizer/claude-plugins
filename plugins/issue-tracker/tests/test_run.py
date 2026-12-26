@@ -301,6 +301,19 @@ class AutomaticTest(unittest.TestCase):
         self.assertEqual(len(w.calls("track")), 2)
         self.assertIn("status: active", w.note("Issues/SMMU.md"))
 
+    def test_a_finished_issue_stays_open_while_the_user_owes_an_answer(self):
+        w = self.w
+        done = {"met": True, "reason": "fix merged"}
+        w.reply("track", track([fact("m1", "Kim asks for the report", "request")], waiting_on_me=1, close=done), track([fact("m2")], close=done),
+                track([fact("m3", "you sent the report")], waiting_on_me=0, close=done))
+        w.run(9)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        self.assertIn("1. [[SMMU]]", w.daily(9))
+        w.run(10, "--refresh", ISS)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        w.run(11, "--refresh", ISS)
+        self.assertIn("status: closed", w.note("Issues/SMMU.md"))
+
     def test_issue_the_user_reopened_is_not_closed_on_the_agents_word_again(self):
         w = self.w
         w.reply("track", track([fact("m1")], close={"met": True, "reason": "fix merged"}))

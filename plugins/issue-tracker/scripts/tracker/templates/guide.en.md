@@ -19,7 +19,7 @@ Where an ongoing issue stands is in the `Current state` of its note; open it whe
 - It judges your part in each issue (`role`) and what is at stake for the work (`impact`) and orders the note by them. Ordinary progress you are only copied on is not tracked.
 - It makes an issue of anything you have a part in that takes more than a day. There is a daily cap; what falls outside it is found again when it gets new messages.
 - It groups threads and tickets about the same problem into that issue.
-- It closes issues that are finished, and issues that have been quiet for long (14 days by default) with no answer owed by you and no deadline ahead. It reopens them when they move again.
+- Of the issues in which you owe no answer, it closes the finished ones and those that have been quiet for long (14 days by default) with no deadline ahead. It reopens them when they move again.
 
 ## Correcting a mistake
 
@@ -55,7 +55,7 @@ You can also edit the note yourself. For a tracked (`active`) issue, a change to
 |---|---|
 | Write a correction or context in the memo | The current state is rewritten to agree with it |
 | Strike a wrong timeline line with `~~` | The line stays but is ignored, and state that rested on it goes |
-| Fill in `exit_criteria` | The issue is closed once it is met |
+| Fill in `exit_criteria` | The issue is closed once it is met and you owe no answer |
 | Put a date (`YYYY-MM-DD`) in `due` | That is the deadline, ahead of the one found in messages (`next_due`) |
 | Add `<provider>:<id>` to `threads` | That thread is followed, starting with its recent history |
 | Add a ticket key to `anchors` | Threads mentioning the key are found and linked |

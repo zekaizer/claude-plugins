@@ -923,7 +923,7 @@ class Runner:
             rec.pop("force", None)
             rec.pop("edited", None)
         # Only the newest window may close: an older one can call an issue finished that came back later.
-        if done.get("met") and not rec.get("keep_open"):
+        if done.get("met") and not rec.get("keep_open") and issue.note.get("waiting_on_me") in ("", "0"):
             self.close(issue, done.get("reason", ""))
             if not self.save(issue):
                 rec["force"] = True
