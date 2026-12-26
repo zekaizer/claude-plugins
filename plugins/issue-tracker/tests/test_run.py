@@ -1569,7 +1569,7 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(self.asked_for(), ["D0", "D1", "D2", "D3", "D4", "D5"])
         self.assertIn("   - news of D0\n", self.part(9, "Do today"))
 
-    def test_the_summary_agent_sees_a_count_for_every_issue_it_is_asked_an_act_for(self):
+    def test_the_summary_agent_sees_a_to_do_for_every_issue_it_is_asked_an_act_for(self):
         mine = {"role": "owner", "impact": "fault", "next_due": "2026-12-18"}
         self.issues(("Mine", "- s", mine), ("Counted", "- s", {**mine, "waiting_on_me": 2}), ("Theirs", "- s", {**mine, "waiting_on_others": 1}),
                     ("Free", "- s", {"role": "owner"}), ("Closed", "- s", mine))
@@ -1577,8 +1577,18 @@ class LayoutTest(unittest.TestCase):
         self.w.reply("track", track([fact("m1", "patch merged", unit="mail:Closed")], "", waiting_on_me=0, close={"met": True, "reason": "merged"}))
         self.w.run(9)
         first, second = self.w.calls("summary")
-        self.assertEqual({r["title"]: r["waiting_on_me"] for r in first["args"]["issues"]}, {"Mine": "1", "Counted": "2", "Theirs": "0", "Free": "0", "Closed": "0"})
+        self.assertEqual({r["title"]: r.get("to_do") for r in first["args"]["issues"]}, {"Mine": ["Mine"], "Counted": ["Counted"], "Theirs": [], "Free": [], "Closed": []})
         self.assertEqual({r["title"] for r in second["args"]["issues"]}, {"Mine", "Counted", "Closed"})
+
+    def test_the_summary_agent_gets_the_users_items_and_its_silence_shows_their_words(self):
+        a, b = self.issues(("A", "- state", {}), ("B", "- state", {}))
+        self.news(("A", ["x"]), ("B", ["y"]))
+        self.w.reply("track", track([fact("m1", unit="mail:A")], "", open_items=[
+            item(what="undated"), item(what="undated too"), item(what="late", due="2026-12-08"), item("other", "Kim waits", "2026-12-09"), item(what="far", due="2026-12-20"), item(what="near", due="2026-12-18 15:00")]),
+            track([fact("m1", unit="mail:B")], "", open_items=[item("other", "Lee answers")]))
+        self.w.run(9)
+        self.assertEqual([r.get("to_do") for r in self.w.calls("summary")[0]["args"]["issues"]], [["near", "far", "late", "undated too", "undated"], []])
+        self.assertIn("1. near — [[A]] (due today)\n   - reproduced after resume\n", self.part(9, "Do today") + "\n")
 
     def test_news_told_with_the_to_dos_is_not_called_none(self):
         a, = self.issues(("A", "- state", {"waiting_on_me": 1}))
@@ -1979,7 +1989,7 @@ class ResilienceTest(unittest.TestCase):
         w.run(9)
         args = w.calls("summary")[0]["args"]
         self.assertEqual(args.get("issues"), [{
-            "id": ISS, "title": "SMMU fault", "status": "active", "waiting_on_me": "2", "due_in_days": "", "exit_criteria": "patch merged",
+            "id": ISS, "title": "SMMU fault", "status": "active", "to_do": ["SMMU fault", "SMMU fault"], "due_in_days": "", "exit_criteria": "patch merged",
             "current_state": "- blocked on vendor", "changes_today": ["[status] reproduced after resume"],
         }])
 
@@ -3865,6 +3875,15 @@ class SettledTodoTest(unittest.TestCase):
             self.w.reply("track", answer)
             self.edit(memo_add=["Kim called"])
             self.assertIn("Send Kim the log. — [[SMMU]]", [l[3:] for l in self.todo()], answer)
+
+    def test_the_act_goes_with_the_item_it_told_of_and_what_is_left_speaks_for_itself(self):
+        w = self.w
+        w.reply("track", track(open_items=[item(what="send Kim the log", id="1"), item(what="review Lee's patch"), item(what="ask Park", due="2026-12-18")]))
+        self.edit(memo_add=["Lee and Park wrote"])
+        self.assertIn("Send Kim the log. — [[SMMU]] (9 days left)", [l[3:] for l in self.todo()])
+        w.reply("track", track(open_items=[item(id="1", done=True)]))
+        self.edit(memo_add=["I sent Kim the log"])
+        self.assertIn("ask Park — [[SMMU]] (9 days left)", [l[3:] for l in self.todo()])
 
     def test_a_todo_the_count_never_told_of_stays(self):
         self.edit(memo_add=["I sent Kim the log"])

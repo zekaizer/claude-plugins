@@ -27,8 +27,8 @@ def due_in(note, today):
 
 
 def by_urgency(items, today):
-    """Open items with the one whose date counts first: the nearest ahead, then the last one passed, then those without a date."""
-    day = today.isoformat()
+    """Open items with the one whose date counts first: the nearest ahead, then the last one passed, then those without a date. Of equals the newest."""
+    day, items = today.isoformat(), items[::-1]
     ahead = sorted((i for i in items if i["due"][:10] >= day), key=lambda i: f"{i['due']} 24:00"[:16])  # on one day a stated hour comes first
     return ahead + sorted((i for i in items if i["due"][:10] < day), key=lambda i: i["due"], reverse=True)
 
@@ -36,6 +36,11 @@ def by_urgency(items, today):
 def next_due(items, today):
     """The day of the deadline the issue goes by; empty without one."""
     return by_urgency(items, today)[0]["due"][:10] if items else ""
+
+
+def to_do(issue, state, today):
+    """What the user themself still has to do in an issue, in by_urgency order."""
+    return by_urgency([i for i in state.issue(issue.id).get("open", []) if i["who"] == "user"], today)
 
 
 def quiet_days(note, resumed, today):
@@ -207,7 +212,7 @@ def _requests(L, issues, state, today):
 def _actions(L, issues, state, today, idle_days):
     """(blocks of the section, issues told): the numbered entries, then what is folded - the other to-dos, the long unanswered, the chores.
 
-    An issue the summary agent said nothing about speaks by its name.
+    An issue the summary agent said nothing about speaks by its first open item, or by its name when that has no words.
     """
     day, urls = state.day(today), state.data["urls"]
     acts, changes = day.get("_acts", {}), day.get("_changes", {})
@@ -216,12 +221,13 @@ def _actions(L, issues, state, today, idle_days):
     for i in owed:
         days = due_in(i.note, today)
         entry, reasons = day.get(i.id, {}), _reasons(L, i.note.get("impact"), days)
-        line = _entry(i, reasons, acts.get(i.id) or _standing(L, i))
+        act = acts.get(i.id) or next((item["what"] for item in to_do(i, state, today)), "")
+        line = _entry(i, reasons, act or _standing(L, i))
         quiet = quiet_days(i.note, state.issue(i.id).get("resumed", ""), today)
         if quiet is not None and quiet >= idle_days and _no_deadline(days):
             unanswered.append(line)
             continue
-        text = (f"{acts[i.id]} — " if i.id in acts else "") + _head(i, [_event_mark(L, entry), *reasons])
+        text = (f"{act} — " if act else "") + _head(i, [_event_mark(L, entry), *reasons])
         told = "\n   - ".join([text, *_below(L, i, entry, changes.get(i.id))])
         entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), told, line, i))
     for unit, r in _requests(L, issues, state, today).items():

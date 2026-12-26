@@ -1221,13 +1221,13 @@ class Runner:
         # An answer that brings neither facts nor a new state changes none of these, unless the user edited the issue or it was never read before.
         owed = out if out["facts"] or restated or rec.get("edited") or not read else {}
         if owed.get("open_items"):
-            owing = note.get("waiting_on_me") not in ("", "0")
+            mine = {i["id"] for i in rec.get("open", []) if i["who"] == "user"}
             rec["open"] = self._merge_items(rec.get("open", []), owed["open_items"])
             for key, who in (("waiting_on_me", "user"), ("waiting_on_others", "other")):
                 note.set(key, sum(i["who"] == who for i in rec["open"]))
             note.set("next_due", daily.next_due(rec["open"], self.today))
-            if owing and note.get("waiting_on_me") in ("", "0"):
-                self.state.day(self.today).get("_acts", {}).pop(issue.id, None)  # settled, and the summary may not run again today
+            if mine - {i["id"] for i in rec["open"] if i["who"] == "user"}:
+                self.state.day(self.today).get("_acts", {}).pop(issue.id, None)  # it may tell of what is settled, and the summary may not run again today
         if owed.get("blocked"):
             if not note.get("blocked_since"):
                 note.set("blocked_since", self.today.isoformat())
@@ -1392,11 +1392,11 @@ class Runner:
             if entry.get("lines"):
                 changed[i.id] = len(entry["lines"])
             if i.status == "active" or i.status == "closed" and i.id in changed:
-                due = daily.due_in(i.note, self.today)
-                counted = i.note.get("waiting_on_me") or "0"
+                due, title = daily.due_in(i.note, self.today), i.note.get("title")
                 owed = i.status == "active" and daily.is_owed(i.note, self.today)
                 issues[i.id] = {
-                    "id": i.id, "title": i.note.get("title"), "status": i.status, "waiting_on_me": "1" if owed and counted == "0" else counted,
+                    "id": i.id, "title": title, "status": i.status,
+                    "to_do": [item["what"] or title for item in daily.to_do(i, self.state, self.today)] or [title] if owed else [],
                     "due_in_days": "" if due is None else str(due), "exit_criteria": i.note.get("exit_criteria"),
                     "current_state": i.note.section(self.L["state"]).strip(), "changes_today": news,
                 }
@@ -1409,7 +1409,7 @@ class Runner:
         # A mid-tier model now and then answers for a few issues only, so the ones it left out are asked for once more.
         acted, told = {a["issue"] for a in out["actions"]}, {c["issue"] for c in out["changes"]}
         missing = [r for i, r in issues.items() if i in changed and i not in told
-                   or r["status"] == "active" and r["waiting_on_me"] != "0" and i not in acted]
+                   or r["to_do"] and i not in acted]
         if missing:
             self.ops.append(f"summary: asked again for {len(missing)} issues it left out")
             try:
