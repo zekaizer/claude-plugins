@@ -746,7 +746,7 @@ class PriorityTest(unittest.TestCase):
 
     def test_a_deadline_is_told_on_its_day_even_without_news(self):
         w = self.w
-        self.find(("Meeting", "decider", "direction"))
+        self.find(("Meeting", "affected", "direction"))
         w.reply("track", track(state="- The board decides on 1.4.\n- Lee has the numbers.", next_due="2026-12-13"))
         w.run(9)
         w.run(10)
@@ -910,6 +910,31 @@ class PriorityTest(unittest.TestCase):
         self.assertIn("## Do today\n1. [[Fault]] (fault or recurrence)\n", w.daily(9))
         w.run(10)
         self.assertIn("## Do today\n1. [[Fault]] (fault or recurrence)\n", w.daily(10))
+
+    def mine(self, role="owner", due="2026-12-18", **counts):
+        """The note of the 9th about one issue the tracking agent judged, and what the summary agent was asked."""
+        self.w = w = World()
+        self.find(("Fault", role, "fault"))
+        w.reply("track", track(**{"role": role, "impact": "fault", "next_due": due, "waiting_on_me": 0, "waiting_on_others": 0, **counts}))
+        w.run(9)
+        return w.daily(9).split("## Do today\n")[1].split("\n\n")[0], len(w.calls("summary"))
+
+    def test_work_of_the_users_own_with_a_deadline_ahead_is_to_do_though_nothing_is_counted(self):
+        for role in ("owner", "asked", "decider"):
+            self.assertEqual(self.mine(role), ("1. [[Fault]] (fault or recurrence, 9 days left)", 2), role)
+        self.assertEqual(self.mine(due="2026-12-09"), ("1. [[Fault]] (fault or recurrence, due today)", 2))
+
+    def test_what_is_not_the_users_turn_is_not_to_do(self):
+        for case in ({"role": "affected"}, {"role": "informed"}, {"waiting_on_others": 1}, {"due": "2026-12-08"}, {"due": ""},
+                     {"close": {"met": True, "reason": "fixed"}}):
+            self.assertEqual(self.mine(**case), ("None", 1), case)
+
+    def test_the_users_own_deadline_counts_for_work_of_their_own(self):
+        w = self.w
+        w.issue(extra="threads:\n  - mail:t1\nrole: owner\ndue: 2026-12-18\n")
+        w.reply("summary", SUMMARY, summary((ISS, "Send Kim the result.")))
+        w.run(9)
+        self.assertIn("## Do today\n1. Send Kim the result. — [[SMMU]] (9 days left)\n", w.daily(9))
 
     def test_a_dash_in_a_title_survives_in_the_folded_names(self):
         w = self.w

@@ -1054,7 +1054,7 @@ class Runner:
         # A mid-tier model now and then answers for a few issues only, so the ones it left out are asked for once more.
         acted, told = {a["issue"] for a in out["actions"]}, {c["issue"] for c in out["changes"]}
         missing = [r for i, r in issues.items() if i in changed and i not in told
-                   or r["status"] == "active" and r["waiting_on_me"] != "0" and i not in acted]
+                   or r["status"] == "active" and daily.is_owed(self.issues[i].note, self.today) and i not in acted]
         if missing:
             self.ops.append(f"summary: asked again for {len(missing)} issues it left out")
             try:

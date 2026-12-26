@@ -49,6 +49,15 @@ def judged(note):
     return note.get("role"), note.get("impact"), note.get("favored") == "true" or note.get("origin") == "manual"
 
 
+def is_owed(note, today):
+    """Whether the user has something to do: the agent counted it, or it is their part, due today or later, with nobody to wait for."""
+    if note.get("waiting_on_me") not in ("", "0"):
+        return True
+    days = due_in(note, today)
+    return (note.get("role") in ("owner", "asked", "decider") and note.get("waiting_on_others") in ("", "0")
+            and days is not None and days >= 0)
+
+
 def _pressure(days):
     """A deadline long past counts no more than none, or forgotten issues would hold the top for good."""
     return 0 if days is None or days < -7 or days > 7 else 2 if days <= 3 else 1
@@ -138,8 +147,7 @@ def _actions(L, issues, day, today, requests, urls):
     An issue the summary agent said nothing about speaks by its name.
     """
     acts = day.get("_acts", {})
-    owed = _ranked([i for i in issues if i.status == "active" and (
-        i.id in acts or i.note.get("waiting_on_me") not in ("", "0"))], today)
+    owed = _ranked([i for i in issues if i.status == "active" and (i.id in acts or is_owed(i.note, today))], today)
     entries, chores = [], []  # entries: (sort key, date of the last message, text, short text, issue)
     for i in owed:
         days = due_in(i.note, today)
