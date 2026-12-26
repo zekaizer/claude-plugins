@@ -1072,6 +1072,10 @@ class Runner:
         ids = set(self.targets)
         if only is not None:
             ids |= set(only)
+        if only and not exclusive:
+            why = {i.id: "its note was skipped" for i in self.skipped} | {i.id: f"{i.stem} is {i.status}" for i in self.issues.values()}
+            self.ops += [f"{iid}: not tracked, {why.get(iid, 'no note has this id')}" for iid in only
+                         if iid not in self.issues or self.issues[iid].status != "active"]
         for i in self.issues.values():
             rec = self.state.issue(i.id)
             # Named issues bound a refresh; the user's other edits wait for a bare refresh or the next run.

@@ -2611,6 +2611,24 @@ class UnusableValueTest(unittest.TestCase):
         self.assertNotIn("no date", w.out)
         self.assertNotIn("rejected", properties(w.note("Issues/SMMU.md")))
 
+    def test_an_id_given_to_a_refresh_that_is_not_tracked_is_named(self):
+        w = self.w
+        w.issue("Other")
+        w.run(9)
+        w.write("Issues/Other.md", w.note("Issues/Other.md").replace("status: active", "status: paused"))
+        w.write("Issues/Broken.md", "---\nid: iss-20261201-01\ntitle: b\nstatus: done\n---\n")
+        other, tracked = re.search(r"^id: (.*)", w.note("Issues/Other.md"), re.M)[1], len(w.calls("track"))
+        mine = re.search(r"^id: (.*)", w.note("Issues/SMMU.md"), re.M)[1]
+        self.assertEqual(w.run(9, "--refresh", "iss-20991231-01", other, "SMMU", "iss-20261201-01", mine, hour=9), 0)
+        for line in ("iss-20991231-01: not tracked, no note has this id", f"{other}: not tracked, Other is paused", "SMMU: not tracked, no note has this id",
+                     "iss-20261201-01: not tracked, its note was skipped"):
+            self.assertIn(f"  ! {line}\n", w.out)
+        self.assertEqual(w.out.count("not tracked"), 4)
+        self.assertEqual([c["args"]["issue"]["id"] for c in w.calls("track")[tracked:]], [mine])
+        self.assertNotIn("not tracked", w.daily(9))
+        w.cli("edit", other, day=9, hour=10, stdin=json.dumps({"memo_add": ["x"]}))
+        self.assertNotIn("not tracked", w.out)
+
     def test_an_issue_at_rest_is_left_alone(self):
         w = self.w
         self.edit("status: active", "status: paused")
