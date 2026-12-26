@@ -571,6 +571,26 @@ class AutomaticTest(unittest.TestCase):
         w.run(16)
         self.assertIn("status: closed", w.note("Issues/Chat.md"))
 
+    def test_quiet_issue_is_not_closed_on_a_day_discovery_did_not_read_its_source(self):
+        cut = lambda *covered: {**NO_DISCOVERY, "covered": list(covered)}
+        up = {"providers": [{**CHECK_OK["providers"][0], "name": n} for n in ("mail", "chat")]}
+        for name, answers in (("failed", ["FAIL", "FAIL"]), ("not covered", [cut("chat"), cut("chat")]), ("covered nothing, then failed", [cut(), "FAIL", "FAIL"])):
+            with self.subTest(name):
+                self.setUp()
+                w = self.w
+                cfg = w.home / "config.toml"
+                cfg.write_text(cfg.read_text() + '[[providers]]\nname = "chat"\nguide = "guides/mail.md"\ntools = ["mcp__chat__search"]\n')
+                w.issue("Chat", extra="threads:\n  - chat:c1\n")
+                w.reply("check", up)
+                w.reply("discover", cut("mail", "chat"), *answers, cut("mail", "chat"))
+                w.reply("track", {**track(), "covered": ["mail", "chat"]})
+                w.run(1)
+                w.run(15)
+                self.assertIn("status: active", w.note("Issues/SMMU.md"))
+                self.assertIn(f"status: {'closed' if name == 'not covered' else 'active'}", w.note("Issues/Chat.md"))
+                w.run(16)
+                self.assertIn("- [[SMMU]] (closed): no news for 15 days", w.daily(16))
+
     def test_quiet_issue_with_a_deadline_ahead_stays_open(self):
         w = self.w
         w.reply("track", track([fact("m1", ts="2026-11-25T10:00:00+09:00")], next_due="2026-12-24"))

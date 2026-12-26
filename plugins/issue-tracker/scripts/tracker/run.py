@@ -110,6 +110,7 @@ class Runner:
         self.targets = set()
         self.moved = set()  # units that brought news in this run, rooms left out: there only the agent knows which matter moved
         self.track_all = False
+        self.unsearched = set()  # sources discovery did not read to the end: nobody knows which of their threads moved
         self.plan = []
         self.registered = set()
         self.migrating = []
@@ -686,6 +687,7 @@ class Runner:
         except AgentError as e:
             self.problem(f"discovery failed: {e}", "n_discover")
             self.track_all = True
+            self.unsearched = set(spans)
             return
         if not set(out["covered"]) >= set(spans):
             self.ops.append("discovery: repeated, the first answer did not cover every source")
@@ -698,6 +700,7 @@ class Runner:
                     out = again
             if not set(out["covered"]) >= set(spans):
                 self.problem("discovery: the repeat did not cover every source either", "n_partial")
+                self.unsearched = set(spans) - set(out["covered"])
         unreported = self._unreported(out)
         if unreported:
             self.ops.append(f"discovery: asked again for {len(unreported)} threads it judged but did not report")
@@ -1129,10 +1132,10 @@ class Runner:
         """Close what has been quiet for limits.close_idle_days.
 
         One the user still owes an answer on stays open: silence there means it was forgotten, not finished.
-        So does one this run could not read: its tracking did not finish, or a source of its threads was down.
+        So does one this run could not read: its tracking did not finish, or a source of its threads was down or not searched to the end.
         So does one whose thread moved in this run: the next window reads those messages again and would reopen it.
         """
-        down = set(self.providers) - set(self.fresh)
+        down = set(self.providers) - set(self.fresh) | self.unsearched
         for issue in self.issues.values():
             note, rec = issue.note, self.state.issue(issue.id)
             quiet = daily.quiet_days(note, rec.get("resumed", ""), self.today)
