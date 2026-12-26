@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from scratch import setUpModule
 from tracker.agent import AgentError, Claude, builtin_tools
 from tracker.config import DEFAULTS, load
 from tracker.vault import AgentVault, DirVault, VaultError

@@ -3,6 +3,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from scratch import setUpModule
 from tracker.state import State, parse_decisions, windows
 
 KST = timezone(timedelta(hours=9))

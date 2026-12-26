@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scratch import setUpModule
 from tracker.cli import main, unit_files
 from tracker.config import DEFAULTS
 
