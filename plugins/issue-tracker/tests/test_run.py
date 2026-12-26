@@ -4333,6 +4333,37 @@ class ProbeTest(unittest.TestCase):
         self.w.reply("check", "FAIL")
         self.assertEqual(self.probe("mail"), (1, "  ! provider check failed: error_max_turns; denied tools: Bash\n"))
 
+    def test_a_wrong_config_is_told_with_what_to_do(self):
+        config = self.w.home / "config.toml"
+        config.write_text(config.read_text().replace('language = "en"', 'language = "xx"'))
+        for args in (("probe", "mail"), ("probe", "vault"), ("timer", "install")):
+            with self.subTest(args), mock.patch.dict(os.environ, {"HOME": str(self.w.tmp)}), mock.patch("tracker.cli._systemctl") as systemctl:
+                out = io.StringIO()
+                try:
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                        code = main(["--home", str(self.w.home), *args])
+                except ValueError as e:
+                    self.fail(f"traceback: {e}")
+                self.assertEqual((code, systemctl.call_count), (2, 0))
+                self.assertRegex(out.getvalue(), "config: language .*\nrun /issue-tracker:setup or fix .*config.toml")
+
+
+class CrashTest(unittest.TestCase):
+    def test_a_crash_outside_tracking_stands_in_the_log(self):
+        w = World()
+        for day, broken in ((9, mock.patch("tracker.daily.build", side_effect=RuntimeError("no such luck"))), (10, contextlib.nullcontext())):
+            with self.subTest(day=day), broken, self.assertRaises((RuntimeError, ValueError)) as cm:
+                w.run(day)
+            log = (w.home / "log" / f"2026-12-{day:02d}.log").read_text()
+            self.assertRegex(log, r"(?s)run start .*run crashed:\nTraceback .*" + re.escape(str(cm.exception)))
+            (w.home / "state.json").write_text("{half a st")
+
+    def test_a_run_that_finds_no_vault_folder_has_its_start_in_the_log(self):
+        w = World()
+        w.vault.rename(w.tmp / "away")
+        w.run(9)
+        self.assertRegex((w.home / "log" / "2026-12-09.log").read_text(), "run start .*\n.*run failed: vault.path")
+
 
 class MissingVaultTest(unittest.TestCase):
     """A vault folder that is not there stops every command that opens it: a folder made in its place would swallow the notes."""

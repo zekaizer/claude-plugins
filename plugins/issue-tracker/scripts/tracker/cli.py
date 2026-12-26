@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import traceback
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -60,8 +61,8 @@ def make_logger(home, now):
     return log
 
 
-def with_runner(home, a, dry_run, body, lock=True):
-    """Load the config, take the run lock, build a Runner and call body(runner, now). Returns the exit code."""
+def with_runner(home, a, dry_run, body, lock=True, start=""):
+    """Load the config, take the run lock, log the start, build a Runner and call body(runner, now). Returns the exit code."""
     try:
         cfg = config.load(home / "config.toml")
     except (OSError, ValueError) as e:
@@ -77,15 +78,16 @@ def with_runner(home, a, dry_run, body, lock=True):
             except BlockingIOError:
                 print("another run is in progress", file=sys.stderr)
                 return 75
+        if start:
+            log(start)
         claude = Claude(cfg, home, log, home / "log" / f"{now:%Y-%m-%d}.calls.jsonl")
         try:
             vault = make_vault(cfg, home, claude)
         except ValueError as e:
             log(f"{a.cmd} failed: {e}")
             return config_error(home, e)
-        runner = Runner(cfg, home, vault, claude, State(home / "state.json"), now, log, dry_run)
         try:
-            return body(runner, now)
+            return body(Runner(cfg, home, vault, claude, State(home / "state.json"), now, log, dry_run), now)
         except VaultError as e:
             log(f"{a.cmd} failed: {e}")
             print(f"vault error: {e}", file=sys.stderr)
@@ -93,6 +95,9 @@ def with_runner(home, a, dry_run, body, lock=True):
         except EditError as e:
             print(f"refused: {e}", file=sys.stderr)
             return EXIT_REFUSED
+        except Exception:
+            log(f"{a.cmd} crashed:\n{traceback.format_exc()}")
+            raise
 
 
 def report_run(runner, now):
@@ -103,7 +108,6 @@ def report_run(runner, now):
 
 def cmd_run(home, a):
     def body(runner, now):
-        runner.log(f"run start refresh={a.refresh} dry_run={a.dry_run}")
         runner.run(refresh=a.refresh)
         runner.log(f"run done: {len(runner.plan)} notes written, {len(runner.ops)} notes in ops")
         if a.dry_run:
@@ -111,7 +115,7 @@ def cmd_run(home, a):
         else:
             report_run(runner, now)
         return 0
-    return with_runner(home, a, a.dry_run, body)
+    return with_runner(home, a, a.dry_run, body, start=f"run start refresh={a.refresh} dry_run={a.dry_run}")
 
 
 def cmd_issues(home, a):
@@ -137,7 +141,6 @@ def cmd_edit(home, a):
         if a.dry_run:
             print_diff(*runner.preview_edit(a.issue, patch))
             return 0
-        runner.log(f"edit start {a.issue}")
         runner.run(refresh=[a.issue], edit=(a.issue, patch))
         runner.log(f"edit done: {len(runner.plan)} notes written")
         print_diff(*runner.edited)
@@ -152,7 +155,7 @@ def cmd_edit(home, a):
             print("the edit was written, but the re-tracked state could not be saved; the next run retries", file=sys.stderr)
             return 1
         return 0
-    return with_runner(home, a, a.dry_run, body)
+    return with_runner(home, a, a.dry_run, body, start="" if a.dry_run else f"edit start {a.issue}")
 
 
 def cmd_install(home, a):
@@ -203,8 +206,12 @@ def cmd_timer(home, a):
         _systemctl("daemon-reload")
         print("timer removed")
         return 0
+    try:
+        cfg = config.load(home / "config.toml")
+    except (OSError, ValueError) as e:
+        return config_error(home, e)
     unit_dir.mkdir(parents=True, exist_ok=True)
-    for name, text in unit_files(home, config.load(home / "config.toml")).items():
+    for name, text in unit_files(home, cfg).items():
         (unit_dir / name).write_text(text)
     _systemctl("daemon-reload")
     r = _systemctl("enable", "--now", f"{UNIT}.timer")
@@ -217,7 +224,10 @@ def cmd_timer(home, a):
 
 def cmd_probe(home, a):
     """Exercise the vault or one provider with the exact flags a real run uses."""
-    cfg = config.load(home / "config.toml")
+    try:
+        cfg = config.load(home / "config.toml")
+    except (OSError, ValueError) as e:
+        return config_error(home, e)
     now = datetime.now(ZoneInfo(cfg["timezone"])).replace(microsecond=0)
     claude = Claude(cfg, home, lambda m: None)
     try:
