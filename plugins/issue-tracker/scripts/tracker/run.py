@@ -24,6 +24,7 @@ _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add",
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
 _UNREAD_RUNS = 3  # runs in a row an issue may stay partly unread before the daily note says so
 _LATE_DAYS = 7  # a promised date that passed longer ago is old news, as on the first run of this version
+_UNREAD_AGAIN = 5  # runs until it says so again: a week of working days
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
 _MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
@@ -940,8 +941,11 @@ class Runner:
                     self.state.set_last_ok(issue.id, name, min(part[name][1], self.fresh[name]))
             if not covered >= set(part):
                 rec["force"] = True
-                if rec["unread"] >= _UNREAD_RUNS:
-                    self.problem(f"{issue.stem}: not read to the end in {rec['unread']} runs in a row", "n_track", f"[[{issue.stem}]]")
+                late, detail = rec["unread"] - _UNREAD_RUNS, f"{issue.stem}: not read to the end in {rec['unread']} runs in a row"
+                if late >= 0 and late % _UNREAD_AGAIN == 0:
+                    self.problem(detail, "n_unread", f"[[{issue.stem}]]")
+                elif late > 0:
+                    self.ops.append(detail)
                 return
             rec["backfill"] = [u for u in rec.get("backfill", []) if u not in sent]
         if rounds:

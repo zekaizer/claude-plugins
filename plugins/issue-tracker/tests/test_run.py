@@ -1622,19 +1622,39 @@ class ResilienceTest(unittest.TestCase):
             w.run(day)
         self.assertEqual([c["args"]["backfill_units"] for c in w.calls("track")[before:]], [["chat:c1"], ["chat:c1"]])
 
-    def test_an_issue_that_cannot_be_read_to_the_end_is_told_from_the_third_run_on(self):
+    def test_an_issue_that_stays_unread_is_told_at_the_third_run_and_every_fifth_after_it(self):
         w = self.w
-        told = "- No news could be read for [[SMMU]]. The next run tries again.\n"
-        cut, whole = {**track(), "covered": []}, track()
-        w.reply("track", cut, cut, cut, cut, whole, cut, "FAIL", "FAIL", cut)
-        for day, count in ((9, 0), (10, 0), (11, 1), (14, 1), (15, 0)):
-            w.run(day)
-            self.assertEqual(w.daily(day).count(told), count, day)
+        told = ("- A thread of [[SMMU]] could not be read to the end several runs in a row. If it was deleted at the source, "
+                "remove it from `threads` in the issue note; its timeline lines go with it.\n")
+        failed = "- No news could be read for [[SMMU]]. The next run tries again.\n"
+        cut = {**track(), "covered": []}
+
+        def shown(*days):
+            for day in days:
+                w.run(day)
+                yield w.daily(day).count(told), w.daily(day).count(failed)
+        w.reply("track", *[cut] * 13, track(), cut, "FAIL", "FAIL", cut, "FAIL", "FAIL", cut)
+        self.assertEqual([n for n, _ in shown(*range(1, 14))], [0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+        self.assertIn("SMMU: not read to the end in 13 runs in a row", w.out)
+        self.assertEqual(list(shown(14)), [(0, 0)])
         w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]}, NO_DISCOVERY)
-        for day, count in ((16, 0), (17, 1), (18, 1)):
+        self.assertEqual(list(shown(15, 16, 17, 18, 19)), [(0, 0), (0, 1), (1, 0), (0, 1), (0, 0)])
+        self.assertIn("SMMU: not read to the end in 5 runs in a row", w.out)
+        self.assertEqual(len(w.calls("track")), 21)
+
+    def test_taking_the_unreadable_thread_out_of_the_note_ends_it(self):
+        w = self.w
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("  - mail:t1\n", "  - mail:t1\n  - mail:t2\n"))
+        w.reply("track", {**track([fact("m1"), fact("m2", "seen in the lab", unit="mail:t2")]), "covered": []}, {**track(), "covered": []},
+                {**track(), "covered": []}, track())
+        for day in (9, 10, 11):
             w.run(day)
-            self.assertEqual(w.daily(day).count(told), count, day)
-        self.assertEqual(len(w.calls("track")), 9)
+        self.assertIn("A thread of [[SMMU]] could not be read", w.daily(11))
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("  - mail:t2\n", "", 1))
+        w.run(14)
+        self.assertNotIn("Not completed", w.daily(14))
+        self.assertNotIn("seen in the lab", w.note("Issues/SMMU.md"))
+        self.assertIn("reproduced after resume", w.note("Issues/SMMU.md"))
 
     def test_unreachable_provider_is_named_in_plain_words(self):
         w = self.w
