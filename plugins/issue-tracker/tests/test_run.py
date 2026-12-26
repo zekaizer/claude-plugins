@@ -795,6 +795,22 @@ class DiscoveryTest(unittest.TestCase):
         w.run(16)
         self.assertNotIn("without a time", w.daily(16))
 
+    def test_a_request_no_note_has_shown_yet_does_not_use_its_notes_up(self):
+        """A run that dies after tracking, or cannot write the daily note, showed nothing."""
+        dying = {step: mock.patch.object(Runner, step, side_effect=KeyboardInterrupt) for step in ("summarize", "write_guide_note")}
+        refused = mock.patch.object(Runner, "write_daily", side_effect=VaultError("no space"))
+        for name, broken in {**dying, "daily note refused": refused}.items():
+            with self.subTest(name):
+                w = World()
+                w.issue(extra="threads:\n  - mail:t1\n")
+                w.reply("discover", self.asked("2026-12-07T10:00:00+09:00"), NO_DISCOVERY)
+                for day in (8, 9, 10):
+                    with broken, contextlib.suppress(KeyboardInterrupt):
+                        w.run(day)
+                for day in (11, 14, 15, 16):
+                    w.run(day)
+                    self.assertEqual("Kim asks" in w.daily(day), day < 16, day)
+
     def test_unanswered_request_returns_in_the_last_note_before_its_deadline(self):
         # The 11th is a Friday, so its note covers the weekend.
         for due, days in (("2026-12-15", {8, 9, 10, 15}), ("2026-12-13", {8, 9, 10, 11}), ("2026-12-10", {8, 9, 10}), ("2026-12-07", {8, 9, 10})):

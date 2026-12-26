@@ -1405,8 +1405,6 @@ class Runner:
         for iid in self.targets:
             self.state.issue(iid)["force"] = True
         self._checkpoint()
-        if refresh is None:
-            self.show_requests()
         if self.fresh:
             for issue in self.track_targets(refresh, exclusive=edit is not None):
                 try:
@@ -1425,6 +1423,8 @@ class Runner:
             self.summarize()
         self._checkpoint()
         self.write_guide_note()
+        if refresh is None:
+            self.show_requests()  # the state is not saved between this and the note: only a note that was written counts as shown
         self.write_daily()
         # The user reads the note of a scheduled day; a refresh or a run on another day leaves its news to the next one.
         days = self.cfg["schedule"]["days"]
