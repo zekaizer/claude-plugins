@@ -31,7 +31,7 @@ Then run `RUN probe vault`. It writes, lists and reads back `Daily/.probe.md` wi
 
 ## 3. Providers
 
-A provider is any source of messages: an MCP server, a CLI, or a skill. Offer the MCP servers and skills visible in this session and ask for CLI names. For each provider the user picks:
+A provider is any source of messages: an MCP server, a CLI, or a skill. Offer the MCP servers and skills visible in this session and ask for CLI names. One server that holds several sources, such as an archive of mail and chat, needs one provider per source, as `rooms`, `self_ids` and `link_template` differ: give them the same `tools`, and let each guide name its source and how to ask for that one alone. For each provider the user picks:
 
 1. Choose a short `name` (lowercase, no `:` or `/`).
 2. Build `tools` from read-only operations only. For MCP, name tools one by one. For a CLI, read its `--help` and allow subcommands as `Bash(<cmd> <sub>:*)`; never allow the bare command. For a skill, add `Skill(<name>)`. Never include anything that sends, posts, comments, edits or deletes. The allow rules in the user's own settings (`permissions.allow` in `~/.claude/settings.json`) apply to these calls too: if one covers an MCP tool or a command that sends or writes, tell the user, and offer to shut the other servers out with `claude.args = ["--strict-mcp-config", "--mcp-config", "<file>"]`, a file in the data directory with this tracker's servers only (not where the organization deploys a managed MCP file: Claude Code refuses to start with the flag there).
@@ -49,7 +49,7 @@ Create the instructions note at `<tracker_dir>/지침.md` (`Instructions.md` whe
 
 ## 5. Schedule and first run
 
-1. Confirm `[schedule]`, then run `RUN timer install`, also after an update or a change of `[schedule]`: systemd keeps what was installed last. A line starting with `note:` names variables that only this shell has; ask which of them the model needs and put those into `[claude.env]`. On WSL2, if it fails because systemd is off, tell the user to add `systemd=true` under `[boot]` in `/etc/wsl.conf` and run `wsl --shutdown`.
+1. Confirm `[schedule]`, then run `RUN timer install`, also after an update or a change of `[schedule]`: systemd keeps what was installed last. A line starting with `note:` names variables that only this shell has; ask which of them the model needs and put those into `[claude.env]`. On WSL2, if it fails because systemd is off, tell the user to add `systemd=true` under `[boot]` in `/etc/wsl.conf` and run `wsl --shutdown`. On plain Linux the timer runs only while the user is logged in: if the machine is on without a login at that hour, have them run `loginctl enable-linger`.
 2. Make the first run through the service, so that it runs exactly as every later one will: `systemctl --user restart issue-tracker.service`. It takes 5 to 15 minutes, longer than a foreground command may, so run it in the background and wait for it to end. After an update this step is not needed.
 3. Run `RUN doctor`, which also checks that run. Fix anything marked `FAIL`; when the run itself failed, go on from step 1 again.
 4. The first run creates at most `limits.new_issue_cap` issue notes and writes today's daily note. Show the user where the daily note is and that reading it is enough. To correct something, they edit the issue note (`status: dropped` for something that is no issue), and to track something by hand they create a note in `<tracker_dir>/Issues/` with just `title` and `status: active`.
