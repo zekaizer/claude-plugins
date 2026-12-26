@@ -2,12 +2,15 @@
 import argparse
 import difflib
 import fcntl
+import getpass
+import html
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -212,6 +215,52 @@ def unit_files(home, cfg):
     return {f"{UNIT}.service": service, f"{UNIT}.timer": timer}
 
 
+def on_wsl():
+    return "microsoft" in Path("/proc/sys/kernel/osrelease").read_text().lower()
+
+
+def _windows(exe, *args):
+    """Run a Windows program from WSL2. None when none can be started here."""
+    try:
+        return subprocess.run([exe, *args], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def task_command(home):
+    return f"{home / 'issue_tracker.py'} --home {home} timer run"
+
+
+def task_script(home, cfg):
+    """PowerShell that registers the Windows task. No double quotes in it: they do not survive the way into Windows."""
+    names = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    days = ",".join(name for key, name in zip(config.DAYS, names) if key in (cfg["schedule"]["days"] or config.DAYS))
+    at = datetime.strptime(cfg["schedule"]["time"], "%H:%M").strftime("%H:%M")
+    distro = f"-d {os.environ['WSL_DISTRO_NAME']} " if os.environ.get("WSL_DISTRO_NAME") else ""
+    # A start boundary without an offset follows the clock of Windows; the one -At makes carries the offset of today.
+    return "; ".join((
+        "$ErrorActionPreference = 'Stop'", "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+        f"$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless wsl.exe {distro}-u {getpass.getuser()} -- {sys.executable} {task_command(home)}'",
+        f"$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek {days} -At {at}", f"$t.StartBoundary = '2026-01-01T{at}:00'",
+        "$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 4)",
+        f"Register-ScheduledTask -TaskName '{UNIT}' -Action $a -Trigger $t -Settings $s -Force | Out-Null"))
+
+
+def task_problem(home, cfg, xml):
+    """Why the registered Windows task does not start the scheduled run when config.toml asks for it, or ""."""
+    xml = html.unescape(xml.replace("\0", ""))  # UTF-16 read as UTF-8 differs from it by the zeros
+    at = datetime.strptime(cfg["schedule"]["time"], "%H:%M").strftime("%H:%M")
+    if task_command(home) not in xml:
+        return "starts something else"
+    if re.search(r"<Settings>.*<Enabled>false</Enabled>", xml, re.S):
+        return "is switched off"
+    days = {d[:3].lower() for d in re.findall(r"<(\w+day) ?/>", xml)}
+    found = re.search(r"<StartBoundary>[^<T]*T(\d\d:\d\d)", xml)
+    if not found or found[1] != at or days != set(cfg["schedule"]["days"] or config.DAYS):
+        return "has other days or another time than [schedule]"
+    return ""
+
+
 def _systemctl(*args):
     return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
 
@@ -243,11 +292,35 @@ def cmd_timer(home, a):
             (unit_dir() / name).unlink(missing_ok=True)
         _systemctl("daemon-reload")
         print("timer removed")
+        if on_wsl():
+            task = _windows("schtasks.exe", "/query", "/tn", UNIT)
+            if task and task.returncode == 0:
+                task = _windows("schtasks.exe", "/delete", "/tn", UNIT, "/f")
+                left = not task or task.returncode
+            else:
+                left = not task
+            print(f"the Windows task could not be removed: delete {UNIT} in Task Scheduler if it is there" if left else "no Windows task left")
         return 0
+    if a.action == "run":
+        # WSL stops soon after the last command from Windows ends, so this one lasts until the repeats of a failed run are over.
+        _systemctl("start", f"{UNIT}.service")
+        while (state := _systemctl("show", "-p", "ActiveState", "--value", f"{UNIT}.service").stdout.strip()) == "activating":
+            time.sleep(20)
+        return 1 if state == "failed" else 0
+    if a.action == "windows" and not on_wsl():
+        print("a Windows task is only for WSL2; here the systemd timer is enough", file=sys.stderr)
+        return 2
     try:
         cfg = config.load(home / "config.toml")
     except (OSError, ValueError) as e:
         return config_error(home, e)
+    if a.action == "windows":
+        r = _windows("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", task_script(home, cfg))
+        if not r or r.returncode:
+            print(f"could not register the Windows task: {r.stderr.strip() if r else 'Windows programs do not start from this shell'}", file=sys.stderr)
+            return 1
+        print(f"Windows task {UNIT} registered")
+        return 0
     unit_dir().mkdir(parents=True, exist_ok=True)
     for name, text in unit_files(home, cfg).items():
         (unit_dir() / name).write_text(text)
@@ -386,6 +459,14 @@ def cmd_doctor(home, a):
         shell = re.compile(r"(?m)^Environment=.*\n|(?<=^ExecStart=)\S+")
         report(all(shell.sub("", installed_units[name]) == shell.sub("", text) for name, text in unit_files(home, cfg).items()),
                "systemd units as config.toml and this version ask for", "run: issue_tracker.py timer install")
+    if on_wsl():
+        task = _windows("schtasks.exe", "/query", "/tn", UNIT, "/xml")
+        if task:
+            problem = task_problem(home, cfg, task.stdout) if task.returncode == 0 else "does not exist"
+            report(not problem, f"Windows task that starts the scheduled run{' ' + problem if problem else ''}",
+                   "run: issue_tracker.py timer windows. Without it the run waits until you open WSL")
+        else:
+            print("?    Windows task that starts the scheduled run could not be checked: Windows programs do not start from this shell")
     if run_in_progress(home):
         print("ok   a run is in progress")
         return 1 if bad else 0
@@ -393,7 +474,8 @@ def cmd_doctor(home, a):
     due, last = last_due(cfg, datetime.fromisoformat(a.now) if a.now else datetime.now(tz)), last_run(home)
     if not last or last[0] < due:
         report(False, f"no run since {last[0]}, though one was due on {due}" if last else "no run yet",
-               "the machine was off, or you were not logged in (`loginctl enable-linger` lets the timer run without a login), or the run died at once: "
+               ("Windows was off or nobody was logged in to it, " if on_wsl() else
+                "the machine was off, or you were not logged in (`loginctl enable-linger` lets the timer run without a login), ") + "or the run died at once: "
                f"see journalctl --user -u {UNIT}. To make the note now, run: issue_tracker.py run")
         return 1
     day, log, lines = last
@@ -425,8 +507,8 @@ def main(argv=None):
     edit.add_argument("--dry-run", action="store_true", help="print the diff, write nothing")
     edit.add_argument("--now", help=argparse.SUPPRESS)
     sub.add_parser("install", help="copy the runner into --home")
-    timer = sub.add_parser("timer", help="manage the systemd user timer")
-    timer.add_argument("action", choices=["install", "remove", "status"])
+    timer = sub.add_parser("timer", help="manage the systemd user timer, and on WSL2 the Windows task that starts the scheduled run")
+    timer.add_argument("action", choices=["install", "windows", "remove", "status", "run"])
     probe = sub.add_parser("probe", help="test the vault or a provider with real run flags")
     probe.add_argument("target", help='"vault" or a provider name')
     doctor = sub.add_parser("doctor", help="check the installation")

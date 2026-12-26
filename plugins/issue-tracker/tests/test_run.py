@@ -4501,8 +4501,8 @@ class ProbeTest(unittest.TestCase):
                 self.assertRegex(out.getvalue(), "config: language .*\nrun /issue-tracker:setup or fix .*config.toml")
 
 
-class DoctorTest(unittest.TestCase):
-    """The schedule is Monday to Friday at 06:30. The 9th is a Wednesday, the 12th a Saturday. The user's own systemd is never asked."""
+class InstalledTest(unittest.TestCase):
+    """An installation with its timer. The schedule is Monday to Friday at 06:30. The 9th is a Wednesday, the 12th a Saturday. The user's own systemd is never asked."""
 
     def setUp(self):
         self.w = w = World()
@@ -4513,7 +4513,8 @@ class DoctorTest(unittest.TestCase):
         (w.home / "tracker" / "__init__.py").write_text(f'__version__ = "{__version__}"\n')
         done = subprocess.CompletedProcess([], 0, stdout="enabled\n", stderr="")
         for patch in (mock.patch.dict(os.environ, {"HOME": str(w.tmp)}), mock.patch("tracker.cli._systemctl", return_value=done),
-                      mock.patch.object(Path, "home", return_value=w.tmp), mock.patch("tracker.cli.PKG", w.home / "tracker")):
+                      mock.patch.object(Path, "home", return_value=w.tmp), mock.patch("tracker.cli.PKG", w.home / "tracker"),
+                      mock.patch("tracker.cli.on_wsl", return_value=False)):
             patch.start()
             self.addCleanup(patch.stop)
         self.units = w.tmp / ".config" / "systemd" / "user"
@@ -4538,6 +4539,8 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(len(found), 1, self.w.out)
         return found[0]
 
+
+class DoctorTest(InstalledTest):
     def test_a_run_that_did_everything_passes(self):
         self.w.run(9)
         self.assertEqual(self.fails(), [])
@@ -4657,6 +4660,99 @@ class DoctorTest(unittest.TestCase):
         config = w.home / "config.toml"
         config.write_text(config.read_text().replace('self_ids = ["me@example.com"]\n', ""))
         self.assertRegex(self.the_fail(), "FAIL provider mail: .*self_ids")
+
+
+class WindowsTaskTest(InstalledTest):
+    """On WSL2 the timer fires only while WSL runs, so a Windows task starts it. No test starts a Windows program."""
+
+    XML = """<?xml version="1.0" encoding="UTF-16"?><Task><Triggers><CalendarTrigger><StartBoundary>2026-12-01T{time}:00</StartBoundary>
+<ScheduleByWeek><WeeksInterval>1</WeeksInterval><DaysOfWeek>{days}</DaysOfWeek></ScheduleByWeek></CalendarTrigger></Triggers>
+<Settings>{settings}</Settings><Actions><Exec><Command>conhost.exe</Command><Arguments>--headless wsl.exe {command}</Arguments></Exec></Actions></Task>"""
+
+    def setUp(self):
+        super().setUp()
+        self.windows = mock.Mock(return_value=self.answer(self.xml()))
+        for patch in (mock.patch("tracker.cli.on_wsl", return_value=True), mock.patch("tracker.cli._windows", self.windows),
+                      mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": "Ubuntu-26.04"})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def xml(self, time="06:30", days=("Monday", "Tuesday", "Wednesday", "Thursday", "Friday"), settings="", command=None):
+        return self.XML.format(time=time, days="".join(f"<{d} />" for d in days), settings=settings,
+                               command=command or f"/usr/bin/python3 {self.w.home}/issue_tracker.py --home {self.w.home} timer run")
+
+    def answer(self, text="", code=0):
+        return subprocess.CompletedProcess([], code, stdout=text, stderr="")
+
+    def test_a_task_that_does_not_fit_the_schedule_fails(self):
+        self.w.run(9)
+        for name, reply in (("none", self.answer(code=1)), ("time", self.answer(self.xml(time="07:15"))), ("days", self.answer(self.xml(days=("Monday",)))),
+                            ("switched off", self.answer(self.xml(settings="<Enabled>false</Enabled>"))), ("other command", self.answer(self.xml(command="systemctl")))):
+            with self.subTest(name):
+                self.windows.return_value = reply
+                self.assertRegex(self.the_fail(), "FAIL .*Windows task.*\n.*timer windows")
+        config = self.w.home / "config.toml"
+        config.write_text(config.read_text() + "[schedule]\ndays = []\n")
+        self.timer("install")
+        self.windows.return_value = self.answer(self.xml(days=("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")))
+        self.assertEqual(self.fails(), [])
+
+    def test_a_task_that_fits_passes_in_whatever_encoding_windows_shows_it(self):
+        self.w.run(9)
+        for text in (self.xml(), self.xml().encode("utf-16").decode("utf-8", "replace")):
+            self.windows.return_value = self.answer(text)
+            self.assertEqual(self.fails(), [])
+            self.assertIn("ok   Windows task", self.w.out)
+
+    def test_a_task_that_cannot_be_asked_about_is_no_failure(self):
+        self.w.run(9)
+        self.windows.return_value = None
+        self.assertEqual(self.fails(), [])
+        self.assertIn("could not be checked", self.w.out)
+
+    def test_the_task_is_registered_for_the_days_and_time_of_the_config(self):
+        config = self.w.home / "config.toml"
+        config.write_text(config.read_text() + '[schedule]\ndays = ["mon", "sun"]\ntime = "7:05"\n')
+        self.assertEqual(self.timer("windows"), 0)
+        exe, *args = self.windows.call_args[0]
+        script = args[-1]
+        self.assertEqual(exe, "powershell.exe")
+        self.assertNotIn('"', script)  # WSL would have to quote it for Windows
+        for part in ("-DaysOfWeek Monday,Sunday -At 07:05", "'2026-01-01T07:05:00'", "-TaskName 'issue-tracker'", "wsl.exe -d Ubuntu-26.04 -u ",
+                     f"{self.w.home}/issue_tracker.py --home {self.w.home} timer run'"):
+            self.assertIn(part, script)
+
+    def test_a_task_that_cannot_be_registered_says_why(self):
+        for reply, words in ((None, "Windows programs"), (subprocess.CompletedProcess([], 1, "", "Access is denied."), "Access is denied.")):
+            self.windows.return_value = reply
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(self.timer("windows"), 1)
+            self.assertIn(words, err.getvalue())
+        with mock.patch("tracker.cli.on_wsl", return_value=False), contextlib.redirect_stderr(err):
+            calls = self.windows.call_count
+            self.assertEqual((self.timer("windows"), self.windows.call_count), (2, calls))
+
+    def test_removing_the_timer_removes_the_task(self):
+        self.timer("remove")
+        self.assertEqual(self.windows.call_args[0], ("schtasks.exe", "/delete", "/tn", "issue-tracker", "/f"))
+        self.windows.return_value = self.answer(code=1)
+        self.timer("remove")
+        self.assertNotIn("/delete", self.windows.call_args[0])
+        self.windows.return_value = None
+        self.w.out = io.StringIO()
+        with contextlib.redirect_stdout(self.w.out):
+            main(["--home", str(self.w.home), "timer", "remove"])
+        self.assertIn("Task Scheduler", self.w.out.getvalue())
+
+    def test_what_the_task_starts_waits_for_the_repeats_of_a_failed_run(self):
+        """WSL stops half a minute after the last command from Windows ends, and with it a run or a wait for the next one."""
+        for last, code in (("inactive", 0), ("failed", 1)):
+            states = iter(["activating", "activating", last])
+            systemctl = mock.Mock(side_effect=lambda *a: self.answer(next(states) + "\n" if a[0] == "show" else ""))
+            with mock.patch("tracker.cli._systemctl", systemctl), mock.patch("tracker.cli.time.sleep") as sleep:
+                self.assertEqual((self.timer("run"), sleep.call_count), (code, 2))
+            self.assertEqual(systemctl.mock_calls[0], mock.call("start", "issue-tracker.service"))
 
 
 class CrashTest(unittest.TestCase):

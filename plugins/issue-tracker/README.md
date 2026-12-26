@@ -19,7 +19,7 @@ Each morning a scheduled runner asks Claude to read what changed in your mail, c
 /issue-tracker:setup
 ```
 
-`setup` asks where your vault is, which message sources to read, and what you care about, then tests each piece with the same flags a scheduled run uses and installs a systemd timer.
+`setup` asks where your vault is, which message sources to read, and what you care about, then tests each piece with the same flags a scheduled run uses and installs a systemd timer. On WSL2 it also offers to register a Windows task named `issue-tracker`, as WSL and its timers stop when the last window closes. `/issue-tracker:setup --uninstall` removes both.
 
 A scheduled run that fails or can read no message is started again up to three times, 15 minutes apart. The daily note written meanwhile says so, and the next one replaces it.
 
@@ -62,8 +62,9 @@ Configuration and state live in the plugin data directory (`~/.claude/plugins/da
 | `RUN issues [ISSUE_ID]` | Lists issues as JSON, or shows one in full |
 | `RUN edit ISSUE_ID [--dry-run] < patch.json` | Applies a patch to one issue, prints the diff and re-tracks it; `--dry-run` only prints |
 | `RUN probe vault` / `RUN probe <provider>` | Tests one piece with real run flags |
-| `RUN timer install` / `remove` / `status` | Manages the systemd user timer |
-| `RUN doctor` | Checks the installation, the installed timer and the last daily run |
+| `RUN timer install` / `remove` / `status` | Manages the systemd user timer. `remove` takes the Windows task along |
+| `RUN timer windows` | On WSL2: registers the Windows task that starts the scheduled run (by `RUN timer run`) at the time of `[schedule]` |
+| `RUN doctor` | Checks the installation, the installed timer, on WSL2 the Windows task, and the last daily run |
 
 ## Development
 
