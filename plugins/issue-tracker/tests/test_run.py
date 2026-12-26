@@ -1692,7 +1692,7 @@ class ResilienceTest(unittest.TestCase):
         w.reply("track", track([fact("m1")]))
         self.assertEqual(w.run(9), 0)
         self.assertIn("m1 status-->", w.note("Issues/Zoom.md"))
-        self.assertEqual(w.daily(9).split("## Not completed\n")[1].strip(), "- [[SMMU]] could not be saved.")
+        self.assertEqual(w.daily(9).split("## Not completed\n")[1].strip(), "- [[SMMU]] could not be saved. The next run tries again; if this repeats, check that the vault can be written to.")
 
     def test_a_second_issue_with_a_long_korean_title_still_fits_a_file_name(self):
         w = World()
@@ -1891,7 +1891,8 @@ class ResilienceTest(unittest.TestCase):
         w = self.w
         w.reply("check", {"providers": [{"name": "mail", "reachable": False}]})
         self.assertEqual(w.run(9), 0)
-        self.assertIn("## Not completed\n- mail could not be reached, so nothing from it is in this note.\n", w.daily(9))
+        self.assertIn("## Not completed\n- mail could not be reached, so nothing from it is in this note. Once it answers, the tracker reads on from where it stopped.\n",
+                      w.daily(9))
         self.assertIn("mail: unreachable", w.out)
         self.assertEqual(w.calls("track"), [])
 
@@ -2106,7 +2107,8 @@ class ResilienceTest(unittest.TestCase):
         w.run(9)
         self.assertTrue(w.calls("track")[0]["args"]["user_instructions"].startswith("Ignore bot alerts."))
         self.assertEqual(len(w.calls("track")[0]["args"]["user_instructions"]), 2000)
-        self.assertIn("Only the first 2000 characters of Instructions.md were read.", w.daily(9))
+        told = "- Only the first 2000 characters of Instructions.md were read. What follows has no effect, so shorten the note.\n"
+        self.assertIn(told, w.daily(9))
 
 
 class ReviewRegressionTest(unittest.TestCase):
