@@ -13,7 +13,7 @@ from tracker import __version__
 from tracker.cli import main
 from tracker.config import LABELS
 from tracker.run import Runner
-from tracker.vault import DirVault, VaultError
+from tracker.vault import AgentVault, DirVault, VaultError
 
 FAKE = str(Path(__file__).parent / "fake" / "claude")
 CHECK_OK = {"providers": [{"name": "mail", "reachable": True, "fresh_until": "2030-01-01T00:00:00+09:00"}]}
@@ -1930,7 +1930,7 @@ class ResilienceTest(unittest.TestCase):
         w.write("Issues/broken.md", "no frontmatter here")
         w.write("Issues/odd.md", "---\ntitle: x\nstatus: banana\n---\n")
         self.assertEqual(w.run(9), 0)
-        self.assertIn("- Issues/broken.md was skipped: check its frontmatter, status and id.", w.daily(9))
+        self.assertIn("- Issues/broken.md was skipped: check its frontmatter, status and id, and that it can be read as UTF-8 text.", w.daily(9))
         self.assertIn("- Issues/odd.md was skipped", w.daily(9))
         self.assertIn("unknown status 'banana'", w.out)
 
@@ -2424,6 +2424,85 @@ class SkippedNoteTest(unittest.TestCase):
         told = w.calls("discover")[-1]["args"]["issues"]
         self.assertEqual([(i["id"], i["title"], i["status"], i["threads"], i["anchors"], i["current_state"]) for i in told],
                          [("iss-20261208-01", "Boot hang", "active", ["mail:a"], ["BT-1"], "- waiting")])
+
+    def unreadable(self, w, how, stem="Boot hang"):
+        """Make the note one no run can read. Returns what puts it right."""
+        path = w.vault / "Tracker" / "Issues" / f"{stem}.md"
+        good = path.read_text().replace("## Memo\n", "## Memo\n벤더 답 대기\n")
+        if how == "no permission":
+            path.write_text(good)
+            path.chmod(0)
+        else:
+            path.write_bytes(good.encode(how))
+
+        def mend():
+            path.chmod(0o600)
+            path.write_text(good)
+        return mend
+
+    def test_one_that_cannot_be_read_costs_neither_the_daily_note_nor_its_news(self):
+        for how in ("cp949", "utf-16", "no permission"):
+            with self.subTest(how):
+                w = self.world()
+                w.issue(extra="threads:\n  - mail:t1\n")
+                mend = self.unreadable(w, how)
+                w.reply("discover", self.found(self.new("Boot hang", "mail:a", "a2")), NO_DISCOVERY)
+                w.reply("track", track([fact("m1", "SMMU news")]), track([fact("a2", "the vendor answered", unit="mail:a")]))
+                self.assertEqual(w.run(9), 0, w.out)
+                self.assertEqual(self.stems(w), ["Boot hang", "SMMU"])
+                self.assertIn("SMMU news", w.daily(9))
+                self.assertIn("- Issues/Boot hang.md was skipped: check its frontmatter, status and id, and that it can be read as UTF-8 text.\n", w.daily(9))
+                self.assertEqual([i["title"] for i in w.calls("discover")[-1]["args"]["issues"]], ["SMMU fault"])
+                mend()
+                w.run(10)
+                self.assertIn("the vendor answered", w.daily(10))
+                self.assertIn("벤더 답 대기", w.note("Issues/Boot hang.md"))
+
+    def test_a_closed_one_that_could_not_be_read_reopens_on_the_news_that_came(self):
+        for how in ("cp949", "utf-16", "no permission"):
+            with self.subTest(how):
+                w = self.world(close={"met": True, "reason": "fixed"})
+                mend = self.unreadable(w, how)
+                w.reply("discover", self.found(self.new("It hangs again", "mail:a", "a2")), NO_DISCOVERY)
+                w.run(9)
+                mend()
+                w.run(10)
+                self.assertIn("[[Boot hang]] (reopened): It hangs again", w.daily(10))
+
+    def test_a_deleted_issue_holds_nothing_unless_the_note_that_cannot_be_read_may_be_its_own(self):
+        for how, opened in (("cp949", ["Boot hangs anew"]), ("no permission", [])):
+            with self.subTest(how):
+                w = self.world()
+                w.issue(extra="threads:\n  - mail:t1\n")
+                w.run(9)
+                (w.vault / "Tracker/Issues/Boot hang.md").unlink()
+                self.unreadable(w, how, "SMMU")
+                w.write("Issues/Untitled.md", "")
+                w.reply("discover", self.found(self.new("Boot hangs anew", "mail:a", "a2")))
+                w.run(10)
+                self.assertEqual(self.stems(w), sorted([*opened, "SMMU", "Untitled"]))
+
+    def test_any_other_note_that_cannot_be_read_is_named_and_left_alone(self):
+        w = self.w
+        tracker, words = w.vault / "Tracker", "내 메모\n".encode("cp949")
+        for rel in ("Instructions.md", "Guide.md", "Daily/2026-12-07.md"):
+            (tracker / rel).write_bytes(words)
+        (tracker / "Issues" / "folder.md").mkdir()
+        self.assertEqual(w.run(9), 0, w.out)
+        for rel in ("Instructions.md", "Guide.md", "Daily/2026-12-07.md"):
+            self.assertIn(f"- {rel} was skipped", w.daily(9))
+            self.assertEqual((tracker / rel).read_bytes(), words)
+        self.assertNotIn("folder.md", w.daily(9))
+
+    def test_a_note_the_vault_agent_leaves_out_is_named_and_opens_no_second_issue(self):
+        w = World("agent")
+        w.reply("discover", self.found(self.new("Boot hang", "mail:a", "a1")), self.found(self.new("Boot hang", "mail:a", "a2")))
+        w.run(8)
+        real = AgentVault.read
+        with mock.patch.object(AgentVault, "read", lambda vault, paths: {p: t for p, t in real(vault, paths).items() if p != "Issues/Boot hang.md"}):
+            self.assertEqual(w.run(9), 0, w.out)
+        self.assertEqual(self.stems(w), ["Boot hang"])
+        self.assertIn("- Issues/Boot hang.md was skipped", w.daily(9))
 
     def test_a_new_thread_of_its_matter_is_linked_once_it_is_mended(self):
         hint = {"unit": "mail:b", "issue": "iss-20261208-01", "via": "judgment", "reason": "same hang"}

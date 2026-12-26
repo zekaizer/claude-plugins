@@ -26,6 +26,7 @@ _UNREAD_RUNS = 3  # runs in a row an issue may stay partly unread before the dai
 _LATE_DAYS = 7  # a promised date that passed longer ago is old news, as on the first run of this version
 _UNREAD_AGAIN = 5  # runs until it says so again: a week of working days
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
+_UNREADABLE = "it cannot be read as UTF-8 text"
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
 _MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
 _REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request, besides the last one before its deadline
@@ -228,7 +229,10 @@ class Runner:
         daily_paths = sorted(p for p in paths if p.startswith("Daily/"))[-14:]
         extra = [p for p in (self.L["instructions"], self.L["guide_note"]) if p in paths]
         texts = self.vault.read(issue_paths + daily_paths + extra)
-        self.guide_note = texts.get(self.L["guide_note"]) if self.L["guide_note"] in paths else None
+        for path in daily_paths + extra:
+            if path not in texts:
+                self._name_skipped(path, _UNREADABLE)
+        self.guide_note = texts.get(self.L["guide_note"], "") if self.L["guide_note"] in paths else None
         cap = self.lim["instructions_max_chars"]
         self.instructions = texts.get(self.L["instructions"], "")
         if len(self.instructions) > cap:
@@ -237,10 +241,15 @@ class Runner:
         self.dailies = {p: texts[p] for p in daily_paths if p in texts}
         self.taken_stems = {PurePosixPath(p).stem for p in issue_paths}
         self.taken_ids = {m for t in texts.values() for m in re.findall(r"^id:\s*[\"']?(iss-\d{8}-\d{2})", t, re.M)}
+        unknown = False
         for path in issue_paths:
             if path in texts:
                 self._index(path, texts[path])
-        self._hold()
+            else:
+                scraps = self.vault.read_garbled(path)
+                unknown |= not scraps
+                self._skip(Issue(path, salvage(scraps), ""), _UNREADABLE)
+        self._hold(unknown)
         for issue in list(self.issues.values()):
             if issue.status == "candidate":
                 self._settle_candidate(issue)
@@ -268,12 +277,21 @@ class Runner:
             return
         self.issues[issue.id] = issue
 
+    def _name_skipped(self, path, why):
+        self.problem(f"{path}: skipped, {why}", "n_skipped", path)
+
     def _skip(self, issue, why):
-        self.problem(f"{issue.path}: skipped, {why}", "n_skipped", issue.path)
+        self._name_skipped(issue.path, why)
         self.skipped.append(issue)
 
-    def _hold(self):
-        """Let skipped notes keep what they hold, so that the same matter gets no second issue, and have each read again once it is mended."""
+    def _hold(self, unknown):
+        """Let skipped notes keep what they hold, so that the same matter gets no second issue, and have each read again once it is mended.
+
+        unknown: one of them could not even be opened, so it may be any issue the state knows and no note stands for.
+        """
+        if unknown:
+            ids = {i.id for i in self._all()}
+            self.skipped += [Issue("", Note(f"---\nid: {iid}\n---\n"), "") for iid in self.state.data["issues"] if iid not in ids]
         for issue in self.skipped:
             note = issue.note
             if issue.id in self.issues:
@@ -732,7 +750,7 @@ class Runner:
                 # Resting issues pile up over the months, so only the open ones carry their state.
                 **({"current_state": i.note.section(self.L["state"]).strip()} if i.status == "active" else {}),
                 **({"quiet": True} if i in quiet else {}),
-            } for i in known.values()],
+            } for i in known.values() if i.original],
             "history_since": (self.now - timedelta(days=self.lim["backfill_days"])).isoformat(),
             "open_requests": [{"id": k, "unit": r.get("unit", k), "title": r["title"]} for k, r in self._open_requests().items()],
         }
@@ -879,7 +897,7 @@ class Runner:
                 continue
             known = self._known(units, anchors)
             if known in self.skipped:
-                self.ops.append(f"not opened, {known.path} holds its thread or ticket key: {title}")
+                self.ops.append(f"not opened, a skipped note holds its thread or ticket key: {title}")
                 if known.id:
                     self._put_off(known.id, title, units)
             elif known and known.status in ("active", *_RESTING):

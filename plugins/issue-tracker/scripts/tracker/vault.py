@@ -1,5 +1,6 @@
 """Vault access: direct files, or a vault agent driven by the user's guide."""
 import os
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
 from pathlib import Path
 
 from .agent import AgentError
@@ -19,16 +20,30 @@ class VaultError(Exception):
 
 
 class DirVault:
-    """Paths are POSIX, relative to the tracker directory."""
+    """Paths are POSIX, relative to the tracker directory. A read leaves out a note that is gone or cannot be read."""
 
     def __init__(self, root):
         self.root = Path(root)
 
     def list(self):
-        return sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*.md"))
+        return sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*.md") if not os.path.isdir(p))
 
     def read(self, paths):
-        return {p: (self.root / p).read_text(encoding="utf-8") for p in paths if (self.root / p).is_file()}
+        notes = {}
+        for p in paths:
+            try:
+                notes[p] = (self.root / p).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                pass
+        return notes
+
+    def read_garbled(self, path):
+        """What can be made out of a note in another encoding: property names, ids and most threads. "" when it cannot be opened."""
+        try:
+            data = (self.root / path).read_bytes()
+        except OSError:
+            return ""
+        return data.decode("utf-16" if data[:2] in (BOM_UTF16_LE, BOM_UTF16_BE) else "utf-8", "replace")
 
     def write(self, path, text):
         target = self.root / path
@@ -62,6 +77,9 @@ class AgentVault:
             return {}
         notes = self._call("read", _READ, paths=list(paths))["notes"]
         return {n["path"]: n["content"] for n in notes if n["path"] in paths}
+
+    def read_garbled(self, path):
+        return ""
 
     def write(self, path, text):
         after = self._call("write", _WRITE, path=path, content=text)["content_after"]

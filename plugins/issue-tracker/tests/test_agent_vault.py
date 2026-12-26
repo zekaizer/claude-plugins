@@ -154,6 +154,15 @@ class DirVaultTest(VaultContract, unittest.TestCase):
             self.assertIn(path, str(cm.exception))
 
 
+    def test_a_note_that_cannot_be_read_is_left_out(self):
+        for name, content in (("a.md", "가".encode("cp949")), ("b.md", b"b"), ("c.md", b"c")):
+            (self.vault.root / name).write_bytes(content)
+        (self.vault.root / "c.md").chmod(0)
+        (self.vault.root / "folder.md").mkdir()
+        self.assertEqual(self.vault.list(), ["a.md", "b.md", "c.md"])
+        self.assertEqual(self.vault.read(["a.md", "b.md", "c.md"]), {"b.md": "b"})
+
+
 class AgentVaultTest(VaultContract, unittest.TestCase):
     def setUp(self):
         self.fake = FakeDir()
