@@ -1271,6 +1271,16 @@ class ResilienceTest(unittest.TestCase):
         self.assertIn("m1 status-->", w.note("Issues/Zoom.md"))
         self.assertEqual(w.daily(9).split("## Not completed\n")[1].strip(), "- [[SMMU]] could not be saved.")
 
+    def test_a_second_issue_with_a_long_korean_title_still_fits_a_file_name(self):
+        w = World()
+        title = "가" * 90
+        w.write(f"Issues/{'가' * 80}.md", f"---\ntitle: {title}\nstatus: active\n---\n")
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [
+            {"title": title, "summary": "s", "units": ["mail:u1"], "messages": ["m1"], "anchors": [], "role": "owner", "impact": "fault", "favored": False}]})
+        self.assertEqual(w.run(9), 0, w.out)
+        self.assertEqual(len(list((w.vault / "Tracker/Issues").iterdir())), 2, w.out)
+        self.assertNotIn("Not completed", w.daily(9))
+
     def test_a_daily_note_the_disk_refuses_ends_the_run_with_an_error_not_a_crash(self):
         w = self.w
         (w.vault / "Tracker" / "Daily").write_text("a file where the folder should be")

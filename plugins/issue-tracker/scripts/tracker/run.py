@@ -19,6 +19,7 @@ _ID_RE = re.compile(r"iss-\d{8}-\d{2}")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣_.@:+=,;~$%&/-]+")
 # No quotes, brackets, parentheses, spaces, `|` or `^`: the URL must stay inert inside a markdown link.
 _URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#@!$&*+,;=%-]+")
+_STEM_BYTES = 230  # a file name holds 255 bytes, and an issue id, ".md" and ".tmp" may follow the stem
 _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add", "anchors_remove")
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
 _UNREAD_RUNS = 3  # runs in a row an issue may stay partly unread before the daily note says so
@@ -80,7 +81,8 @@ def parse_date(value):
 
 def file_stem(title):
     stem = re.sub(r'[\\/:*?"<>|#^\[\]]', " ", title)
-    return " ".join(stem.split())[:80].strip(" .") or "issue"
+    stem = " ".join(stem.split())[:80].encode()[:_STEM_BYTES].decode(errors="ignore")
+    return stem.strip(" .") or "issue"
 
 
 class Runner:
