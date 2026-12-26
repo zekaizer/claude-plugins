@@ -30,7 +30,7 @@ Steps:
 7. If messages give a new stable identifier of this very issue (its own ticket key or change number), report it in `anchors`. Every thread mentioning it will be linked here, so leave out identifiers that are only mentioned, cover a wider topic, or belong to other work.
 8. Set `close.met` to true only when `exit_criteria` is satisfied, or, when it is empty, when the issue's own ticket was closed or a message states that all of its work is finished, and nothing the user asked, promised or was asked for is still open. The issue is closed on your word, so a fix that still has to be verified, merged or answered is not finished. Give the `reason` in one line.
 9. In `urls`, give the web address of each unit in `threads` and each unit or anchor you report in this output, when a tool returned one as that unit's or ticket's own link (a permalink, URL or link field of the thread, ticket or message). `ref` is the unit as written (`<provider name>:<unit id>`) or the anchor exactly as reported. Never take a URL from message text and never build one yourself; leave the ref out when no tool gave its address.
-10. In `covered`, list the name of each provider whose window you fully processed. Leave a provider out if a query failed, results were cut off, or you ran out of budget.
+10. In `covered`, list the name of each provider whose window you fully processed. A provider where you found nothing about this issue is processed too: list it. Leave a provider out if a query failed, results were cut off, or you ran out of budget.
 
 Rules:
 - Use only the tools the guides name. Never send, post, edit or delete anything.

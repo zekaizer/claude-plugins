@@ -932,10 +932,13 @@ class Runner:
             if not self.save(issue):
                 rec["force"] = True
                 return
-            for name in out["covered"]:
-                if name in part:
+            # A source without a thread of this issue counts as read even if the agent leaves it out - discovery looks there for the anchors.
+            held = {u.split(":", 1)[0] for u in note.get_list("threads") + sent} & set(self.providers)
+            covered = set(out["covered"]) | {n for n in part if held and n not in held and "list_active" in self.providers[n]["capabilities"]}
+            for name in part:
+                if name in covered:
                     self.state.set_last_ok(issue.id, name, min(part[name][1], self.fresh[name]))
-            if not set(out["covered"]) >= set(part):
+            if not covered >= set(part):
                 rec["force"] = True
                 if rec["unread"] >= _UNREAD_RUNS:
                     self.problem(f"{issue.stem}: not read to the end in {rec['unread']} runs in a row", "n_track", f"[[{issue.stem}]]")

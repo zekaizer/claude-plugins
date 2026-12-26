@@ -1573,6 +1573,55 @@ class ResilienceTest(unittest.TestCase):
         w.run(9)
         self.assertNotIn("mail", w.state()["issues"]["iss-20261209-01"]["last_ok"])
 
+    def two_sources(self, threads="  - mail:t1\n", capabilities=""):
+        """A run where the tracking agent answers `covered: ["mail"]` though it was sent to chat as well."""
+        w = World()
+        w.issue(extra=f"threads:\n{threads}" if threads else "")
+        cfg = w.home / "config.toml"
+        cfg.write_text(f'{cfg.read_text()}[[providers]]\nname = "chat"\nguide = "guides/mail.md"\ntools = ["mcp__chat__search"]\n{capabilities}')
+        w.reply("check", {"providers": [{**CHECK_OK["providers"][0], "name": n} for n in ("mail", "chat")]})
+        w.reply("discover", {**NO_DISCOVERY, "covered": ["mail", "chat"]})
+        return w
+
+    def test_a_source_without_a_thread_of_the_issue_is_read_though_the_agent_leaves_it_out(self):
+        w = self.two_sources()
+        w.reply("track", track([fact("m1")], close={"met": True, "reason": "fixed"}))
+        w.run(9)
+        self.assertEqual(set(w.state()["issues"][ISS]["last_ok"]), {"mail", "chat"})
+        self.assertIn("status: closed", w.note("Issues/SMMU.md"))
+        w.run(10)
+        self.assertEqual(len(w.calls("track")), 1)
+
+    def test_a_source_the_agent_leaves_out_is_read_again_where_only_tracking_can_find_what_it_holds(self):
+        search_only = 'capabilities = ["search", "thread"]\n'
+        for name, threads, capabilities, answer in (
+                ("holds a thread", "  - mail:t1\n  - chat:c1\n", "", track()),
+                ("holds a thread this answer found", "  - mail:t1\n", "", track(links=[{"unit": "chat:c1", "via": "anchor"}])),
+                ("no thread anywhere", "", "", track()),
+                ("only a thread of a source taken out of the config", "  - gone:g1\n", "", track()),
+                ("discovery cannot list it", "  - mail:t1\n", search_only, track())):
+            with self.subTest(name):
+                w = self.two_sources(threads, capabilities)
+                w.reply("track", answer)
+                w.run(9)
+                self.assertEqual(set(w.state()["issues"][ISS]["last_ok"]), {"mail"})
+                w.run(10)
+                self.assertEqual(len(w.calls("track")), 2)
+
+    def test_a_thread_whose_link_was_not_saved_keeps_its_source_unread(self):
+        w = self.two_sources()
+        w.reply("track", {**track(), "covered": ["mail", "chat"]}, track())
+        w.run(9)
+        w.reply("discover", {**NO_DISCOVERY, "covered": ["mail", "chat"], "link_hints": [{"unit": "chat:c1", "issue": ISS, "via": "anchor"}]},
+                {**NO_DISCOVERY, "covered": ["mail", "chat"]})
+        with refusing("Issues/"):
+            w.run(10)
+        self.assertNotIn("chat:c1", w.note("Issues/SMMU.md"))
+        before = len(w.calls("track"))
+        for day in (11, 14):
+            w.run(day)
+        self.assertEqual([c["args"]["backfill_units"] for c in w.calls("track")[before:]], [["chat:c1"], ["chat:c1"]])
+
     def test_an_issue_that_cannot_be_read_to_the_end_is_told_from_the_third_run_on(self):
         w = self.w
         told = "- No news could be read for [[SMMU]]. The next run tries again.\n"
