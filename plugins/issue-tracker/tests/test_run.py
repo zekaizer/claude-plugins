@@ -591,6 +591,18 @@ class AutomaticTest(unittest.TestCase):
                 w.run(16)
                 self.assertIn("- [[SMMU]] (closed): no news for 15 days", w.daily(16))
 
+    def test_quiet_issue_without_a_thread_is_not_closed_while_any_source_is_unread(self):
+        for name, extra in (("no thread", ""), ("a thread of a source taken out of the config", "threads:\n  - gone:g1\n")):
+            with self.subTest(name):
+                w = World()
+                w.issue(extra=extra)
+                w.reply("check", CHECK_OK, "FAIL", "FAIL", CHECK_OK)
+                w.run(1)
+                w.run(15)
+                self.assertIn("status: active", w.note("Issues/SMMU.md"))
+                w.run(16)
+                self.assertIn("- [[SMMU]] (closed): no news for 15 days", w.daily(16))
+
     def test_quiet_issue_with_a_deadline_ahead_stays_open(self):
         w = self.w
         w.reply("track", track([fact("m1", ts="2026-11-25T10:00:00+09:00")], next_due="2026-12-24"))

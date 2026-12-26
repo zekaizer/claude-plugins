@@ -1132,7 +1132,7 @@ class Runner:
         """Close what has been quiet for limits.close_idle_days.
 
         One the user still owes an answer on stays open: silence there means it was forgotten, not finished.
-        So does one this run could not read: its tracking did not finish, or a source of its threads was down or not searched to the end.
+        So does one this run could not read: its tracking did not finish, or a source of its threads (any, if it has none) was down or not searched to the end.
         So does one whose thread moved in this run: the next window reads those messages again and would reopen it.
         """
         down = set(self.providers) - set(self.fresh) | self.unsearched
@@ -1142,7 +1142,8 @@ class Runner:
             if issue.status != "active" or quiet is None or self._due_ahead(note) or note.get("waiting_on_me") not in ("", "0"):
                 continue
             threads = set(note.get_list("threads"))
-            if rec.get("force") or self.moved & threads or down & {u.split(":", 1)[0] for u in threads}:
+            sources = {u.split(":", 1)[0] for u in threads} & set(self.providers) or set(self.providers)
+            if rec.get("force") or self.moved & threads or down & sources:
                 continue
             if quiet >= self.lim["close_idle_days"]:
                 self.close(issue, self.L["idle"].format(days=quiet))
