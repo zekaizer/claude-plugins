@@ -439,6 +439,89 @@ class AutomaticTest(unittest.TestCase):
         self.assertIn("- [[SMMU]] (closed): no news for 14 days", w.daily(23))
         self.assertIn("fixed by patch", w.note("Issues/SMMU.md"))
 
+    def moved(self, verdict="known", unit="mail:t1", **more):
+        return {**NO_DISCOVERY, "active_units": [{"unit": unit, "about": "the vendor confirms the defect", "verdict": verdict}], **more}
+
+    def closed_for_silence(self):
+        """Leave SMMU closed by the run of the 15th because nothing had come for 14 days. Returns its id."""
+        w = self.w
+        w.reply("track", track(), track([fact("m2", "the vendor confirms the defect", ts="2026-12-16T01:00:00+09:00")]))
+        w.run(1)
+        w.run(15)
+        self.assertIn("- [[SMMU]] (closed): no news for 14 days", w.daily(15))
+        return "iss-20261201-01"
+
+    def test_any_news_reopens_an_issue_closed_for_silence(self):
+        w = self.w
+        self.closed_for_silence()
+        w.reply("discover", self.moved("none"), self.moved(), NO_DISCOVERY)
+        w.run(16)
+        self.assertIn("status: closed", w.note("Issues/SMMU.md"))
+        w.run(17)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        self.assertIn("- [[SMMU]] (reopened)\n  - the vendor confirms the defect", w.daily(17))
+        w.run(18)
+        self.assertEqual([c["args"]["issues"][0].get("quiet") for c in w.calls("discover")], [None, None, True, True, None])
+
+    def test_the_reason_discovery_gives_for_reopening_a_quiet_issue_is_kept(self):
+        iid = self.closed_for_silence()
+        self.w.reply("discover", self.moved(reopen=[{"issue": iid, "reason": "defect confirmed"}]))
+        self.w.run(16)
+        self.assertIn("- [[SMMU]] (reopened): defect confirmed", self.w.daily(16))
+
+    def test_an_issue_closed_as_finished_does_not_reopen_on_any_news(self):
+        w = self.w
+        self.closed_for_silence()
+        w.reply("discover", self.moved())
+        w.reply("track", track(close={"met": True, "reason": "fixed"}))
+        w.run(16)
+        self.assertIn("- [[SMMU]] (closed): fixed", w.daily(16))
+        w.run(17)
+        self.assertIn("status: closed", w.note("Issues/SMMU.md"))
+        self.assertNotIn("SMMU", w.daily(17))
+
+    def test_the_user_closing_a_quiet_issue_has_the_last_word(self):
+        for by_hand in (False, True):
+            self.setUp()
+            w, iid = self.w, self.closed_for_silence()
+            if by_hand:
+                self.edit("status: closed", "status: active")
+                w.run(16)
+                self.edit("status: active", "status: closed")
+            else:
+                self.assertEqual(w.cli("edit", iid, stdin=json.dumps({"set": {"status": "closed"}}), day=16), 0, w.err)
+            w.reply("discover", self.moved())
+            w.run(17)
+            self.assertIn("status: closed", w.note("Issues/SMMU.md"))
+
+    def test_a_reopening_the_vault_refused_is_made_up_for_by_the_next_run(self):
+        w = self.w
+        self.closed_for_silence()
+        w.reply("discover", self.moved())
+        with refusing("Issues/"):
+            w.run(16)
+        self.assertIn("status: closed", w.note("Issues/SMMU.md"))
+        w.run(17)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+
+    def test_a_close_for_silence_the_vault_refused_leaves_no_mark(self):
+        w = self.w
+        w.run(1)
+        with refusing("Issues/"):
+            w.run(15)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        self.edit("status: active", "status: closed")
+        w.reply("discover", self.moved())
+        w.run(16)
+        self.assertIn("status: closed", w.note("Issues/SMMU.md"))
+
+    def test_an_issue_is_not_closed_for_silence_while_its_thread_is_talking(self):
+        w = self.w
+        w.reply("discover", NO_DISCOVERY, self.moved(), self.moved(), self.moved("none"))
+        for day, status in ((1, "active"), (15, "active"), (16, "active"), (17, "closed"), (18, "closed")):
+            w.run(day)
+            self.assertIn(f"status: {status}", w.note("Issues/SMMU.md"))
+
     def test_quiet_issue_the_user_still_owes_an_answer_on_stays_open(self):
         w = self.w
         w.reply("track", track([fact("m1", ts="2026-12-01T10:00:00+09:00")], waiting_on_me=1, next_due="2026-12-18"))
@@ -452,7 +535,7 @@ class AutomaticTest(unittest.TestCase):
         w = self.w
         w.reply("track", track([fact("m1", ts="2026-11-25T10:00:00+09:00")]))
         w.run(9)
-        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]}, NO_DISCOVERY)
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1", "verdict": "none"}]}, NO_DISCOVERY)
         w.reply("track", "FAIL", "FAIL", {**track(), "covered": []}, track())
         w.run(23)
         self.assertIn("status: active", w.note("Issues/SMMU.md"))
@@ -1760,6 +1843,16 @@ class RoomTest(unittest.TestCase):
         w.run(11)
         self.assertEqual(self.stems(), ["Crash"])
         self.assertIn("status: closed", w.note("Issues/Crash.md"))
+
+    def test_in_a_room_only_discovery_can_tell_that_a_quiet_issue_moved(self):
+        w = self.w
+        w.reply("discover", self.found(self.issue("Crash", "m1")), self.found(verdict="known"), self.found(verdict="known"),
+                self.found(verdict="known", reopen=[{"issue": "iss-20261201-01", "reason": "crashes again"}]))
+        for day, status in ((1, "active"), (15, "closed"), (16, "closed"), (17, "active")):
+            w.run(day)
+            self.assertIn(f"status: {status}", w.note("Issues/Crash.md"))
+        self.assertTrue(w.calls("discover")[2]["args"]["issues"][0].get("quiet"))
+        self.assertIn("`quiet`", w.calls("discover")[2]["prompt"])
 
     def test_a_ticket_key_still_tells_that_a_matter_is_known(self):
         w = self.w

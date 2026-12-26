@@ -95,6 +95,7 @@ class Runner:
         self.problems = []  # the part of it the daily note tells the user, in their language
         self.fresh = {}
         self.targets = set()
+        self.moved = set()  # units that brought news in this run, rooms left out: there only the agent knows which matter moved
         self.track_all = False
         self.plan = []
         self.registered = set()
@@ -180,7 +181,9 @@ class Runner:
     def close(self, issue, why):
         self.set_status(issue, "closed", why)
         issue.note.set("closed", self.today.isoformat())
-        self.state.issue(issue.id)["close_pending"] = True
+        rec = self.state.issue(issue.id)
+        rec["close_pending"] = True
+        rec.pop("quiet", None)
 
     def reopen(self, issue, why=""):
         self.set_status(issue, "active", why)
@@ -286,6 +289,7 @@ class Runner:
         prev = rec.get("status")
         if prev and prev != status:
             self.log_event(issue, "reopened" if status == "active" else status)
+            rec.pop("quiet", None)
             if status == "active":
                 rec["resumed"] = self.today.isoformat()
                 rec["keep_open"] = prev == "closed"
@@ -338,6 +342,8 @@ class Runner:
 
     def _remember(self, issue):
         """Take what is on disk as the baseline for spotting the user's next edit. Call only when disk and note agree."""
+        if issue.status != "closed":
+            self.state.issue(issue.id).pop("quiet", None)  # not before the reopened note is on disk, or a refused write would lose it
         if issue.id not in self.unsettled:
             note = issue.note
             self.state.issue(issue.id)["seen"] = {
@@ -563,6 +569,7 @@ class Runner:
         for key, value in fields.items():
             note.set(key, value)
         if "status" in fields:
+            self.state.issue(issue.id).pop("quiet", None)  # the user's "closed" means finished
             self._user_status_change(issue)
         for unit in lists["threads_add"]:
             note.set_list("rejected", [u for u in note.get_list("rejected") if u != unit])
@@ -651,6 +658,7 @@ class Runner:
                 spans[name] = w[0]
         if not spans:
             return
+        quiet = [i for i in self.issues.values() if i.status == "closed" and self.state.issue(i.id).get("quiet")]
         args = {
             **self.common_args(), "max_requests": _MAX_REQUESTS,
             "providers": [self._provider_arg(n, *spans[n]) for n in spans],
@@ -660,6 +668,7 @@ class Runner:
                 "rejected": i.note.get_list("rejected"),
                 # Resting issues pile up over the months, so only the open ones carry their state.
                 **({"current_state": i.note.section(self.L["state"]).strip()} if i.status == "active" else {}),
+                **({"quiet": True} if i in quiet else {}),
             } for i in self.issues.values()],
             "history_since": (self.now - timedelta(days=self.lim["backfill_days"])).isoformat(),
             "open_requests": [{"id": k, "unit": r.get("unit", k), "title": r["title"]} for k, r in self._open_requests().items()],
@@ -694,11 +703,16 @@ class Runner:
         for row in out["active_units"]:
             self.record_title(row["unit"], row.get("title", ""))
             self.targets |= {i.id for i in self.issues.values() if i.status == "active" and row["unit"] in i.note.get_list("threads")}
+        self.moved = {r["unit"] for r in out["active_units"] if r.get("verdict") != "none" and not self._is_room(r["unit"])}
+        back = {row["issue"]: row.get("reason", "") for row in out.get("reopen", [])}
+        for issue in quiet:
+            if self.moved & set(issue.note.get_list("threads")):
+                back.setdefault(issue.id, "")
         changed = {}
-        for row in out.get("reopen", []):
-            issue = self.issues.get(row["issue"])
+        for iid, reason in back.items():
+            issue = self.issues.get(iid)
             if issue and issue.status in _RESTING:
-                self.reopen(issue, row.get("reason", ""))
+                self.reopen(issue, reason)
                 changed[issue.id] = issue
         for hint in out.get("link_hints", []):
             issue = self.issues.get(hint["issue"])
@@ -1060,6 +1074,7 @@ class Runner:
 
         One the user still owes an answer on stays open: silence there means it was forgotten, not finished.
         So does one this run could not read: its tracking did not finish, or a source of its threads was down.
+        So does one whose thread moved in this run: the next window reads those messages again and would reopen it.
         """
         down = set(self.providers) - set(self.fresh)
         for issue in self.issues.values():
@@ -1067,11 +1082,13 @@ class Runner:
             dates = [parse_date(v) for v in (note.get("last_event"), note.get("opened"), rec.get("resumed", ""))]
             if issue.status != "active" or not any(dates) or self._due_ahead(note) or note.get("waiting_on_me") not in ("", "0"):
                 continue
-            if rec.get("force") or down & {u.split(":", 1)[0] for u in note.get_list("threads")}:
+            threads = set(note.get_list("threads"))
+            if rec.get("force") or self.moved & threads or down & {u.split(":", 1)[0] for u in threads}:
                 continue
             quiet = (self.today - max(d for d in dates if d)).days
             if quiet >= self.lim["close_idle_days"]:
                 self.close(issue, self.L["idle"].format(days=quiet))
+                rec["quiet"] = True  # not finished: any news reopens it
                 self.save(issue)
 
     def summarize(self):
