@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from scratch import setUpModule
-from tracker import __version__
+from tracker import __version__, run as runner
 from tracker.agent import Claude
 from tracker.cli import main
 from tracker.config import LABELS
@@ -25,6 +25,7 @@ CHECK_OK = {"providers": [{"name": "mail", "reachable": True, "fresh_until": "20
 NO_DISCOVERY = {"active_units": [], "new_issues": [], "covered": ["mail"]}
 SUMMARY = {"actions": [], "changes": []}
 ISS = "iss-20261209-01"
+DISCOVER_HOURS = runner._DISCOVER_HOURS
 
 
 def summary(*actions, changes=()):
@@ -62,7 +63,9 @@ class World:
     """A vault, a data directory and a scripted claude."""
 
     def __init__(self, vault_mode="dir", chunk_hours=100000, front="tags: [issue-tracker]\\ncreated: {now}",
-                 link="https://mail.example/t/{unit_id}#m={message_id}", modified_key='modified_key = "modified"\n', migrate_cap=5):
+                 link="https://mail.example/t/{unit_id}#m={message_id}", modified_key='modified_key = "modified"\n', migrate_cap=5, pieces=False):
+        """pieces: discovery reads a long window in several calls, as in a real run; otherwise the first run takes one."""
+        runner._DISCOVER_HOURS = DISCOVER_HOURS if pieces else 10 ** 6
         self.tmp = Path(tempfile.mkdtemp())
         self.home, self.vault, self.fake = self.tmp / "home", self.tmp / "vault", self.tmp / "fake"
         for d in (self.home / "guides", self.vault / "Tracker" / "Issues", self.fake):

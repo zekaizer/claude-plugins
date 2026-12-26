@@ -32,6 +32,7 @@ _RESTING = ("closed", "expired")  # new messages may bring these back; paused an
 _UNREADABLE = "it cannot be read as UTF-8 text"
 _UNSTRUCK_RE = re.compile(r"^- (?!~~)(.*?)(?= <!--ref:)")
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
+_DISCOVER_HOURS = 120  # the longest window of one discovery call: a long weekend with its overlap is still one
 _MAX_REQUESTS = 10  # advice to discovery only; whatever it reports is kept
 _GIVE_UP = 3  # calls lost in a row after which a run reads no further: a model that hangs costs the call timeout each time
 _REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request, besides the last one before its deadline
@@ -120,6 +121,7 @@ class Runner:
         self.L, self.lim = cfg["labels"], cfg["limits"]
         self.providers = {p["name"]: p for p in cfg["providers"]}
         self.issues = {}
+        self.drafts = {}  # id -> (issue discovery found, requests it speaks for): no notes yet, for the daily cap picks from all pieces of a window
         self.skipped = []  # notes this run cannot use, as far as they can be read; never written. One without an id is no issue of its own
         self.dailies = {}
         self.instructions = ""
@@ -170,6 +172,8 @@ class Runner:
 
     def save(self, issue):
         """Write the issue note if the runner changed it. Returns False when the vault refused the write or the note is no longer the one read."""
+        if issue.id in self.drafts:
+            return True
         if issue.note.render() == issue.original:
             self._remember(issue)
             return True
@@ -375,7 +379,7 @@ class Runner:
             rec["force"] = True
 
     def _all(self):
-        return [*self.issues.values(), *self.skipped]
+        return [*self.issues.values(), *(i for i, _ in self.drafts.values()), *self.skipped]
 
     def _put_off(self, issue_id, why, threads=()):
         """Keep what discovery found about an issue whose note is skipped: _catch_up applies it, _remember forgets it."""
@@ -614,6 +618,8 @@ class Runner:
         note = issue.note
         if unit not in note.get_list("threads"):
             note.set_list("threads", note.get_list("threads") + [unit])
+            if issue.id in self.drafts:
+                return
             rec = self.state.issue(issue.id)
             rec["backfill"] = sorted(set(rec.get("backfill", [])) | {unit})
             self.state.log_change(self.today, issue.id, "links", unit)
@@ -627,7 +633,11 @@ class Runner:
         if isinstance(row.get("favored"), bool):
             issue.note.set("favored", "true" if row["favored"] else "")
 
-    def create_issue(self, title, units, anchors, summary, judgment=None):
+    def create_issue(self, title, units, anchors, summary):
+        return self._open(self._draft(title, units, anchors, summary, {}))
+
+    def _draft(self, title, units, anchors, summary, judgment):
+        """A new issue in memory only: nothing on disk or in the state knows its id yet."""
         title = sanitize_line(title)[:120] or "issue"
         stem = file_stem(title)
         iid = self._next_id()
@@ -647,15 +657,19 @@ class Runner:
         if summary:
             note.set_section(self.L["state"], sanitize_block(summary))
         issue = Issue(f"Issues/{stem}.md", note, "")
-        self.judge(issue, judgment or {})
+        self.judge(issue, judgment)
+        return issue
+
+    def _open(self, issue):
+        """Write a draft and track it from now on. Returns None when it could not be written."""
         if not self.save(issue):
             return None
-        self.issues[iid] = issue
-        rec = self.state.issue(iid)
+        self.issues[issue.id] = issue
+        rec = self.state.issue(issue.id)
         rec["status"] = "active"
-        rec["backfill"] = list(units)
+        rec["backfill"] = issue.note.get_list("threads")
         self.log_event(issue, "new")
-        self.targets.add(iid)
+        self.targets.add(issue.id)
         return issue
 
     # ---- the user's own edits (update skill)
@@ -828,17 +842,33 @@ class Runner:
     # ---- step 3: discovery
 
     def discover(self):
+        """Search the time since the last success, a long one in pieces: a piece that fails ends the search, and the next run starts there."""
         listing = [n for n in self.fresh if "list_active" in self.providers[n]["capabilities"]]
         if len(listing) < len(self.fresh):
             self.track_all = True
-        spans = {}
-        for name in listing:
-            w = windows(self.state.last_ok("discover", name), self.now, self.fresh[name],
-                        self.lim["overlap_hours"], 10 ** 6, self.lim["backfill_days"])
-            if w:
-                spans[name] = w[0]
-        if not spans:
-            return
+        spans = {n: windows(self.state.last_ok("discover", n), self.now, self.fresh[n],
+                            self.lim["overlap_hours"], _DISCOVER_HOURS, self.lim["backfill_days"]) for n in listing}
+        read, saved = {}, True
+        for n in range(max(map(len, spans.values()), default=0)):
+            part = {name: w[n] for name, w in spans.items() if len(w) > n}
+            try:
+                covered, written = self._discover_piece(part)
+            except AgentError as e:
+                self.problem(f"discovery of {', '.join(f'{name} from {since:%m-%d %H:%M}' for name, (since, _) in part.items())} failed: {e}", "n_discover")
+                self.track_all = True
+                self.unsearched |= set(part)
+                break
+            saved &= written
+            self.unsearched |= set(part) - covered
+            if saved:  # a source with a gap stays where the gap begins
+                read.update({name: min(part[name][1], self.fresh[name]) for name in set(part) - self.unsearched})
+            self._keep_targets()
+        if self._open_drafts():
+            for name, until in read.items():
+                self.state.set_last_ok("discover", name, until)
+
+    def _discover_piece(self, spans):
+        """Ask for one window per source and apply the answer, new issues as drafts. Returns (sources read to the end, whether every note was written)."""
         known = {i.id: i for i in self._all() if i.id}
         quiet = [i for i in known.values() if i.status == "closed" and self.state.issue(i.id).get("quiet")]
         args = {
@@ -852,16 +882,10 @@ class Runner:
                 **({"current_state": i.note.section(self.L["state"]).strip()} if i.status == "active" else {}),
                 **({"quiet": True} if i in quiet else {}),
             } for i in known.values() if i.path],
-            "history_since": (self.now - timedelta(days=self.lim["backfill_days"])).isoformat(),
+            "history_since": (max(until for _, until in spans.values()) - timedelta(days=self.lim["backfill_days"])).isoformat(),
             "open_requests": [{"id": k, "unit": r.get("unit", k), "title": r["title"]} for k, r in self._open_requests().items()],
         }
-        try:
-            out = self._ask_discovery(args, spans)
-        except AgentError as e:
-            self.problem(f"discovery failed: {e}", "n_discover")
-            self.track_all = True
-            self.unsearched = set(spans)
-            return
+        out = self._ask_discovery(args, spans)
         if not set(out["covered"]) >= set(spans):
             self.ops.append("discovery: repeated, the first answer did not cover every source")
             try:
@@ -873,7 +897,6 @@ class Runner:
                     out = again
             if not set(out["covered"]) >= set(spans):
                 self.problem("discovery: the repeat did not cover every source either", "n_partial")
-                self.unsearched = set(spans) - set(out["covered"])
         unreported = self._unreported(out)
         if unreported:
             self.ops.append(f"discovery: asked again for {len(unreported)} threads it judged but did not report")
@@ -887,10 +910,11 @@ class Runner:
         for row in out["active_units"]:
             self.record_title(row["unit"], row.get("title", ""))
             self.targets |= {i.id for i in self.issues.values() if i.status == "active" and row["unit"] in i.note.get_list("threads")}
-        self.moved = {r["unit"] for r in out["active_units"] if r.get("verdict") != "none" and not self._is_room(r["unit"])}
+        moved = {r["unit"] for r in out["active_units"] if r.get("verdict") != "none" and not self._is_room(r["unit"])}
+        self.moved |= moved
         back = {row["issue"]: row.get("reason", "") for row in out.get("reopen", [])}
         for issue in quiet:
-            if self.moved & set(issue.note.get_list("threads")):
+            if moved & set(issue.note.get_list("threads")):
                 back.setdefault(issue.id, "")
         changed = {}
         for iid, reason in back.items():
@@ -912,9 +936,7 @@ class Runner:
         saved = all([self.save(i) for i in changed.values()])
         saved &= self._new_issues(out["new_issues"])
         self._requests(out.get("requests", []), out.get("settled_requests", []))
-        for name in out["covered"]:
-            if name in spans and saved:
-                self.state.set_last_ok("discover", name, min(spans[name][1], self.fresh[name]))
+        return set(out["covered"]) & set(spans), saved
 
     def _ask_discovery(self, args, names):
         """One answer of the discovery agent, with every message named by its bare id."""
@@ -971,7 +993,7 @@ class Runner:
         return self.valid_unit(unit) and unit not in note.get_list("threads") and unit not in note.get_list("rejected")
 
     def _owners(self):
-        return {u: i for i in [*self.skipped, *self.issues.values()] for u in i.note.get_list("threads")}
+        return {u: i for i in [*self.skipped, *(i for i, _ in self.drafts.values()), *self.issues.values()] for u in i.note.get_list("threads")}
 
     def _known(self, units, anchors):
         """The issue a reported one already belongs to: it holds one of the threads, or one of the ticket keys."""
@@ -987,8 +1009,8 @@ class Runner:
         return bool(rooms and messages) and any(set(messages) <= ids for ids in refs)
 
     def _new_issues(self, found):
-        """Track what discovery found, most important first, up to the daily cap. Returns False when a note could not be written."""
-        day, saved = self.state.day(self.today), True
+        """Join what discovery found to the issues it belongs to, and draft the rest. Returns False when a note could not be written."""
+        saved = True
         keywords = [k.lower() for k in self.cfg["exclude"]["keywords"]]
         for c in sorted(found, key=lambda c: -daily.weight(c.get("role"), c.get("impact"), c.get("favored"))):
             units = [u for u in dict.fromkeys(c["units"]) if self.valid_unit(u)]
@@ -1012,16 +1034,27 @@ class Runner:
                 continue
             elif c.get("role") == "informed" and daily.is_minor("informed", c.get("impact"), c.get("favored")):
                 self.ops.append(f"not tracked, little to do with the user: {title}")
-            elif day.get("_created", 0) < self.lim["new_issue_cap"]:
-                if self.create_issue(title, units, anchors, c.get("summary", ""), c):
+            else:
+                issue = self._draft(title, units, anchors, c.get("summary", ""), c)
+                self.drafts[issue.id] = issue, [k for k, r in self.state.data["requests"].items()
+                                                if r.get("unit") in units and set(r["messages"]) & set(c.get("messages", []))]
+        return saved
+
+    def _open_drafts(self):
+        """Track the drafts, most important first, up to the daily cap, and name the rest. Returns False when a note could not be written."""
+        day, saved = self.state.day(self.today), True
+        drafts, self.drafts = self.drafts.values(), {}
+        for issue, asked in sorted(drafts, key=lambda d: -daily.weight(*daily.judged(d[0].note))):
+            unit, title = issue.note.get_list("threads")[0], issue.note.get("title")
+            if day.get("_created", 0) < self.lim["new_issue_cap"]:
+                if self._open(issue):
                     day["_created"] = day.get("_created", 0) + 1
-                    for r in self.state.data["requests"].values():
-                        if r.get("unit") in units and set(r["messages"]) & set(c.get("messages", [])):
-                            r["done"] = True  # the issue speaks for it from now on
+                    for key in asked:
+                        self.state.data["requests"].get(key, {})["done"] = True  # the issue speaks for it from now on
                 else:
                     saved = False
-            elif not any(r["unit"] == units[0] and (not r.get("room") or r["title"] == title) for r in day.get("_untracked", [])):
-                self.state.log_untracked(self.today, {"unit": units[0], "title": title, "room": self._is_room(units[0])})
+            elif not any(r["unit"] == unit and (not r.get("room") or r["title"] == title) for r in day.get("_untracked", [])):
+                self.state.log_untracked(self.today, {"unit": unit, "title": title, "room": self._is_room(unit)})
         return saved
 
     def _requests(self, found, settled):
@@ -1554,10 +1587,7 @@ class Runner:
         self.check_providers()
         if self.fresh and refresh is None:
             self.discover()
-        # Discovery names a thread once, so a target stays on record until it has been tracked to the end.
-        for iid in self.targets:
-            self.state.issue(iid)["force"] = True
-        self._checkpoint()
+        self._keep_targets()
         if self.fresh:
             for issue in self.track_targets(refresh, exclusive=edit is not None):
                 if self.claude.lost >= _GIVE_UP:
@@ -1592,6 +1622,12 @@ class Runner:
             held = {i.id for i in self.skipped}  # the note could not tell the news of these
             self.state.data["untold"] = [r for r in self.state.data["untold"] if r[1][0] in held]
         self.state.prune_days(30)
+        self._checkpoint()
+
+    def _keep_targets(self):
+        """Discovery names a thread once, so a target stays on record until it has been tracked to the end."""
+        for iid in self.targets:
+            self.state.issue(iid)["force"] = True
         self._checkpoint()
 
     def _checkpoint(self):
