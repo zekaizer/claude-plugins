@@ -1002,6 +1002,7 @@ class Runner:
             dates.append(time[:10])
         note.drop_kind_tags(self.L)
         before = note.refs(self.L)
+        read = bool(rec["last_ok"] or before)  # a first tracking that did not finish leaves facts but no last_ok
         # A fact in the log is told from there: the run that read it could not write the note.
         logged = {r: daily.fact_time(l) for d in self.state.data["days"].values() for l in d.get(issue.id, {}).get("lines", []) for r in REF_RE.findall(l)}
         before |= set(logged)
@@ -1014,7 +1015,7 @@ class Runner:
         if state_text:
             note.set_section(self.L["state"], state_text)
         # An answer without facts changes none of these four, unless the user edited the issue or it was never read before.
-        owed = out if out["facts"] or rec.get("edited") or not rec["last_ok"] else {}
+        owed = out if out["facts"] or rec.get("edited") or not read else {}
         owing = note.get("waiting_on_me") not in ("", "0")
         for key in ("waiting_on_me", "waiting_on_others"):
             if isinstance(owed.get(key), int):

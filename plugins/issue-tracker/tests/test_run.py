@@ -617,6 +617,25 @@ class AutomaticTest(unittest.TestCase):
         self.assertIn("waiting_on_me: 1\n", w.note("Issues/SMMU.md"))
         self.assertIn("next_due: 2026-12-20\n", w.note("Issues/SMMU.md"))
 
+    def test_an_answer_without_facts_changes_nothing_after_a_first_tracking_that_did_not_finish(self):
+        w = self.w
+        w.reply("track", {**track([fact("m1", "Kim asks for the report by 12/20", "request")], waiting_on_me=1, next_due="2026-12-20"), "covered": []},
+                track(state="", waiting_on_me=0, waiting_on_others=0, blocked=False, next_due=""))
+        for day in (9, 10):
+            w.run(day)
+            self.assertEqual(self.owed(), {"waiting_on_me": "1", "next_due": "2026-12-20"})
+        self.assertIn("1. [[SMMU]] (10 days left)\n", w.daily(10))
+
+    def test_facts_of_a_note_that_was_not_written_do_not_make_the_issue_a_read_one(self):
+        w = self.w
+        w.reply("track", "FAIL", "FAIL", {**track([fact("m1")], waiting_on_me=1), "covered": []}, track(waiting_on_me=1))
+        w.run(9)
+        with refusing("Issues/"):
+            w.run(10)
+        self.assertEqual(self.owed(), {})
+        w.run(11)
+        self.assertEqual(self.owed(), {"waiting_on_me": "1"})
+
     def test_quiet_days_count_again_from_the_day_the_user_reopened(self):
         w = self.w
         w.run(1)
