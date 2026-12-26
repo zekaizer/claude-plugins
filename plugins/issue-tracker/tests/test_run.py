@@ -2636,6 +2636,15 @@ class UnusableValueTest(unittest.TestCase):
         w.run(11)
         self.assertNotIn("Not completed", w.daily(11))
 
+    def test_a_fact_the_agent_ties_to_such_an_entry_costs_the_issue_nothing(self):
+        w = self.w
+        w.reply("track", track([fact("m1"), fact("m2", "read by its link", unit=self.URL), fact("m3", "read elsewhere", unit="mial:t2")], "- cause found"))
+        w.run(9)
+        self.assertNotIn("No news could be read", w.daily(9))
+        note = w.note("Issues/SMMU.md")
+        self.assertIn("- cause found", note)
+        self.assertEqual([t in note for t in ("reproduced after resume", "read by its link", "read elsewhere")], [True, False, False])
+
     def test_a_long_value_is_cut_and_cannot_change_the_note(self):
         w = World()
         w.issue(extra=f"due: '`next <!--x--> week` {'very ' * 20}late'\n")

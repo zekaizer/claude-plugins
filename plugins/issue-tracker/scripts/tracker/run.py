@@ -1164,7 +1164,7 @@ class Runner:
             # A thread that names the ticket may belong to two issues; one that only looks related stays where it is.
             if self._linkable(issue, l["unit"]) and (l["via"] == "anchor" or self._free(l["unit"])):
                 self.link(issue, l["unit"])
-        threads = set(note.get_list("threads"))
+        threads = {u for u in note.get_list("threads") if self.valid_unit(u)}
         items, dates = [], []
         for f in out["facts"]:
             mid = _bare_id(f["message_id"], [f["unit"]])
