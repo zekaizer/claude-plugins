@@ -503,6 +503,44 @@ class DiscoveryTest(unittest.TestCase):
         w.run(16)
         self.assertNotIn("without a time", w.daily(16))
 
+    def test_unanswered_request_returns_in_the_last_note_before_its_deadline(self):
+        # The 11th is a Friday, so its note covers the weekend.
+        for due, days in (("2026-12-15", {8, 9, 10, 15}), ("2026-12-13", {8, 9, 10, 11}), ("2026-12-10", {8, 9, 10}), ("2026-12-07", {8, 9, 10})):
+            with self.subTest(due=due):
+                w = World()
+                w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", due=due), NO_DISCOVERY)
+                shown = set()
+                for day in (8, 9, 10, 11, 14, 15, 16, 17):
+                    w.run(day)
+                    shown |= {day} if "Kim asks" in w.daily(day) else set()
+                self.assertEqual(shown, days)
+
+    def test_request_answered_while_it_rests_does_not_return_on_its_deadline(self):
+        w = self.w
+        w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", due="2026-12-15"), NO_DISCOVERY)
+        for day in (8, 9, 10, 11):
+            w.run(day)
+        w.reply("discover", {**NO_DISCOVERY, "settled_requests": ["mail:u1"]}, NO_DISCOVERY)
+        w.run(14)
+        self.assertEqual([r["id"] for r in w.calls("discover")[-1]["args"]["open_requests"]], ["mail:u1"])
+        w.run(15)
+        self.assertNotIn("Kim asks", w.daily(15))
+        self.assertEqual(w.calls("discover")[-1]["args"]["open_requests"], [])
+
+    def test_request_past_its_deadline_is_watched_no_longer(self):
+        w = self.w
+        w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", due="2026-12-11"), NO_DISCOVERY)
+        for day in (8, 9, 10, 11, 14):
+            w.run(day)
+        self.assertEqual([len(c["args"]["open_requests"]) for c in w.calls("discover")], [0, 1, 1, 1, 0])
+
+    def test_request_asked_long_ago_still_returns_on_its_deadline(self):
+        w = self.w
+        w.reply("discover", self.asked("2026-10-12T10:00:00+09:00", due="2026-12-15"), NO_DISCOVERY)
+        for day in (8, 9, 10, 14, 15):
+            w.run(day)
+        self.assertIn("1. Kim asks for a review (due today)\n", w.daily(15))
+
     def test_answered_request_goes(self):
         w = self.w
         w.reply("discover", self.asked(), {**NO_DISCOVERY, "settled_requests": ["mail:u1"]}, NO_DISCOVERY)

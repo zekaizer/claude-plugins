@@ -24,7 +24,7 @@ _USER_STATUSES = ("active", "paused", "closed", "dropped")
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _SOURCE_LINK_RE = re.compile(r" \(\[[^\]]*\]\([^)]*\)\)$")
 _MAX_REQUESTS = 10
-_REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request
+_REQUEST_NOTES = 3  # how many daily notes repeat an unanswered request, besides the last one before its deadline
 _FRONT_KEYS = (
     "id", "title", "status", "origin", "opened", "closed", "exit_criteria", "last_event",
     "role", "impact", "favored", "blocked_since", "waiting_on_me", "waiting_on_others", "due", "next_due",
@@ -796,17 +796,21 @@ class Runner:
             known[key] = {**room, "ts": ts or self.now.isoformat(), "title": title, "impact": r.get("impact", ""),
                            "favored": r.get("favored") is True, "due": due.isoformat() if due else "", "days": [], "done": False}
         oldest = (self.now - timedelta(days=60)).isoformat()
-        self.state.data["requests"] = {u: r for u, r in known.items() if r["ts"] >= oldest}
+        today = self.today.isoformat()
+        self.state.data["requests"] = {u: r for u, r in known.items() if r["ts"] >= oldest or not r["done"] and r["due"] >= today}
 
     def _open_requests(self):
-        """Requests still due a place in the note: unanswered and shown in fewer than _REQUEST_NOTES notes."""
+        """Unanswered requests this note or a later one may show. Discovery watches them all, or an answered one would return."""
         today = self.today.isoformat()
         return {u: r for u, r in self.state.data["requests"].items()
-                if not r["done"] and (today in r["days"] or len(r["days"]) < _REQUEST_NOTES)}
+                if not r["done"] and (today in r["days"] or len(r["days"]) < _REQUEST_NOTES or r["due"] >= today)}
 
     def show_requests(self):
+        """Put into today's note what was shown in fewer than _REQUEST_NOTES notes, or falls due before the next one."""
+        today, last = self.today.isoformat(), (self.today + timedelta(days=self.days_covered() - 1)).isoformat()
         for r in self._open_requests().values():
-            r["days"] = sorted({*r["days"], self.today.isoformat()})
+            if len(r["days"]) < _REQUEST_NOTES or today <= r["due"] <= last:
+                r["days"] = sorted({*r["days"], today})
 
     # ---- step 4: tracking
 
