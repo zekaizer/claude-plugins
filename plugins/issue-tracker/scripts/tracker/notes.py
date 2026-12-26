@@ -13,6 +13,7 @@ _TAG_RE = re.compile(r"<(?:[/!?][^<>]*"  # </b>, <!doctype>, <?xml?>
 
 
 def _strip_once(s):
+    s = re.sub(r"[\ud800-\udfff]", "", s)  # half an emoji, which no file takes
     s = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", s).split()).replace("&lt;", "<")
     s = re.sub(r"<!--.*?-->", " ", s, flags=re.S)
     s = s.replace("%%", "").replace("`", "'").replace("^", "ˆ").replace("~~", "~")

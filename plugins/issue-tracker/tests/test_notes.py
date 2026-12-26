@@ -80,6 +80,12 @@ class SanitizeTest(unittest.TestCase):
             for out in (sanitize_line(evil), sanitize_block(evil)):
                 self.assertNotIn("^", out, evil)
 
+    def test_half_an_emoji_goes_and_a_whole_one_stays(self):
+        """A mail cut in the middle of an emoji leaves a lone surrogate, which no file takes."""
+        for text, want in (("Boot \ud83d hang", "Boot hang"), ("hang\ude00!", "hang!"), ("\ud83d", ""), ("done 😀", "done 😀"), ("<\ud83db>x", "x")):
+            self.assertEqual(sanitize_line(text), want)
+            self.assertEqual(sanitize_block(text), want)
+
     def test_a_long_run_of_open_tags_is_quick(self):
         start = time.monotonic()
         for evil in ("<a " * 3000, "<a" + " " * 9000, "<a " + "=" * 9000, "<" * 9000, "<a@" * 3000, "<" + "a@" * 5000):

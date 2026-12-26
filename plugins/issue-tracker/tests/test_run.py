@@ -1934,6 +1934,18 @@ class ResilienceTest(unittest.TestCase):
         self.assertIn("- Issues/odd.md was skipped", w.daily(9))
         self.assertIn("unknown status 'banana'", w.out)
 
+    def test_half_an_emoji_in_a_title_does_not_end_the_run(self):
+        w = self.w
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": "Line \ud83d stops", "units": ["mail:t9"]}],
+                             "requests": [{"unit": "mail:u1", "message_id": "r1", "title": "Kim asks\ud83d", "ts": "2026-12-08T10:00:00+09:00"}]})
+        w.reply("track", track([fact("m1", "vendor confirms \ud83d")]))
+        self.assertEqual(w.run(9), 0, w.out)
+        self.assertIn("title: Line stops\n", w.note("Issues/Line stops.md"))
+        self.assertIn("- vendor confirms (", w.note("Issues/SMMU.md"))
+        self.assertIn("Kim asks\n", w.daily(9))
+        trace = [json.loads(l) for l in (w.home / "log" / "2026-12-09.calls.jsonl").read_text().splitlines()]
+        self.assertEqual([r["result"]["new_issues"][0]["title"] for r in trace if r["task"] == "discover"], ["Line \ud83d stops"])
+
     def test_long_gap_is_split_into_chunks(self):
         w = World(chunk_hours=48)
         w.issue(extra="threads:\n  - mail:t1\n")
