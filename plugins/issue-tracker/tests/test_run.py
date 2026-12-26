@@ -4016,6 +4016,16 @@ class OpenItemsTest(unittest.TestCase):
         self.assertEqual(w.calls("track")[-1]["args"]["issue"]["open_items"], [{"id": "2", "who": "other", "what": "Kim sends a board", "due": ""}])
         self.assertEqual((self.open(), self.numbers()), (["2 other Kim sends a board", "3 user look at the new crash"], ("1", "1", "")))
 
+    def test_an_issue_the_user_reopened_stays_open_through_a_pause(self):
+        w = self.w
+        w.reply("track", track([fact("m1")], close={"met": True, "reason": "fixed"}))
+        w.run(9)
+        for day, (a, b) in enumerate((("closed", "active"), ("active", "paused"), ("paused", "active")), 10):
+            self.assertIn(f"status: {a}\n", w.note("Issues/SMMU.md"))
+            w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace(f"status: {a}", f"status: {b}"))
+            w.run(day)
+        self.assertIn("status: active\n", w.note("Issues/SMMU.md"))
+
     def test_an_answer_that_uses_one_id_twice_loses_no_to_do(self):
         self.answer(9, item(what="send the log and review the patch"))
         self.answer(10, item(what="send the log", id="1"), item(what="review the patch", id="1"))

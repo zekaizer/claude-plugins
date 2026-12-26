@@ -468,7 +468,7 @@ class Runner:
             rec["finished"] = status == "closed"
             if status == "active":
                 rec["resumed"] = self.today.isoformat()
-                rec["keep_open"] = prev == "closed"
+                rec["keep_open"] = prev == "closed" or rec.get("keep_open", False)
                 self.targets.add(issue.id)
             if status == "closed":
                 rec["close_pending"] = True
