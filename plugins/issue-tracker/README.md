@@ -39,8 +39,8 @@ Everything happens in your vault, under `Tracker/` by default. The tracker keeps
 
 ## How it stays safe
 
-- Agents that read messages get read-only provider tools and cannot touch the vault.
-- Every agent call runs with `--permission-mode dontAsk` and an explicit tool list, so your own permission defaults do not apply.
+- Agents that read messages are given read-only provider tools and nothing that reaches the vault.
+- Every agent call runs with `--permission-mode dontAsk` and an explicit tool list: what no rule allows is denied. The allow rules in your own Claude Code settings count too, and your MCP servers are loaded. If your settings let Claude send or write with a tool, an agent that reads messages may use it as well; `setup` looks for such rules. To leave only the servers you name, set `claude.args` to `["--strict-mcp-config", "--mcp-config", "<file>"]`.
 - The runner writes all notes itself. Text from agents is stripped of links, images, HTML and checkbox syntax first, and links to messages are built from a template you configure.
 - A thread or ticket is linked only when an agent saw its address in a tool result, not in message text. The runner keeps such a URL only if it is a plain http(s) address that cannot break out of a markdown link.
 - A fact is recorded only for a thread linked to that issue, with a reference to the message it came from.

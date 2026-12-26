@@ -7,7 +7,7 @@ timezone = "Asia/Seoul"
 bin = "claude"
 model = ""                      # empty = the CLI default
 fallback_models = []            # e.g. ["sonnet", "haiku"]: once one stands in for a busy or silent model, the rest of that run stays on it
-args = []                       # extra arguments for every call, e.g. ["--mcp-config", "/path/mcp.json"]
+args = []                       # extra arguments for every call, e.g. ["--strict-mcp-config", "--mcp-config", "/path/mcp.json"]: only the MCP servers in that file
 
 [claude.env]                    # extra environment for every call
 # ANTHROPIC_BASE_URL = "https://llm.internal.example"
