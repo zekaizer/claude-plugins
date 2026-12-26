@@ -19,6 +19,7 @@ _ID_RE = re.compile(r"iss-\d{8}-\d{2}")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣_.@:+=,;~$%&/-]+")
 # No quotes, brackets, parentheses, spaces, `|` or `^`: the URL must stay inert inside a markdown link.
 _URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#@!$&*+,;=%-]+")
+_YEAR_FIRST_RE = re.compile(r"(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*[.일]?")
 _STEM_BYTES = 230  # a file name holds 255 bytes, and an issue id, ".md" and ".tmp" may follow the stem
 _EDIT_KEYS = ("memo_add", "set", "threads_add", "threads_remove", "anchors_add", "anchors_remove")
 _USER_STATUSES = ("active", "paused", "closed", "dropped")
@@ -90,9 +91,14 @@ def _bare_id(message_id, units):
 
 
 def parse_date(value):
-    """A date from user-editable frontmatter, or None - a hand-edited value must not abort the run."""
+    """A date from user-editable frontmatter, or None - a hand-edited value must not abort the run.
+
+    A date in another form is one only with a four-digit year in front: month and day then follow in one order everywhere, and no year is guessed.
+    """
+    text = str(value).strip()
+    named = _YEAR_FIRST_RE.fullmatch(text)
     try:
-        return date.fromisoformat(str(value).strip()[:10])
+        return date(*map(int, named.groups())) if named else date.fromisoformat(text[:10])
     except ValueError:
         return None
 
@@ -431,13 +437,16 @@ class Runner:
         return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:16]
 
     def _user_edits(self, issue):
-        """Flag an issue changed since the runner last left it, backfill threads the user added and keep removed ones away.
+        """Flag an issue changed since the runner last left it, backfill threads the user added, keep removed ones away and write `due` the way every reader takes it.
 
         With no baseline yet (first run of this version) a tracked issue holding a memo or struck lines goes to _migrate -
         those edits predate the baseline and were never applied; flagging every issue would retrack them all.
         A note registered in this run is new, not upgraded: its first tracking already reads everything.
         """
         rec, note = self.state.issue(issue.id), issue.note
+        due = parse_date(note.get("due"))
+        if due and not note.get("due").startswith(due.isoformat()):
+            note.set("due", due.isoformat())
         seen = rec.get("seen")
         if not seen:
             touched = note.section(self.L["memo"]).strip() or _struck(note, self.L)

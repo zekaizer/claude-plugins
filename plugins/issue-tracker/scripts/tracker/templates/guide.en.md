@@ -60,7 +60,7 @@ A key without a value is not written. When a key from the table is not in the no
 | Write a correction or context in the memo | The current state is rewritten to agree with it |
 | Strike a wrong timeline line with `~~` | The line stays but is ignored, and state that rested on it goes |
 | Fill in `exit_criteria` | The issue is closed once it is met and you owe no answer |
-| Put a date (`YYYY-MM-DD`) in `due` | That is the deadline, ahead of the one found in messages (`next_due`) |
+| Put a date (`YYYY-MM-DD`) in `due` | That is the deadline, ahead of the one found in messages (`next_due`). `2026/12/18` works too; without the year it has no effect |
 | Add `<provider>:<id>` to `threads` | That thread is followed, starting with its recent history |
 | Add a ticket key to `anchors` | Threads mentioning the key are found and linked |
 | Set `status` to `paused`, `closed`, `active` or `dropped` | Tracking stops, the issue closes with a closing summary (and reopens when new work comes up), tracking resumes, or the issue is never tracked again |

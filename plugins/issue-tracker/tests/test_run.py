@@ -6,6 +6,7 @@ import re
 import sys
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -3238,6 +3239,35 @@ class EditCommandTest(unittest.TestCase):
         w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]})
         w.run(10)
         self.assertIn("(3 days left)", w.daily(10))
+
+    def test_a_hand_written_due_is_read_and_put_right_when_the_year_comes_first(self):
+        w = self.w
+        w.reply("track", track([fact("m1")], waiting_on_me=1, next_due="2026-12-30"))
+        note = w.note("Issues/SMMU.md")
+        for value, days in (("2026/12/18", 8), ("2026.12.8", -2), ("2026. 12. 18.", 8), ("2026년 12월 18일", 8), ("2027-1-5", 26), ("20261218", 8), ("\n  - 2026/12/18", 8)):
+            with self.subTest(value):
+                w.write("Issues/SMMU.md", with_property(note, f"due: {value}"))
+                w.run(10, "--refresh", self.ID)
+                due = (date(2026, 12, 10) + timedelta(days=days)).isoformat()
+                self.assertIn(f"\ndue: {due}\n", w.note("Issues/SMMU.md"))
+                self.assertIn(f"({days} days left)" if days > 0 else f"({-days} days late)", w.daily(10))
+
+    def test_a_hand_written_due_that_names_no_single_day_is_left_as_it_is(self):
+        w = self.w
+        w.reply("track", track([fact("m1")], waiting_on_me=1, next_due="2026-12-13"))
+        note = w.note("Issues/SMMU.md")
+        for value in ("12/18", "18.12.2026", "26/12/18", "2026/12", "2026/13/1", "2026/12/18~20", "next Friday"):
+            with self.subTest(value):
+                w.write("Issues/SMMU.md", with_property(note, f"due: {value}"))
+                w.run(10, "--refresh", self.ID)
+                self.assertIn(f"\ndue: {value}\n", w.note("Issues/SMMU.md"))
+                self.assertIn("(3 days left)", w.daily(10))
+
+    def test_a_time_after_the_day_is_kept(self):
+        w = self.w
+        w.write("Issues/SMMU.md", with_property(w.note("Issues/SMMU.md"), "due: 2026-12-18T17:00:00"))
+        w.run(10, "--refresh", self.ID)
+        self.assertIn("\ndue: 2026-12-18T17:00:00\n", w.note("Issues/SMMU.md"))
 
     def test_paused_issue_edited_by_hand_keeps_its_flag_through_an_edit(self):
         w = self.w
