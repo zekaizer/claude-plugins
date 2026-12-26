@@ -412,6 +412,35 @@ class AutomaticTest(unittest.TestCase):
         self.assertIn("status: active", w.note("Issues/SMMU.md"))
         self.assertIn("1. Send Kim the result. — [[SMMU]] (12 days late)", w.daily(30))
 
+    def test_quiet_issue_is_not_closed_on_a_day_it_could_not_be_read(self):
+        w = self.w
+        w.reply("track", track([fact("m1", ts="2026-11-25T10:00:00+09:00")]))
+        w.run(9)
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]}, NO_DISCOVERY)
+        w.reply("track", "FAIL", "FAIL", {**track(), "covered": []}, track())
+        w.run(23)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        w.run(24)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+        w.run(25)
+        self.assertIn("- [[SMMU]] (closed): no news for 16 days", w.daily(25))
+
+    def test_quiet_issue_is_not_closed_while_a_source_of_its_threads_is_down(self):
+        w = self.w
+        cfg = w.home / "config.toml"
+        cfg.write_text(cfg.read_text() + '[[providers]]\nname = "chat"\nguide = "guides/mail.md"\ntools = ["mcp__chat__search"]\n')
+        w.issue("Chat", extra="threads:\n  - mail:c1\n  - chat:c2\n  - gone:c3\n")
+        up = lambda *names: {"providers": [{"name": n, "reachable": True, "fresh_until": "2030-01-01T00:00:00+09:00"} for n in names]}
+        w.reply("check", up("mail", "chat"), up("mail"), up("mail", "chat"))
+        w.reply("discover", {**NO_DISCOVERY, "covered": ["mail", "chat"]})
+        w.reply("track", {**track(), "covered": ["mail", "chat"]})
+        w.run(1)
+        w.run(15)
+        self.assertIn("status: active", w.note("Issues/Chat.md"))
+        self.assertIn("status: closed", w.note("Issues/SMMU.md"))
+        w.run(16)
+        self.assertIn("status: closed", w.note("Issues/Chat.md"))
+
     def test_quiet_issue_with_a_deadline_ahead_stays_open(self):
         w = self.w
         w.reply("track", track([fact("m1", ts="2026-11-25T10:00:00+09:00")], next_due="2026-12-24"))

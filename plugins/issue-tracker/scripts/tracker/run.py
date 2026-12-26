@@ -1057,11 +1057,15 @@ class Runner:
         """Close what has been quiet for limits.close_idle_days, counted from the last event or from when it was opened or resumed.
 
         One the user still owes an answer on stays open: silence there means it was forgotten, not finished.
+        So does one this run could not read: its tracking did not finish, or a source of its threads was down.
         """
+        down = set(self.providers) - set(self.fresh)
         for issue in self.issues.values():
-            note = issue.note
-            dates = [parse_date(v) for v in (note.get("last_event"), note.get("opened"), self.state.issue(issue.id).get("resumed", ""))]
+            note, rec = issue.note, self.state.issue(issue.id)
+            dates = [parse_date(v) for v in (note.get("last_event"), note.get("opened"), rec.get("resumed", ""))]
             if issue.status != "active" or not any(dates) or self._due_ahead(note) or note.get("waiting_on_me") not in ("", "0"):
+                continue
+            if rec.get("force") or down & {u.split(":", 1)[0] for u in note.get_list("threads")}:
                 continue
             quiet = (self.today - max(d for d in dates if d)).days
             if quiet >= self.lim["close_idle_days"]:
