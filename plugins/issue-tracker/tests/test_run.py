@@ -2699,6 +2699,18 @@ class RoomTest(unittest.TestCase):
         self.assertNotIn("wants the build", w.daily(11))
         self.assertIn("[[Build broken]]", w.daily(11))
 
+    def test_a_request_under_the_id_of_another_rooms_request_leaves_that_one_alone(self):
+        w = self.w
+        w.reply("discover", self.found(requests=[self.request("m2", "Kim wants the build")], verdict="request"),
+                self.found(requests=[self.request("m9", "Lee wants a date", "2026-12-09T10:00:00+09:00", unit="mail:r2", id="mail:r1#m2")], verdict="none"),
+                self.found(requests=[self.request("m9", "Lee wants a date", "2026-12-09T10:00:00+09:00", unit="mail:r2", id="gone")], verdict="none"))
+        w.run(9)
+        for day in (10, 11):
+            w.run(day)
+            self.assertEqual({k: r["title"] for k, r in w.state()["requests"].items()}, {"mail:r1#m2": "Kim wants the build", "mail:r2#m9": "Lee wants a date"})
+            self.assertIn("Kim wants the build", w.daily(day))
+            self.assertIn("Lee wants a date", w.daily(day))
+
     def test_a_room_can_be_linked_to_a_second_issue(self):
         w = self.w
         w.write("Issues/A.md", "---\ntitle: A\nstatus: active\nthreads:\n  - mail:r1\n---\n\n## Memo\n")

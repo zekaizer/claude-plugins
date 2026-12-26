@@ -944,7 +944,7 @@ class Runner:
             message = r.get("message_id") or ts
             key, messages = unit, [message]
             if self._is_room(unit):
-                key = r["id"] if r.get("id") in known else f"{unit}#{message}"
+                key = r["id"] if known.get(r.get("id"), {}).get("unit") == unit else f"{unit}#{message}"  # an agent may name the wrong one
                 messages = [*known.get(key, {}).get("messages", []), message]
             if key in known and (not ts or ts <= known[key]["ts"]):
                 continue
