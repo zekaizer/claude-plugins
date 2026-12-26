@@ -1072,6 +1072,7 @@ class Runner:
                     self.ops.append(detail)
                 return
             rec["backfill"] = [u for u in rec.get("backfill", []) if u not in sent]
+            self._checkpoint()  # the note holds this window's news, and what is in the note is not logged again
         if rounds:
             for key in ("force", "edited", "unread"):
                 rec.pop(key, None)
@@ -1418,6 +1419,7 @@ class Runner:
         if refresh is None:
             self.tell_late()
             self.close_idle()
+            self._checkpoint()  # why an issue was closed stands only in the state
         self.close_pending()
         self.remember()
         if refresh is None:

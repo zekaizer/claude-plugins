@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from tracker import __version__
+from tracker.agent import Claude
 from tracker.cli import main
 from tracker.config import LABELS
 from tracker.run import Runner
@@ -1730,6 +1731,46 @@ class ResilienceTest(unittest.TestCase):
         self.assertEqual([c["args"]["issue"]["title"] for c in w.calls("track")[before:]], ["Zoom fault"])
         w.run(11)
         self.assertEqual(len(w.calls("track")), before + 1)
+
+    def die_in(self, task, nth=1):
+        """The process ends in the nth call of this agent."""
+        real, calls = Claude.call, []
+
+        def call_or_die(claude, name, *args, **kwargs):
+            calls.append(name)
+            if name == task and calls.count(task) == nth:
+                raise KeyboardInterrupt
+            return real(claude, name, *args, **kwargs)
+        return mock.patch.object(Claude, "call", call_or_die)
+
+    def test_an_issue_closed_for_silence_by_a_run_that_died_reopens_on_any_news(self):
+        w = World()
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.run(1)
+        with self.die_in("close"), self.assertRaises(KeyboardInterrupt):
+            w.run(15)
+        self.assertIn("status: closed", w.note("Issues/SMMU.md"))
+        w.run(16)
+        self.assertIn("fixed by patch", w.note("Issues/SMMU.md"))
+        self.assertIn("- [[SMMU]] (closed): no news for 14 days\n", w.daily(16))
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1", "verdict": "known"}]})
+        w.run(17)
+        self.assertIn("status: active", w.note("Issues/SMMU.md"))
+
+    def test_news_of_a_window_read_by_a_run_that_died_in_the_next_one_is_told(self):
+        w = World(chunk_hours=120)
+        w.issue(extra="threads:\n  - mail:t1\n")
+        w.run(1)
+        w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1", "verdict": "known"}]}, NO_DISCOVERY)
+        w.reply("track", track([fact("m1", "the vendor found the cause", ts="2026-12-03T10:00:00+09:00")]), track())
+        before = len(w.calls("track"))
+        with self.die_in("track", 2), self.assertRaises(KeyboardInterrupt):
+            w.run(9)
+        self.assertIn("the vendor found the cause", w.note("Issues/SMMU.md"))
+        w.run(10)
+        self.assertIn("the vendor found the cause", w.daily(10))
+        since = [c["args"]["providers"][0]["since"] for c in w.calls("track")[before:]]
+        self.assertEqual(since[1], "2026-12-05T18:30:00+09:00")
 
     def test_an_issue_resumed_while_no_source_answers_is_tracked_by_the_next_run(self):
         w = self.w
