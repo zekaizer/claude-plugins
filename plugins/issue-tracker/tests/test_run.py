@@ -878,6 +878,25 @@ class DiscoveryTest(unittest.TestCase):
                 self.assertEqual(sorted(shown), [11, 14, 15, last])
                 self.assertIn("1. Kim reminds you of the review (due today)\n", shown[last])
 
+    def test_a_reminder_does_not_lower_what_is_at_stake(self):
+        for first, then, kept in (("blocking", "chore", "blocking"), ("progress", "chore", "progress"), ("chore", "blocking", "blocking"),
+                                  ("progress", "schedule", "schedule"), ("", "chore", "chore"), ("blocking", "", "blocking")):
+            with self.subTest(first=first, then=then):
+                w = World()
+                w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", impact=first, favored=True),
+                        self.asked("2026-12-08T10:00:00+09:00", "Kim reminds you", impact=then, favored=False))
+                w.run(8)
+                w.run(9)
+                self.assertEqual([(r["title"], r["impact"], r["favored"]) for r in w.state()["requests"].values()], [("Kim reminds you", kept, True)])
+
+    def test_what_follows_an_answered_request_is_judged_anew(self):
+        w = self.w
+        w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", impact="blocking", favored=True), {**NO_DISCOVERY, "settled_requests": ["mail:u1"]},
+                self.asked("2026-12-09T10:00:00+09:00", "Kim asks for the cake money", impact="chore", favored=False))
+        for day in (8, 9, 10):
+            w.run(day)
+        self.assertEqual([(r["impact"], r["favored"]) for r in w.state()["requests"].values()], [("chore", False)])
+
     def test_a_new_request_does_not_take_the_deadline_of_an_answered_one(self):
         w = self.w
         w.reply("discover", self.asked("2026-12-07T10:00:00+09:00", due="2026-12-15"), {**NO_DISCOVERY, "settled_requests": ["mail:u1"]},

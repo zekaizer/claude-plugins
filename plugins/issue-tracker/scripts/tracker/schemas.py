@@ -15,7 +15,7 @@ B = {"type": "boolean"}
 
 KINDS = ("decision", "blocker", "status", "question", "request", "commitment")
 
-# The user's part in a matter, and what is at stake for the work. daily.py ranks by them.
+# The user's part in a matter, and what is at stake for the work, the most serious first. daily.py ranks by them.
 ROLES = ("owner", "decider", "asked", "affected", "informed")
 IMPACTS = ("schedule", "fault", "blocking", "direction", "progress", "chore")
 # What discovery made of an active unit. Asked for every one, so that a unit it passed over shows.

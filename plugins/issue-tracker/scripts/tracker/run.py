@@ -1047,10 +1047,12 @@ class Runner:
             unit, title = r["unit"], sanitize_line(r["title"])
             messages = [*known.get(key, {}).get("messages", []), message] if self._is_room(unit) else [message]
             due, old = parse_date(r.get("due", "")), known.get(key, {})
-            # A reminder may leave the date out. What follows an answered request is a new one.
-            kept = "" if old.get("done") else old.get("due", "")
-            known[key] = {"unit": unit, "messages": messages, "ts": ts or self.now.isoformat(), "title": title, "impact": r.get("impact", ""),
-                           "favored": r.get("favored") is True, "due": due.isoformat() if due else kept, "days": [], "done": False}
+            # A reminder may leave the date out, or be worded so lightly that it looks like less. What follows an answered request is a new one.
+            kept = {} if old.get("done") else old
+            impacts = [i for i in (r.get("impact"), kept.get("impact")) if i in schemas.IMPACTS]
+            known[key] = {"unit": unit, "messages": messages, "ts": ts or self.now.isoformat(), "title": title,
+                           "impact": min(impacts, key=schemas.IMPACTS.index, default=""), "favored": r.get("favored") is True or kept.get("favored", False),
+                           "due": due.isoformat() if due else kept.get("due", ""), "days": [], "done": False}
         oldest = (self.now - timedelta(days=60)).isoformat()
         today = self.today.isoformat()
         self.state.data["requests"] = {u: r for u, r in known.items() if r["ts"] >= oldest or not r["done"] and r["due"] >= today}
