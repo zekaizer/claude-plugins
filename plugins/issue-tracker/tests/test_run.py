@@ -2007,6 +2007,24 @@ class ResilienceTest(unittest.TestCase):
         self.assertIn("mail: unreachable", w.out)
         self.assertEqual(w.calls("track"), [])
 
+    def test_a_refresh_keeps_what_the_morning_run_missed_until_it_reads_it(self):
+        w = self.w
+        w.reply("discover", "FAIL")
+        w.reply("track", "FAIL", "FAIL", track([fact("m1")]))
+        w.run(9)
+        missed = ["The search for new issues failed", "No news could be read for [[SMMU]]"]
+        for told in missed:
+            self.assertIn(told, w.daily(9))
+        w.run(9, "--refresh", hour=11)
+        for told in missed:
+            self.assertEqual(w.daily(9).count(told), 1)
+        w.run(9, "--refresh", ISS, hour=12)
+        self.assertIn(missed[0], w.daily(9))
+        self.assertNotIn(missed[1], w.daily(9))
+        w.reply("discover", NO_DISCOVERY)
+        w.run(9, hour=13)
+        self.assertNotIn("Not completed", w.daily(9))
+
     def test_failed_discovery_tracks_every_active_issue(self):
         w = self.w
         w.run(9)

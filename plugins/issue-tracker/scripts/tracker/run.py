@@ -28,6 +28,7 @@ _LATE_DAYS = 7  # a promised date that passed longer ago is old news, as on the 
 _MORNING = 6  # hour the day begins for a deadline
 _UNREAD_AGAIN = 5  # runs until it says so again: a week of working days
 _REMIND_DAYS = 7  # until the daily note says again what the user has not put right
+_MISSED = ("n_check", "n_unreachable", "n_discover", "n_partial", "n_summary", "n_track")
 _RESTING = ("closed", "expired")  # new messages may bring these back; paused and dropped are the user's word
 _UNREADABLE = "it cannot be read as UTF-8 text"
 _UNSTRUCK_RE = re.compile(r"^- (?!~~)(.*?)(?= <!--ref:)")
@@ -132,6 +133,7 @@ class Runner:
         self.instructions = ""
         self.ops = []  # everything worth a line in the log
         self.problems = []  # the part of it the daily note tells the user, in their language
+        self.missed = {}  # {line of it: issue it is about, if any} of what a refresh does not make up for
         self.undone = []  # the same part in the words of the log, with the cause
         self.reminded = {}  # {line: day it was told last} of what this run would remind the user of
         self.fresh = {}
@@ -151,6 +153,8 @@ class Runner:
         if key != "n_settled":  # tells what was done
             self.undone.append(detail)
         line = self.L[key].format(*args)
+        if key in _MISSED:
+            self.missed[line] = args[0] if key == "n_track" else ""
         if line not in self.problems:
             self.problems.append(line)
 
@@ -1562,14 +1566,19 @@ class Runner:
         days = self.cfg["schedule"]["days"]
         return next((n for n in range(1, 8) if DAYS[(self.today + timedelta(days=n)).weekday()] in days), 1)
 
-    def write_daily(self):
+    def write_daily(self, full):
         path = f"Daily/{self.today.isoformat()}.md"
+        if full:
+            self.state.day(self.today)["_missed"], earlier = self.missed, []
+        else:
+            unread = {f"[[{i.stem}]]" for i in self.issues.values() if i.status == "active" and self.state.issue(i.id).get("force")}
+            earlier = [line for line, about in self.state.day(self.today).get("_missed", {}).items() if not about or about in unread]
         slow = sorted(self.claude.calls, key=lambda c: -c[1])[:3]
         self.ops += [f"model {s} for the rest of this run" for s in self.claude.switched]
         self.ops.append(f"{len(self.claude.calls)} agent calls, {sum(c[1] for c in self.claude.calls):.0f}s total" + "".join(f"; {t} {s:.0f}s" for t, s, _ in slow))
         for o in self.ops:
             self.log(o)
-        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, self.problems, self.unit_md,
+        body = daily.build(self.L, self.today, list(self.issues.values()), self.state, list(dict.fromkeys(earlier + self.problems)), self.unit_md,
                            self.lim["close_idle_days"], self.days_covered())
         old = self.dailies.get(path, "")
         key = self.cfg["vault"]["modified_key"]
@@ -1638,7 +1647,7 @@ class Runner:
             self.show_requests()  # the state is not saved between this and the note: only a note that was written counts as shown
             if self.read_nothing():
                 self.problem("no message was read", "n_retry", RETRY_MIN, RETRIES)
-        self.write_daily()
+        self.write_daily(full=refresh is None)
         # The user reads the note of a scheduled day; a refresh or a run on another day leaves its news to the next one.
         days = self.cfg["schedule"]["days"]
         if refresh is None and (not days or DAYS[self.today.weekday()] in days):
