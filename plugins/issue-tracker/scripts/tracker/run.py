@@ -1127,7 +1127,7 @@ class Runner:
             kind = line.rsplit("-->", 1)[0].rsplit(" ", 1)[-1]
             return f"[{kind}] " + _SOURCE_LINK_RE.sub("", line[13:].split(" <!--ref:")[0])
         issues, changed = {}, {}
-        headliners = {i.id for i in daily.headliners(self.issues.values(), day, self.today)[0]}
+        headliners = {i.id for i in daily.headliners(self.issues.values(), day, self.today)}
         for i in sorted(self.issues.values(), key=lambda i: i.id):
             entry = day.get(i.id, {}) if i.id in headliners else {}
             news = [daily.event(self.L, e) for e in entry.get("events", [])] + [told(l) for l in sorted(entry.get("lines", []), key=daily.fact_time)]

@@ -2,7 +2,9 @@
 import re
 from datetime import date
 
-_MAX_TOLD = 5  # entries told in full per section; the rest is named in a folded callout
+_MAX_DO = 5  # to-dos told in full; the rest is named in a folded callout
+_MAX_CHANGES = 3  # changes told in full besides those of the to-dos
+_MAX_TOLD = 5  # changes the summary agent writes a sentence about
 _MAX_NAMED = 10
 _MAX_FACTS = 3
 _ROLE = {"owner": 2, "decider": 2, "asked": 2, "affected": 1, "informed": 0}
@@ -79,16 +81,12 @@ def fact_time(line):
     return line.rpartition("-->")[2].strip() or line[:10]
 
 
-def _has_news(entry):
-    return any(entry.get(k) for k in ("events", "links", "lines"))
-
-
 def _kinds(entry):
     return {line.rsplit("-->", 1)[0].rsplit(" ", 1)[-1] for line in entry.get("lines", [])}
 
 
-def headliners(issues, day, today):
-    """(told, named): the changed issues that get their own entry, and the ones only named.
+def _changed(issues, day, today):
+    """(all issues with news, those of them worth telling), most important first. A linked thread alone is only named.
 
     What was at stake before today still counts: the end of something serious is news, though nothing is at stake any more.
     """
@@ -99,9 +97,13 @@ def headliners(issues, day, today):
     def extra(issue):
         marked = bool(day[issue.id].get("events") or _kinds(day[issue.id]) & {"decision", "blocker"})
         return weight(*peak(issue)) - weight(*judged(issue.note)) + marked
-    changed = _ranked([i for i in issues if _has_news(day.get(i.id, {}))], today, extra)
-    told = [i for i in changed if not is_minor(*peak(i))][:_MAX_TOLD]
-    return told, [i for i in changed if i not in told]
+    changed = _ranked([i for i in issues if any(day.get(i.id, {}).get(k) for k in ("events", "links", "lines"))], today, extra)
+    return changed, [i for i in changed if (day[i.id].get("events") or day[i.id].get("lines")) and not is_minor(*peak(i))]
+
+
+def headliners(issues, day, today):
+    """The changed issues the summary agent tells about."""
+    return _changed(issues, day, today)[1][:_MAX_TOLD]
 
 
 def _marks(marks):
@@ -128,16 +130,30 @@ def _event_mark(L, entry):
     return ", ".join(L["e_" + k] for k in dict.fromkeys(k for k in reversed(kinds) if k in (kinds[-1], "late")))
 
 
-def _change(L, issue, entry, told, unit_md, due):
-    """One issue's news: what the summary agent told, or the recorded facts where it told nothing."""
-    events, links = _events(entry), entry.get("links", [])
+def _news(entry, told):
+    """(sentence, facts) of an issue's news: what the summary agent told, else the reason of the last event, and the facts it leaves open."""
+    events = _events(entry)
+    text = told["text"] if told else events[-1]["why"] if events else ""
     # Lines are logged in the order they were recorded; the sentence covers the first told["n"].
     lines = entry.get("lines", [])[told["n"] if told else 0:]
-    text = told["text"] if told else events[-1]["why"] if events else ""
-    if links and (not events or events[-1]["kind"] != "new"):
-        text = f"{text} {L['linked'].format(', '.join(map(unit_md, links)))}".strip()
-    facts = [l[11:].split(" <!--ref:")[0] for l in sorted(lines, key=fact_time)[-_MAX_FACTS:]]
-    return [f"- {_head(issue, [_event_mark(L, entry), due])}" + (f": {text}" if text else "")] + [f"  {f}" for f in facts]
+    return text, [l[13:].split(" <!--ref:")[0] for l in sorted(lines, key=fact_time)[-_MAX_FACTS:]]
+
+
+def _standing(L, issue):
+    """The first line of the current state."""
+    return re.sub(r"^- ", "", issue.note.section(L["state"]).strip().split("\n")[0])
+
+
+def _below(L, issue, entry, told):
+    """The lines below a to-do: what is new about it, else where it stands. Facts recorded after the sentence follow it."""
+    text, facts = _news(entry, told)
+    return [text, *facts] if told else facts[-1:] or list(filter(None, [text or _standing(L, issue)]))
+
+
+def _change(L, issue, entry, told, due):
+    """One issue's news as an entry of its own."""
+    text, facts = _news(entry, told)
+    return [f"- {_head(issue, [_event_mark(L, entry), due])}" + (f": {text}" if text else "")] + [f"  - {f}" for f in facts]
 
 
 def _folded(title, rows):
@@ -156,14 +172,15 @@ def _actions(L, issues, day, today, requests, urls):
 
     An issue the summary agent said nothing about speaks by its name.
     """
-    acts = day.get("_acts", {})
+    acts, changes = day.get("_acts", {}), day.get("_changes", {})
     owed = _ranked([i for i in issues if i.status == "active" and (i.id in acts or is_owed(i.note, today))], today)
-    entries, chores = [], []  # entries: (sort key, date of the last message, text, short text, issue)
+    entries, chores = [], []  # entries: (sort key, date of the last message, text and the lines below it, short text, issue)
     for i in owed:
         days = due_in(i.note, today)
-        head = _head(i, _reasons(L, i.note.get("impact"), days))
-        text = f"{acts[i.id]} — {head}" if i.id in acts else head
-        entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), text, head, i))
+        entry, reasons = day.get(i.id, {}), _reasons(L, i.note.get("impact"), days)
+        text = (f"{acts[i.id]} — " if i.id in acts else "") + _head(i, [_event_mark(L, entry), *reasons])
+        told = "\n   - ".join([text, *_below(L, i, entry, changes.get(i.id))])
+        entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), told, _head(i, reasons), i))
     for unit, r in requests.items():
         due = _day(r["due"])
         days = (due - today).days if due else None
@@ -174,7 +191,7 @@ def _actions(L, issues, day, today, requests, urls):
             entries.append((_order(weight("asked", r["impact"], r["favored"]), days), r["ts"][:10], text, text, None))
     entries.sort(key=lambda e: e[1], reverse=True)
     entries.sort(key=lambda e: e[0])
-    top, rest = entries[:_MAX_TOLD], [e[3] for e in entries[_MAX_TOLD:]]
+    top, rest = entries[:_MAX_DO], [e[3] for e in entries[_MAX_DO:]]
     more = rest[:_MAX_NAMED] + ([L["more"].format(len(rest) - _MAX_NAMED)] if rest[_MAX_NAMED:] else [])
     return ([e[2] for e in top], _folded(L["also_do"].format(len(rest)), more),
             _folded(L["chores"].format(len(chores)), [t for _, t in sorted(chores)]), [e[4] for e in top if e[4]])
@@ -200,29 +217,36 @@ def build(L, today, issues, state, problems, unit_md, days_covered=1):
                 and not spoken & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
     acts, more, chores, acted = _actions(L, issues, day, today, requests, state.data["urls"])
 
-    told, named = headliners(issues, day, today)
+    changed, worth = _changed(issues, day, today)
+    told = [i for i in worth if i not in acted][:_MAX_CHANGES]
     due_now = _due_now(issues, today, days_covered)
 
     def due_mark(issue):
-        return due_text(L, due_in(issue.note, today)) if issue in due_now and issue not in acted else ""
+        return due_text(L, due_in(issue.note, today)) if issue in due_now else ""
     changes = []
     for i in due_now:
-        if i not in told and i not in acted and i not in named:
-            state_line = re.sub(r"^- ", "", i.note.section(L["state"]).strip().split("\n")[0])
-            changes.append(f"- {_head(i, [due_mark(i)])}" + (f": {state_line}" if state_line else ""))
+        if i not in changed and i not in acted:
+            standing = _standing(L, i)
+            changes.append(f"- {_head(i, [due_mark(i)])}" + (f": {standing}" if standing else ""))
     for i in told:
-        changes += _change(L, i, day[i.id], day.get("_changes", {}).get(i.id), unit_md, due_mark(i))
+        changes += _change(L, i, day[i.id], day.get("_changes", {}).get(i.id), due_mark(i))
     rest = []
-    for i in named:
+    for i in changed:
         links = day[i.id].get("links", [])
-        rest.append(_head(i, [_event_mark(L, day[i.id]), due_mark(i)]) + (f": {L['linked'].format(', '.join(map(unit_md, links)))}" if links else ""))
+        open_above = i in told or i in acted
+        if links or not open_above:
+            marks = [] if open_above else [_event_mark(L, day[i.id]), due_mark(i)]
+            rest.append(_head(i, marks) + (f": {L['linked'].format(', '.join(map(unit_md, links)))}" if links else ""))
+    count = len(rest)
     untracked = [unit_md(r["unit"], r["title"]) for r in day.get("_untracked", []) if r.get("room") or r["unit"] not in linked]
     if untracked:
         rest.append(f"{L['untracked']}: {', '.join(untracked)}")
+    if changed and not changes and not rest:
+        changes = [L["told_above"]]
 
     out = [f"# {L['daily_title']} {today.isoformat()}", ""]
     out += _section(L, L["actions"], [f"{n}. {t}" for n, t in enumerate(acts, 1)], more, chores)
-    out += _section(L, L["changes"], changes, _folded(L["also"].format(len(named) + len(untracked)), rest))
+    out += _section(L, L["changes"], changes, _folded(L["also"].format(count + len(untracked)), rest))
     if problems:
         out += _section(L, L["problems"], [f"- {p}" for p in problems])
     return "\n".join(out)
