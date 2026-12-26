@@ -263,3 +263,9 @@ class Note:
         if removed:
             self._write_timeline(labels, pre, blocks)
         return removed
+
+
+def salvage(text):
+    """What can still be read of a note whose frontmatter has lost its first or last line. Not for writing: the text stands in it twice."""
+    text = re.sub(r"\A\s*---[^\n]*\n", "", text)
+    return Note(f"---\n{text}\n---\n{text}")

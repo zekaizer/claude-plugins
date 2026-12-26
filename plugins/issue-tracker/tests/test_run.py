@@ -2363,6 +2363,154 @@ class UserEditTest(unittest.TestCase):
         self.assertTrue(w.calls("track")[-1]["args"]["issue"]["user_edited"])
 
 
+class SkippedNoteTest(unittest.TestCase):
+    """A note the tracker cannot use still speaks for its matter: no second issue is opened, and nothing is lost once it is mended."""
+
+    BREAKS = {
+        "unknown status": lambda n: n.replace("status: active", "status: done"),
+        "frontmatter not closed": lambda n: n.replace("\n---\n", "\n", 1),
+        "frontmatter not opened": lambda n: n.removeprefix("---\n"),
+        "threads unreadable": lambda n: n.replace("status: active", "status: done").replace("threads:\n  - mail:a\n", "thread mail:a\n"),
+    }
+
+    def setUp(self):
+        self.w = self.world()
+
+    def world(self, **first):
+        w = World()
+        w.reply("discover", self.found(self.new("Boot hang", "mail:a", "a1", anchors=["BT-1"])), NO_DISCOVERY)
+        w.reply("track", track([fact("a1", "the board hangs", unit="mail:a")], **first), track())
+        w.run(8)
+        return w
+
+    def new(self, title, unit, *messages, **more):
+        return {"title": title, "units": [unit], "messages": list(messages), "role": "owner", "impact": "fault", "favored": False, **more}
+
+    def found(self, *issues, unit="mail:a", verdict="new", **more):
+        return {**NO_DISCOVERY, "active_units": [{"unit": unit, "about": "", "verdict": verdict}], "new_issues": list(issues), **more}
+
+    def stems(self, w):
+        return sorted(p.stem for p in (w.vault / "Tracker" / "Issues").iterdir())
+
+    def spoil(self, w, change, stem="Boot hang"):
+        good = w.note(f"Issues/{stem}.md")
+        w.write(f"Issues/{stem}.md", change(good))
+        self.assertNotEqual(w.note(f"Issues/{stem}.md"), good)
+        return good
+
+    def test_news_in_its_thread_opens_no_second_issue_and_is_told_once_it_is_mended(self):
+        for name, change in self.BREAKS.items():
+            with self.subTest(name):
+                w = self.world()
+                good = self.spoil(w, change)
+                w.reply("discover", self.found(self.new("Boot hang", "mail:a", "a2")), NO_DISCOVERY)
+                w.reply("track", track([fact("a2", "the vendor answered", unit="mail:a")]))
+                w.run(9)
+                self.assertEqual(self.stems(w), ["Boot hang"])
+                self.assertIn("- Issues/Boot hang.md was skipped", w.daily(9))
+                self.assertEqual(len(w.calls("track")), 1)
+                w.write("Issues/Boot hang.md", good)
+                w.run(10)
+                self.assertEqual(w.calls("track")[-1]["args"]["providers"][0]["since"], "2026-12-08T00:30:00+09:00")
+                self.assertIn("the vendor answered", w.daily(10))
+                self.assertEqual(w.daily(10).count("Linked"), 0)
+                w.run(11)
+                self.assertEqual(len(w.calls("track")), 2)
+
+    def test_discovery_is_told_of_it_as_it_was(self):
+        w = self.w
+        self.spoil(w, self.BREAKS["frontmatter not closed"])
+        w.run(9)
+        told = w.calls("discover")[-1]["args"]["issues"]
+        self.assertEqual([(i["id"], i["title"], i["status"], i["threads"], i["anchors"], i["current_state"]) for i in told],
+                         [("iss-20261208-01", "Boot hang", "active", ["mail:a"], ["BT-1"], "- waiting")])
+
+    def test_a_new_thread_of_its_matter_is_linked_once_it_is_mended(self):
+        hint = {"unit": "mail:b", "issue": "iss-20261208-01", "via": "judgment", "reason": "same hang"}
+        for name, found in (("hint", self.found(unit="mail:b", verdict="known", link_hints=[hint])),
+                            ("ticket key", self.found(self.new("Boot hangs again", "mail:b", "b1", anchors=["BT-1"]), unit="mail:b"))):
+            with self.subTest(name):
+                w = self.world()
+                good = self.spoil(w, self.BREAKS["unknown status"])
+                w.reply("discover", found, self.found(self.new("Boot hangs still", "mail:b", "b2"), unit="mail:b"), NO_DISCOVERY)
+                w.run(9)
+                self.assertEqual(len(w.calls("discover")), 2)
+                w.run(10)
+                self.assertEqual(self.stems(w), ["Boot hang"])
+                w.write("Issues/Boot hang.md", good)
+                w.run(11)
+                self.assertIn("  - mail:a\n  - mail:b\n", w.note("Issues/Boot hang.md"))
+                self.assertEqual(w.calls("track")[-1]["args"]["backfill_units"], ["mail:b"])
+                self.assertNotIn("put_off", w.state()["issues"]["iss-20261208-01"])
+
+    def test_a_closed_one_reopens_once_it_is_mended_only_when_news_came(self):
+        for name, found, status in (("news", self.found(self.new("It hangs again", "mail:a", "a2")), "active"),
+                                    ("reopen", self.found(verdict="known", reopen=[{"issue": "iss-20261208-01", "reason": "It hangs again"}]), "active"),
+                                    ("none", NO_DISCOVERY, "closed")):
+            with self.subTest(name):
+                w = self.world(close={"met": True, "reason": "fixed"})
+                good = self.spoil(w, lambda n: n.replace("status: closed", "status: done"))
+                w.reply("discover", found, NO_DISCOVERY)
+                w.run(9)
+                self.assertEqual([i["status"] for i in w.calls("discover")[-1]["args"]["issues"]], ["closed"])
+                w.write("Issues/Boot hang.md", good)
+                w.run(10)
+                self.assertIn(f"status: {status}", w.note("Issues/Boot hang.md"))
+                self.assertEqual("[[Boot hang]] (reopened): It hangs again" in w.daily(10), status == "active")
+                self.assertEqual(len(w.calls("track")), 1 + (status == "active"))
+
+    def test_the_user_who_closes_it_while_mending_has_the_last_word(self):
+        w = self.w
+        good = self.spoil(w, self.BREAKS["unknown status"])
+        w.reply("discover", self.found(self.new("Boot hang", "mail:a", "a2")), NO_DISCOVERY)
+        w.run(9)
+        for status in ("closed", "dropped"):
+            w.write("Issues/Boot hang.md", good.replace("status: active", f"status: {status}"))
+            w.run(10 if status == "closed" else 11)
+            self.assertIn(f"status: {status}", w.note("Issues/Boot hang.md"))
+
+    def test_a_reopening_the_vault_refused_is_made_up_for(self):
+        w = self.world(close={"met": True, "reason": "fixed"})
+        good = self.spoil(w, lambda n: n.replace("status: closed", "status: done"))
+        w.reply("discover", self.found(self.new("It hangs again", "mail:a", "a2")), NO_DISCOVERY)
+        w.run(9)
+        w.write("Issues/Boot hang.md", good)
+        blocked = w.vault / "Tracker" / "Issues" / "Boot hang.md.tmp"
+        blocked.mkdir()
+        w.run(10)
+        self.assertIn("status: closed", w.note("Issues/Boot hang.md"))
+        blocked.rmdir()
+        w.run(11)
+        self.assertIn("status: active", w.note("Issues/Boot hang.md"))
+
+    def test_a_copy_with_the_same_id_keeps_its_threads_and_costs_no_tracking(self):
+        w = self.w
+        w.write("Issues/Copy.md", w.note("Issues/Boot hang.md").replace("  - mail:a", "  - mail:c"))
+        w.reply("discover", self.found(self.new("Other board", "mail:c", "c1"), unit="mail:c"), NO_DISCOVERY)
+        w.run(9)
+        w.run(10)
+        self.assertEqual(self.stems(w), ["Boot hang", "Copy"])
+        self.assertEqual([i["title"] for i in w.calls("discover")[-1]["args"]["issues"]], ["Boot hang"])
+        self.assertEqual(len(w.calls("track")), 1)
+
+    def test_its_thread_is_not_linked_to_another_issue(self):
+        w = self.w
+        w.issue(extra="id: iss-20261207-01\nthreads:\n  - mail:t1\n")
+        self.spoil(w, self.BREAKS["unknown status"])
+        w.reply("discover", self.found(verdict="known", link_hints=[{"unit": "mail:a", "issue": "iss-20261207-01", "via": "judgment", "reason": "same"}]))
+        w.run(9)
+        self.assertNotIn("mail:a", w.note("Issues/SMMU.md"))
+
+    def test_another_matter_in_its_room_is_still_tracked(self):
+        w = self.w
+        cfg = w.home / "config.toml"
+        cfg.write_text(cfg.read_text() + "rooms = true\n")
+        self.spoil(w, self.BREAKS["frontmatter not closed"])
+        w.reply("discover", self.found(self.new("The hang", "mail:a", "a1"), self.new("Copy fails", "mail:a", "a7")), NO_DISCOVERY)
+        w.run(9)
+        self.assertEqual(self.stems(w), ["Boot hang", "Copy fails"])
+
+
 class RoomTest(unittest.TestCase):
     """A provider whose units are chat rooms, where several matters run side by side."""
 

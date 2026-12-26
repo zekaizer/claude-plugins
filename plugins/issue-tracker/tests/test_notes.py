@@ -1,7 +1,7 @@
 import time
 import unittest
 
-from tracker.notes import REF_RE, Note, sanitize_block, sanitize_line
+from tracker.notes import REF_RE, Note, salvage, sanitize_block, sanitize_line
 
 NOTE = """---
 tags: [issue]
@@ -169,6 +169,17 @@ class FrontmatterTest(unittest.TestCase):
         n = Note(text)
         n.tidy(("due", "exit_criteria", "id"))
         self.assertEqual(n.render(), "---\ndue:\n# ask Kim\nexit_criteria:\n  - merged\n---\n")
+
+    def test_a_note_with_half_a_frontmatter_can_still_be_read(self):
+        for name, text in (("no last line", NOTE.replace("---\n# SMMU", "# SMMU")), ("no first line", NOTE.removeprefix("---\n")),
+                           ("a line above", "\ufeff" + NOTE), ("blank above", "\n" + NOTE.replace("---\n# SMMU", "# SMMU"))):
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    Note(text)
+                n = salvage(text)
+                self.assertEqual((n.get("id"), n.get_list("threads"), n.get_list("anchors")), ("iss-20261209-01", ["mail:th-1"], ["ABC-123", "X Y"]))
+                self.assertEqual((n.section("Status").strip(), len(n.refs(LABELS))), ("old state", 2))
+        self.assertEqual((salvage("").get("id"), salvage("my own words").get_list("threads")), ("", []))
 
     def test_note_without_frontmatter_is_an_error(self):
         with self.assertRaises(ValueError):

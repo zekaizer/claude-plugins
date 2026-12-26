@@ -11,7 +11,7 @@ from urllib.parse import quote
 from . import __version__, daily, schemas
 from .agent import AgentError
 from .config import DAYS, STATUSES
-from .notes import REF_RE, Note, sanitize_block, sanitize_line
+from .notes import REF_RE, Note, salvage, sanitize_block, sanitize_line
 from .state import State, parse_decisions, windows
 from .vault import DirVault, VaultError
 
@@ -103,6 +103,7 @@ class Runner:
         self.L, self.lim = cfg["labels"], cfg["limits"]
         self.providers = {p["name"]: p for p in cfg["providers"]}
         self.issues = {}
+        self.skipped = []  # notes this run cannot use, as far as they can be read; never written. One without an id is no issue of its own
         self.dailies = {}
         self.instructions = ""
         self.ops = []  # everything worth a line in the log
@@ -239,30 +240,72 @@ class Runner:
         for path in issue_paths:
             if path in texts:
                 self._index(path, texts[path])
+        self._hold()
         for issue in list(self.issues.values()):
             if issue.status == "candidate":
                 self._settle_candidate(issue)
+            before = self.state.issue(issue.id).get("status")
             self._user_status_change(issue)
             self._user_edits(issue)
+            self._catch_up(issue, before)
 
     def _index(self, path, text):
         try:
             issue = Issue(path, Note(text), text)
         except ValueError as e:
-            self.problem(f"{path}: skipped, {e}", "n_skipped", path)
+            self._skip(Issue(path, salvage(text), text), e)
             return
         note = issue.note
         if not note.get("status"):
             note.set("status", "active")
         if note.get("status").lower() not in STATUSES:
-            self.problem(f"{path}: skipped, unknown status {note.get('status')!r}", "n_skipped", path)
+            self._skip(issue, f"unknown status {note.get('status')!r}")
             return
         if not note.get("id"):
             self._register(issue)
         if issue.id in self.issues:
-            self.problem(f"{path}: skipped, duplicate id {issue.id}", "n_skipped", path)
+            self._skip(issue, f"duplicate id {issue.id}")
             return
         self.issues[issue.id] = issue
+
+    def _skip(self, issue, why):
+        self.problem(f"{issue.path}: skipped, {why}", "n_skipped", issue.path)
+        self.skipped.append(issue)
+
+    def _hold(self):
+        """Let skipped notes keep what they hold, so that the same matter gets no second issue, and have each read again once it is mended."""
+        for issue in self.skipped:
+            note = issue.note
+            if issue.id in self.issues:
+                note.set("id", "")
+            if not issue.id:
+                continue
+            rec = self.state.issue(issue.id)
+            seen, left = rec.get("seen", {}), rec.get("put_off", {})
+            note.set("status", rec.get("status", "active"))
+            for key in ("threads", "anchors"):
+                note.set_list(key, list(dict.fromkeys(note.get_list(key) + seen.get(key, []) + left.get(key, []))))
+            rec["force"] = True
+
+    def _all(self):
+        return [*self.issues.values(), *self.skipped]
+
+    def _put_off(self, issue_id, why, threads=()):
+        """Keep what discovery found about an issue whose note is skipped: _catch_up applies it, _remember forgets it."""
+        left = self.state.issue(issue_id).setdefault("put_off", {"why": "", "threads": []})
+        left["why"] = why or left["why"]
+        left["threads"] = list(dict.fromkeys([*left["threads"], *threads]))
+
+    def _catch_up(self, issue, before):
+        """Apply what was put off while the note was skipped. before: its status then - an issue the user closed since stays closed."""
+        left = self.state.issue(issue.id).get("put_off")
+        if not left or issue.status not in ("active", *_RESTING):
+            return
+        if issue.status in _RESTING and issue.status == before:
+            self.reopen(issue, left["why"])
+        for unit in left["threads"]:
+            if self._free(unit) and self._linkable(issue, unit):
+                self.link(issue, unit)
 
     def _next_id(self):
         prefix = f"iss-{self.today:%Y%m%d}-"
@@ -362,6 +405,7 @@ class Runner:
         """Take what is on disk as the baseline for spotting the user's next edit. Call only when disk and note agree."""
         if issue.status != "closed":
             self.state.issue(issue.id).pop("quiet", None)  # not before the reopened note is on disk, or a refused write would lose it
+        self.state.issue(issue.id).pop("put_off", None)
         if issue.id not in self.unsettled:
             note = issue.note
             self.state.issue(issue.id)["seen"] = {
@@ -676,7 +720,8 @@ class Runner:
                 spans[name] = w[0]
         if not spans:
             return
-        quiet = [i for i in self.issues.values() if i.status == "closed" and self.state.issue(i.id).get("quiet")]
+        known = {i.id: i for i in self._all() if i.id}
+        quiet = [i for i in known.values() if i.status == "closed" and self.state.issue(i.id).get("quiet")]
         args = {
             **self.common_args(), "max_requests": _MAX_REQUESTS,
             "providers": [self._provider_arg(n, *spans[n]) for n in spans],
@@ -687,7 +732,7 @@ class Runner:
                 # Resting issues pile up over the months, so only the open ones carry their state.
                 **({"current_state": i.note.section(self.L["state"]).strip()} if i.status == "active" else {}),
                 **({"quiet": True} if i in quiet else {}),
-            } for i in self.issues.values()],
+            } for i in known.values()],
             "history_since": (self.now - timedelta(days=self.lim["backfill_days"])).isoformat(),
             "open_requests": [{"id": k, "unit": r.get("unit", k), "title": r["title"]} for k, r in self._open_requests().items()],
         }
@@ -730,13 +775,17 @@ class Runner:
                 back.setdefault(issue.id, "")
         changed = {}
         for iid, reason in back.items():
-            issue = self.issues.get(iid)
-            if issue and issue.status in _RESTING:
+            issue = known.get(iid)
+            if issue in self.skipped:
+                self._put_off(iid, reason)
+            elif issue and issue.status in _RESTING:
                 self.reopen(issue, reason)
                 changed[issue.id] = issue
         for hint in out.get("link_hints", []):
-            issue = self.issues.get(hint["issue"])
-            if issue and issue.status in ("active", *_RESTING) and self._free(hint["unit"]) and self._linkable(issue, hint["unit"]):
+            issue = known.get(hint["issue"])
+            if issue in self.skipped:
+                self._put_off(issue.id, hint.get("reason", ""), [hint["unit"]])
+            elif issue and issue.status in ("active", *_RESTING) and self._free(hint["unit"]) and self._linkable(issue, hint["unit"]):
                 if issue.status in _RESTING:
                     self.reopen(issue, hint.get("reason", ""))
                 self.link(issue, hint["unit"])
@@ -776,10 +825,11 @@ class Runner:
 
     def _unreported(self, out):
         """Units discovery judged to matter without saying where they belong, or naming an issue that does not exist."""
-        reported = {h["unit"] for h in out.get("link_hints", []) if h["issue"] in self.issues} | {u for c in out["new_issues"] for u in c["units"]}
+        ids = {i.id for i in self._all()}
+        reported = {h["unit"] for h in out.get("link_hints", []) if h["issue"] in ids} | {u for c in out["new_issues"] for u in c["units"]}
         requests = {r["unit"] for r in out.get("requests", [])}
         asked = {r.get("unit", k) for k, r in self.state.data["requests"].items()}
-        held = {u for i in self.issues.values() for u in i.note.get_list("threads") + i.note.get_list("rejected")}
+        held = {u for i in self._all() for u in i.note.get_list("threads") + i.note.get_list("rejected")}
         # An issue that holds a room says nothing about a new matter in it.
         placed = {"new": reported | requests | {u for u in held if not self._is_room(u)}, "known": reported | held | asked,
                   "request": reported | requests | held | asked}
@@ -802,19 +852,19 @@ class Runner:
         return self.valid_unit(unit) and unit not in note.get_list("threads") and unit not in note.get_list("rejected")
 
     def _owners(self):
-        return {u: i for i in self.issues.values() for u in i.note.get_list("threads")}
+        return {u: i for i in [*self.skipped, *self.issues.values()] for u in i.note.get_list("threads")}
 
     def _known(self, units, anchors):
         """The issue a reported one already belongs to: it holds one of the threads, or one of the ticket keys."""
         owner = self._owners()
         held = next((owner[u] for u in units if not self._free(u)), None)
-        return held or next((i for i in self.issues.values() if set(anchors) & set(i.note.get_list("anchors"))
+        return held or next((i for i in self._all() if set(anchors) & set(i.note.get_list("anchors"))
                              and any(self._linkable(i, u) or self._is_room(u) and u in i.note.get_list("threads") for u in units)), None)
 
     def _recorded(self, units, messages):
         """Whether one issue already tells of all these messages of a room: the matter was read again in the overlap."""
         rooms = {u for u in units if self._is_room(u)}
-        refs = [{r.split(" ")[1] for r in i.note.refs(self.L) if r.split(" ")[0] in rooms} for i in self.issues.values()]
+        refs = [{r.split(" ")[1] for r in i.note.refs(self.L) if r.split(" ")[0] in rooms} for i in self._all()]
         return bool(rooms and messages) and any(set(messages) <= ids for ids in refs)
 
     def _new_issues(self, found):
@@ -828,7 +878,11 @@ class Runner:
             if not units or any(k in title.lower() for k in keywords) or self._recorded(units, c.get("messages", [])):
                 continue
             known = self._known(units, anchors)
-            if known and known.status in ("active", *_RESTING):
+            if known in self.skipped:
+                self.ops.append(f"not opened, {known.path} holds its thread or ticket key: {title}")
+                if known.id:
+                    self._put_off(known.id, title, units)
+            elif known and known.status in ("active", *_RESTING):
                 if known.status in _RESTING:
                     self.reopen(known, title)
                 for u in units:
