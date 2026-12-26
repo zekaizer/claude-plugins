@@ -3329,6 +3329,28 @@ class RoomTest(unittest.TestCase):
         self.asked_twice()
         self.assertNotIn("asks again", self.w.daily(10))
 
+    def test_a_request_that_is_a_to_do_of_the_issue_holding_its_room_is_told_once(self):
+        w = self.w
+        w.issue(extra="threads:\n  - mail:r1\n")
+        asks = self.request("m2", "Kim wants the test plan of the pump by noon")
+        w.reply("discover", self.found(requests=[asks], verdict="request"), self.found(verdict="known"))
+        w.reply("track", track([fact("m3", "you promised it", "commitment", unit="mail:r1")], open_items=[item(what="Send Kim the test plan of the pump")]),
+                track([fact("m4", "you sent it", unit="mail:r1")], "- sent", open_items=[item(what="Send Kim the test plan of the pump", done=True, id="1")]))
+        w.run(9)
+        self.assertEqual(re.findall(r"^\d\. (.*?) —|^\d\. (.*)", w.daily(9), re.M), [("Send Kim the test plan of the pump", "")])
+        w.run(10, "--refresh", ISS)
+        self.assertNotIn("test plan", w.daily(10).split("## What changed")[0])
+
+    def test_a_request_is_told_beside_another_to_do_of_the_issue_or_the_same_of_an_issue_without_its_room(self):
+        for room, does in (("r1", "Review the budget"), ("r1", "Ask Kim"), ("r7", "Send Kim the test plan of the pump")):
+            with self.subTest(room=room):
+                self.setUp()
+                self.w.issue(extra=f"threads:\n  - mail:{room}\n")
+                self.w.reply("discover", self.found(requests=[self.request("m2", "Kim wants the test plan of the pump by noon")], verdict="request"))
+                self.w.reply("track", track([fact("m3", unit=f"mail:{room}")], open_items=[item(what=does)]))
+                self.w.run(9)
+                self.assertIn(". Kim wants the test plan", self.w.daily(9))
+
     def test_a_room_can_be_linked_to_a_second_issue(self):
         w = self.w
         w.write("Issues/A.md", "---\ntitle: A\nstatus: active\nthreads:\n  - mail:r1\n---\n\n## Memo\n")

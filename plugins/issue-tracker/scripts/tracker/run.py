@@ -78,9 +78,9 @@ def _shown(value):
 
 
 def _alike(*titles):
-    """Whether two titles tell of one request: they share five words, or over half of those of the shorter one. A Korean word may end differently."""
+    """Whether two titles tell of one request: they share five words, or three that are over half of the shorter one. A Korean word may end differently."""
     a, b = ({w if w.isascii() else w[:2] for w in re.findall(r"[^\W_]{2,}", t.lower()) if not w.isdigit()} for t in titles)
-    return len(a & b) >= 5 or 2 * len(a & b) > min(len(a), len(b))
+    return len(a & b) >= 5 or len(a & b) >= 3 and 2 * len(a & b) > min(len(a), len(b))
 
 
 def _struck(note, labels):
@@ -1158,6 +1158,14 @@ class Runner:
             if len(r["days"]) < _REQUEST_NOTES or today <= r["due"] <= last:
                 r["days"] = sorted({*r["days"], today})
 
+    def hand_over(self):
+        """Leave a request to the issue that holds its thread and has it among the to-dos of the user."""
+        for issue in self.issues.values():
+            does = [i["what"] for i in daily.to_do(issue, self.state, self.today)] if issue.status == "active" else []
+            for key, r in self.state.data["requests"].items():
+                if not r["done"] and r.get("unit", key) in issue.note.get_list("threads") and any(_alike(r["title"], what) for what in does):
+                    self._settle(key)
+
     # ---- step 4: tracking
 
     def track_targets(self, only=None, exclusive=False):
@@ -1641,6 +1649,7 @@ class Runner:
             self._checkpoint()  # why an issue was closed stands only in the state
         self.close_pending()
         self.remember()
+        self.hand_over()
         if refresh is None:
             self.summarize()
         self._checkpoint()
