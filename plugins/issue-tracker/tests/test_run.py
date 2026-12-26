@@ -2784,6 +2784,90 @@ class SkippedNoteTest(unittest.TestCase):
         self.assertEqual(self.stems(w), ["Boot hang", "Copy fails"])
 
 
+class CopiedNoteTest(unittest.TestCase):
+    """Of two notes with one id the runner goes on with the one it has been writing, whatever the copy is called."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+        self.w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]})
+        self.w.reply("track", track([fact("m1")]), track([fact("m2", "vendor answered")]), track([fact("m3", "patch sent")]))
+        self.w.run(9)
+
+    def forget_paths(self):
+        """The state as an earlier version left it."""
+        state = self.w.state()
+        for rec in state["issues"].values():
+            rec.pop("path", None)
+        (self.w.home / "state.json").write_text(json.dumps(state))
+
+    def told(self, text):
+        return [p.stem for p in sorted((self.w.vault / "Tracker/Issues").iterdir()) if text in p.read_text()]
+
+    def test_the_original_is_kept_up_to_date_and_the_copy_is_named(self):
+        for name in ("SMMU 1", "A", "SMMU - Copy"):
+            with self.subTest(name):
+                self.setUp()
+                w = self.w
+                w.write(f"Issues/{name}.md", w.note("Issues/SMMU.md"))
+                w.run(10)
+                self.assertEqual(self.told("vendor answered"), ["SMMU"])
+                self.assertIn(f"{name}.md was skipped", w.daily(10))
+                self.assertNotIn("SMMU.md was skipped", w.daily(10))
+                self.assertEqual([i["path"] for i in json.loads((w.cli("issues"), w.out)[1])], ["Issues/SMMU.md"])
+                self.assertEqual(json.loads((w.cli("issues", ISS), w.out)[1])["path"], "Issues/SMMU.md")
+
+    def test_a_state_that_does_not_say_which_is_the_original(self):
+        w = self.w
+        w.write("Issues/SMMU 1.md", w.note("Issues/SMMU.md"))
+        self.forget_paths()
+        w.run(10)
+        self.assertEqual(self.told("vendor answered"), ["SMMU"])
+        # An earlier version went on with the copy: what it wrote since stands only there.
+        w.write("Issues/SMMU 1.md", w.note("Issues/SMMU.md"))
+        w.write("Issues/SMMU.md", w.note("Issues/SMMU.md").replace("last_event: 2026-12-08", "last_event: 2026-12-07"))
+        self.forget_paths()
+        w.run(11)
+        self.assertEqual(self.told("patch sent"), ["SMMU 1"])
+
+    def test_the_original_of_an_issue_opened_in_the_last_run_is_known(self):
+        w = self.w
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": "Boot hangs", "units": ["mail:t2"]}]}, {**NO_DISCOVERY, "active_units": [{"unit": "mail:t2"}]})
+        w.reply("track", track([fact("b1", "it hangs", unit="mail:t2")]), track([fact("b2", "a cause is found", unit="mail:t2")]))
+        w.run(10)
+        w.write("Issues/Boot.md", w.note("Issues/Boot hangs.md"))
+        w.run(11)
+        self.assertEqual(self.told("a cause is found"), ["Boot hangs"])
+
+    def test_the_copy_does_not_take_over_while_the_original_cannot_be_used(self):
+        w = self.w
+        good = w.note("Issues/SMMU.md")
+        w.write("Issues/Copy.md", good)
+        for bad in (good.replace("status: active", "status: done").encode(), good.replace("\n---\n", "\n", 1).encode(), good.encode("utf-16")):
+            (w.vault / "Tracker/Issues/SMMU.md").write_bytes(bad)
+            w.run(10)
+            self.assertEqual(w.note("Issues/Copy.md"), good)
+        w.write("Issues/SMMU.md", good)
+        w.run(11)
+        self.assertEqual(self.told("vendor answered"), ["SMMU"])
+
+    def test_the_copy_stands_in_once_the_original_is_gone(self):
+        w = self.w
+        w.write("Issues/Copy.md", w.note("Issues/SMMU.md"))
+        w.run(10)
+        (w.vault / "Tracker/Issues/SMMU.md").unlink()
+        w.run(11)
+        self.assertEqual(self.told("patch sent"), ["Copy"])
+        self.assertNotIn("skipped", w.daily(11))
+
+    def test_a_copy_whose_id_is_taken_out_becomes_an_issue_of_its_own(self):
+        w = self.w
+        w.write("Issues/Copy.md", w.note("Issues/SMMU.md").replace(f"id: {ISS}\n", ""))
+        w.run(10)
+        self.assertIn("id: iss-20261210-01", w.note("Issues/Copy.md"))
+        self.assertNotIn("skipped", w.daily(10))
+
+
 class RoomTest(unittest.TestCase):
     """A provider whose units are chat rooms, where several matters run side by side."""
 

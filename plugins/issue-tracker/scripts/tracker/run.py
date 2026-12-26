@@ -243,9 +243,10 @@ class Runner:
         # The news of an issue whose note is gone is still on record under its id.
         self.taken_ids = set(self.state.data["issues"]) | {m for t in texts.values() for m in re.findall(r"^id:\s*[\"']?(iss-\d{8}-\d{2})", t, re.M)}
         unknown = False
+        originals = self._originals(issue_paths, texts)
         for path in issue_paths:
             if path in texts:
-                self._index(path, texts[path])
+                self._index(path, texts[path], originals)
             else:
                 scraps = self.vault.read_garbled(path)
                 unknown |= not scraps
@@ -262,13 +263,32 @@ class Runner:
             self._user_edits(issue)
             self._catch_up(issue, before)
 
-    def _index(self, path, text):
+    def _originals(self, paths, texts):
+        """{id: path} of the note that stands for each issue. Of several with one id it is the one the runner has been writing, whatever its name.
+
+        That note keeps its place while it cannot be read. Where the state does not name it: the one with the latest event, then the shorter name.
+        """
+        found, originals = {}, {}
+        for path in (p for p in paths if p in texts):
+            note = salvage(texts[path])
+            if note.get("id"):
+                found.setdefault(note.get("id"), {})[path] = note.get("last_event")
+        for iid, events in found.items():
+            written = self.state.data["issues"].get(iid, {}).get("path")
+            kept = written in events or written in paths and written not in texts
+            originals[iid] = written if kept else max(events, key=lambda p: (events[p], -len(p)))
+        return originals
+
+    def _index(self, path, text, originals):
         try:
             issue = Issue(path, Note(text), text)
         except ValueError as e:
             self._skip(Issue(path, salvage(text), text), e)
             return
         note = issue.note
+        if originals.get(issue.id, path) != path:
+            self._skip(issue, f"duplicate id {issue.id}")
+            return
         if not note.get("status"):
             note.set("status", "active")
         if note.get("status").lower() not in STATUSES:
@@ -276,9 +296,6 @@ class Runner:
             return
         if not note.get("id"):
             self._register(issue)
-        if issue.id in self.issues:
-            self._skip(issue, f"duplicate id {issue.id}")
-            return
         self.issues[issue.id] = issue
 
     def _name_skipped(self, path, why):
@@ -428,6 +445,7 @@ class Runner:
         if issue.status != "closed":
             self.state.issue(issue.id).pop("quiet", None)  # not before the reopened note is on disk, or a refused write would lose it
         self.state.issue(issue.id).pop("put_off", None)
+        self.state.issue(issue.id)["path"] = issue.path
         if issue.id not in self.unsettled:
             note = issue.note
             self.state.issue(issue.id)["seen"] = {
@@ -574,11 +592,14 @@ class Runner:
     def describe(self, issue_id=None):
         """Issue rows for the update skill, or one issue in full. Reads only; no agent besides a vault agent is called."""
         paths = [p for p in self.note_paths() if p.startswith("Issues/")]
-        rows = []
-        for path, text in sorted(self.vault.read(paths).items()):
+        rows, texts = [], self.vault.read(paths)
+        originals = self._originals(paths, texts)
+        for path, text in sorted(texts.items()):
             try:
                 note = Note(text)
             except ValueError:
+                continue
+            if originals.get(note.get("id"), path) != path:
                 continue
             row = {"id": note.get("id"), "title": note.get("title"), "status": note.get("status"), "path": path}
             if issue_id is None:
