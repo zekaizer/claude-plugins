@@ -1038,8 +1038,8 @@ class Runner:
         self.judge(issue, out)
         if was and was != note.get("impact"):
             self.state.log_change(self.today, issue.id, "was", was)
-        if "next_due" in owed:
-            due = parse_date(owed["next_due"])
+        due = parse_date(owed.get("next_due"))
+        if due or owed.get("next_due") == "":  # what is no date says nothing, so the recorded one stays
             note.set("next_due", due.isoformat() if due else "")
         for a in out.get("anchors", []):
             self.add_anchor(issue, sanitize_line(a["anchor"]))

@@ -616,6 +616,17 @@ class AutomaticTest(unittest.TestCase):
         w.run(11, "--refresh", ISS)
         self.assertEqual(self.owed(), {})
 
+    def test_a_deadline_that_is_no_date_keeps_the_recorded_one(self):
+        for answer, left in (("12/20", "2026-12-18"), ("unknown", "2026-12-18"), ("2026-12-32", "2026-12-18"),
+                             ("2026-12-20 (Sun)", "2026-12-20"), ("", None)):
+            with self.subTest(answer=answer):
+                self.setUp()
+                w = self.w
+                w.reply("track", track([fact("m1")], next_due="2026-12-18"), track([fact("m2")], next_due=answer))
+                w.run(9)
+                w.run(10, "--refresh", ISS)
+                self.assertEqual(self.owed().get("next_due"), left)
+
     def test_an_answer_that_found_nothing_new_changes_the_users_part_only_after_an_edit(self):
         w = self.w
         nothing = track(state="", waiting_on_me=0, waiting_on_others=0, blocked=False, next_due="")
