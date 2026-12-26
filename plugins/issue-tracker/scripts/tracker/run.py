@@ -11,9 +11,9 @@ from urllib.parse import quote
 from . import __version__, daily, schemas
 from .agent import AgentError
 from .config import DAYS, STATUSES
-from .notes import Note, sanitize_block, sanitize_line
+from .notes import REF_RE, Note, sanitize_block, sanitize_line
 from .state import State, parse_decisions, windows
-from .vault import VaultError
+from .vault import DirVault, VaultError
 
 _ID_RE = re.compile(r"iss-\d{8}-\d{2}")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9가-힣_.@:+=,;~$%&/-]+")
@@ -99,7 +99,7 @@ class Runner:
         self.plan = []
         self.registered = set()
         self.migrating = []
-        self.unsettled = set()
+        self.unsettled = set()  # issues whose old baseline stays, so the next run still sees the user's edit
         self.settled = []
         self.edited = None  # (path, before, after) of the user's patch
 
@@ -121,10 +121,13 @@ class Runner:
         return self.cfg["vault"].get("note_frontmatter", "").strip("\n").replace("{now}", stamp)
 
     def save(self, issue):
-        """Write the issue note if the runner changed it. Returns False when the vault refused the write."""
+        """Write the issue note if the runner changed it. Returns False when the vault refused the write or the note is no longer the one read."""
         if issue.note.render() == issue.original:
             self._remember(issue)
             return True
+        if not self._take_memo(issue):
+            self.ops.append(f"{issue.stem}: changed, moved or deleted during the run, so it was not written; the next run reads it again")
+            return False
         key = self.cfg["vault"]["modified_key"]
         if key:
             issue.note.set(key, self.now.strftime(self.cfg["vault"]["modified_format"]))
@@ -136,6 +139,33 @@ class Runner:
             return False
         issue.original = text
         self._remember(issue)
+        return True
+
+    def _take_memo(self, issue):
+        """Take over a memo the user wrote since the note was read. Returns False when anything else changed.
+
+        A vault agent is not asked - a read there costs a model call.
+        """
+        if self.dry_run or not isinstance(self.vault, DirVault):
+            return True
+        text = self.vault.read([issue.path]).get(issue.path, "")
+        if text == issue.original:
+            return True
+        try:
+            now, read = Note(text), Note(issue.original)
+        except ValueError:
+            return False
+        memo = now.section(self.L["memo"])
+        if issue.note.section(self.L["memo"]) != read.section(self.L["memo"]):
+            return False
+        for note in (now, read):
+            note.set_section(self.L["memo"], "")
+            if self.cfg["vault"]["modified_key"]:  # an editor may stamp it along with the memo
+                note.set(self.cfg["vault"]["modified_key"], "")
+        if now.render() != read.render():
+            return False
+        issue.note.set_section(self.L["memo"], memo)
+        self.unsettled.add(issue.id)
         return True
 
     def set_status(self, issue, status, why=""):
@@ -304,7 +334,7 @@ class Runner:
         cap = self.lim["migrate_cap"]
         for issue in self.migrating[:cap]:
             self.state.issue(issue.id)["edited"] = True
-        self.unsettled = {i.id for i in self.migrating[cap:]}
+        self.unsettled |= {i.id for i in self.migrating[cap:]}
 
     def _remember(self, issue):
         """Take what is on disk as the baseline for spotting the user's next edit. Call only when disk and note agree."""
@@ -314,12 +344,20 @@ class Runner:
                 "fp": self._fingerprint(note), "threads": note.get_list("threads"), "anchors": note.get_list("anchors")}
 
     def remember(self):
-        """A note the vault refused keeps its last baseline and status, so neither side's change is lost or misread."""
+        """A note that was not written keeps its last baseline and status, so neither side's change is lost or misread.
+
+        A status or link it does not have is no news yet: the run that writes it tells it.
+        """
         for issue in self.issues.values():
             if issue.note.render() == issue.original:
                 self._remember(issue)
             elif issue.original:
-                self.state.issue(issue.id)["status"] = Note(issue.original).get("status").lower() or issue.status
+                kept = Note(issue.original)
+                status = kept.get("status").lower() or issue.status
+                self.state.issue(issue.id)["status"] = status
+                undone = self.state.day(self.today).get(issue.id, {}).get("events", [])[-1:] if status != issue.status else []
+                self.state.forget(self.today, issue.id, lambda kind, item: kind == "links" and item not in kept.get_list("threads")
+                                  or kind == "events" and item in undone)
 
     def apply_old_answers(self):
         """Apply what the user ticked or refused while the tracker still asked, then forget the proposals."""
@@ -887,7 +925,8 @@ class Runner:
         # Only the newest window may close: an older one can call an issue finished that came back later.
         if done.get("met") and not rec.get("keep_open"):
             self.close(issue, done.get("reason", ""))
-            self.save(issue)
+            if not self.save(issue):
+                rec["force"] = True
 
     def apply_track(self, issue, out):
         note = issue.note
@@ -918,6 +957,8 @@ class Runner:
             dates.append(day)
         note.drop_kind_tags(self.L)
         before = note.refs(self.L)
+        # A fact in the log is told from there: the run that read it could not write the note.
+        before |= {r for d in self.state.data["days"].values() for l in d.get(issue.id, {}).get("lines", []) for r in REF_RE.findall(l)}
         if note.add_timeline(self.L, items):
             for day, line, ref in items:
                 if ref not in before:
@@ -1186,9 +1227,9 @@ class Runner:
         if refresh is None:
             self.close_idle()
         self.close_pending()
+        self.remember()
         if refresh is None:
             self.summarize()
-        self.remember()
         self._checkpoint()
         self.write_guide_note()
         self.write_daily()

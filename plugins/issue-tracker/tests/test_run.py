@@ -1271,6 +1271,7 @@ class ResilienceTest(unittest.TestCase):
         self.assertFalse((w.home / "state.json").exists())
         self.assertFalse((w.vault / "Tracker" / "Guide.md").exists())
         self.assertIn("Daily/2026-12-09.md", w.out)
+        self.assertNotIn("SMMU: changed", w.out)
 
     def test_broken_note_is_skipped_and_reported(self):
         w = self.w
@@ -2177,6 +2178,136 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(len(w.calls()), calls)
 
 
+class MidRunEditTest(unittest.TestCase):
+    """What the user writes into a note while a run works is never overwritten, and the run's news is told once."""
+
+    def setUp(self):
+        self.w = World()
+        self.w.issue(extra="threads:\n  - mail:t1\n")
+        self.w.run(9)
+        self.path = self.w.vault / "Tracker" / "Issues" / "SMMU.md"
+        self.w.reply("discover", {**NO_DISCOVERY, "active_units": [{"unit": "mail:t1"}]}, NO_DISCOVERY)
+        self.w.reply("track", track([fact("m8", "vendor confirms")]))
+
+    def during(self, step, change):
+        """The user makes the change once, right before this step of the run."""
+        real, pending = getattr(Runner, step), [change]
+
+        def interrupted(runner, *args, **kwargs):
+            if pending:
+                pending.pop()()
+            return real(runner, *args, **kwargs)
+        return mock.patch.object(Runner, step, interrupted)
+
+    def edit(self, *pairs):
+        text = self.path.read_text()
+        for old, new in pairs:
+            assert old in text, text
+            text = text.replace(old, new)
+        self.path.write_text(text)
+
+    def news(self, day):
+        return self.w.daily(day).split("## What changed\n")[1].strip()
+
+    def test_a_memo_is_kept_and_applied_by_the_next_run(self):
+        w = self.w
+        with self.during("track", lambda: self.edit(("mine\n", "mine\n\n- promised Kim the log\n"), ("modified: 2026-12-09", "modified: 2026-12-10"))):
+            w.run(10)
+        self.assertIn("## Memo\nmine\n\n- promised Kim the log\n", self.path.read_text())
+        self.assertIn("m8 status-->", self.path.read_text())
+        self.assertIn("vendor confirms", self.news(10))
+        w.run(11)
+        call = w.calls("track")[-1]["args"]["issue"]
+        self.assertEqual((call["user_edited"], call["user_memo"]), (True, "mine\n\n- promised Kim the log"))
+        self.assertEqual(self.news(11), "None")
+        w.run(14)
+        self.assertEqual(len(w.calls("track")), 3)
+
+    def test_any_other_change_leaves_the_note_to_the_next_run(self):
+        w = self.w
+        with self.during("track", lambda: self.edit(("exit_criteria:", "exit_criteria: patch merged"), ("mine", "my note"))):
+            self.assertEqual(w.run(10), 0)
+        self.assertIn("exit_criteria: patch merged", self.path.read_text())
+        self.assertIn("my note", self.path.read_text())
+        self.assertNotIn("m8", self.path.read_text())
+        self.assertIn("vendor confirms", self.news(10))
+        self.assertNotIn("Not completed", w.daily(10))
+        self.assertIn("SMMU: changed", w.out)
+        w.reply("track", track([fact("m8", "the vendor confirms it"), fact("m9", "patch sent")]))
+        w.run(11)
+        self.assertEqual(w.calls("track")[-1]["args"]["providers"][0]["since"], "2026-12-09T00:30:00+09:00")
+        self.assertIn("the vendor confirms it", self.path.read_text())
+        self.assertIn("exit_criteria: patch merged", self.path.read_text())
+        self.assertIn("patch sent", self.news(11))
+        self.assertNotIn("confirms", self.news(11))
+
+    def test_a_renamed_note_does_not_come_back_under_its_old_name(self):
+        w = self.w
+        renamed = self.path.with_name("Resume fault.md")
+        with self.during("track", lambda: self.path.rename(renamed)):
+            w.run(10)
+        self.assertFalse(self.path.exists())
+        w.run(11)
+        self.assertFalse(self.path.exists())
+        self.assertIn("m8 status-->", renamed.read_text())
+        self.assertEqual(self.news(11), "None")
+
+    def test_a_deleted_note_stays_deleted(self):
+        w = self.w
+        with self.during("track", self.path.unlink):
+            self.assertEqual(w.run(10), 0)
+        self.assertFalse(self.path.exists())
+
+    def test_a_note_broken_by_the_user_is_not_written(self):
+        w = self.w
+        with self.during("track", lambda: self.path.write_text("no frontmatter")):
+            self.assertEqual(w.run(10), 0)
+        self.assertEqual(self.path.read_text(), "no frontmatter")
+
+    def test_a_close_and_a_link_that_were_not_written_are_told_once_they_are(self):
+        w = self.w
+        w.reply("track", track(links=[{"unit": "mail:t2", "via": "anchor", "title": "Resume fault"}]))
+        with self.during("track", lambda: self.edit(("exit_criteria:", "exit_criteria: patch merged"))):
+            w.run(10)
+        self.assertEqual(self.news(10), "None")
+        w.run(11)
+        self.assertEqual(self.news(11), "- [[SMMU]]: Linked: Resume fault")
+        with self.during("close_idle", lambda: self.edit(("patch merged", "patch released"))):
+            w.run(28)
+        self.assertIn("status: active", self.path.read_text())
+        self.assertEqual(self.news(28), "None")
+        w.run(29)
+        self.assertIn("status: closed", self.path.read_text())
+        self.assertIn("(closed)", self.news(29))
+
+    def test_a_finished_issue_whose_close_was_not_written_is_closed_by_the_next_run(self):
+        w = self.w
+        w.reply("track", track(close={"met": True, "reason": "fix merged"}))
+        renamed = self.path.with_name("Resume fault.md")
+        with self.during("close", lambda: self.path.rename(renamed)):
+            w.run(10)
+        self.assertNotIn("(closed)", self.news(10))
+        w.run(11)
+        self.assertIn("status: closed", renamed.read_text())
+        self.assertIn("(closed): fix merged", self.news(11))
+
+    def test_a_new_issue_does_not_replace_a_note_the_user_just_made(self):
+        w = self.w
+        boot = self.path.with_name("Boot.md")
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": "Boot", "units": ["mail:c1"]}]}, NO_DISCOVERY)
+        with self.during("discover", lambda: boot.write_text("---\ntitle: Boot\n---\nmy own\n")):
+            w.run(10)
+        self.assertEqual(boot.read_text(), "---\ntitle: Boot\n---\nmy own\n")
+
+    def test_a_patch_does_not_replace_a_memo_written_at_the_same_moment(self):
+        w = self.w
+        with self.during("apply_edit", lambda: self.edit(("mine", "promised Kim the log"))):
+            code = w.cli("edit", ISS, stdin=json.dumps({"memo_add": ["x"]}))
+        self.assertEqual(code, 1)
+        self.assertIn("SMMU: changed", w.err)
+        self.assertIn("## Memo\npromised Kim the log\n", self.path.read_text())
+
+
 class AgentVaultRunTest(unittest.TestCase):
     def test_full_run_through_a_vault_agent(self):
         w = World("agent")
@@ -2187,6 +2318,7 @@ class AgentVaultRunTest(unittest.TestCase):
         self.assertIn("- [[SMMU]]\n  - reproduced", w.daily(9))
         ops = [c["args"]["op"] for c in w.calls("vault")]
         self.assertEqual(ops[:2], ["list", "read"])
+        self.assertEqual(ops.count("read"), 1)
         self.assertNotIn("mcp__mail__search", w.calls("vault")[0]["argv"])
         self.assertNotIn("mcp__v__w", w.calls("track")[0]["argv"])
 
