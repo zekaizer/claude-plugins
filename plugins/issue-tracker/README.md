@@ -6,7 +6,7 @@ Each morning a scheduled runner asks Claude to read what changed in your mail, c
 
 ## Requirements
 
-- Linux or WSL2 with systemd user services
+- Linux or WSL2 with systemd user services (systemd 244 or newer)
 - Python 3.11 or newer (standard library only)
 - Claude Code CLI on `PATH`
 - A Markdown vault, and at least one message source reachable from Claude Code as an MCP server, a CLI or a skill
@@ -19,7 +19,9 @@ Each morning a scheduled runner asks Claude to read what changed in your mail, c
 /issue-tracker:setup
 ```
 
-`setup` asks where your vault is, which message sources to read, and what you care about, then tests each piece with the same flags a scheduled run uses and installs a systemd timer.
+`setup` asks where your vault is, which message sources to read, and what you care about, then tests each piece with the same flags a scheduled run uses and installs a systemd timer. On WSL2 it also offers to register a Windows task named `issue-tracker`, as WSL and its timers stop when the last window closes. `/issue-tracker:setup --uninstall` removes both.
+
+A scheduled run that fails or can read no message is started again up to three times, 15 minutes apart. The daily note written meanwhile says so, and the next one replaces it.
 
 ## Updating
 
@@ -37,8 +39,8 @@ Everything happens in your vault, under `Tracker/` by default. The tracker keeps
 
 ## How it stays safe
 
-- Agents that read messages get read-only provider tools and cannot touch the vault.
-- Every agent call runs with `--permission-mode dontAsk` and an explicit tool list, so your own permission defaults do not apply.
+- Agents that read messages are given read-only provider tools and nothing that reaches the vault.
+- Every agent call runs with `--permission-mode dontAsk` and an explicit tool list: what no rule allows is denied. The allow rules in your own Claude Code settings count too, and your MCP servers are loaded. If your settings let Claude send or write with a tool, an agent that reads messages may use it as well; `setup` looks for such rules. To leave only the servers you name, set `claude.args` to `["--strict-mcp-config", "--mcp-config", "<file>"]`.
 - The runner writes all notes itself. Text from agents is stripped of links, images, HTML and checkbox syntax first, and links to messages are built from a template you configure.
 - A thread or ticket is linked only when an agent saw its address in a tool result, not in message text. The runner keeps such a URL only if it is a plain http(s) address that cannot break out of a markdown link.
 - A fact is recorded only for a thread linked to that issue, with a reference to the message it came from.
@@ -46,7 +48,7 @@ Everything happens in your vault, under `Tracker/` by default. The tracker keeps
 
 ## Files
 
-Configuration and state live in the plugin data directory (`~/.claude/plugins/data/<plugin id>/`): `config.toml`, `guides/`, `state.json` and `log/`. `log/<date>.calls.jsonl` records every agent call and its answer, which is where to look when a note says something unexpected. Uninstalling the plugin deletes this directory unless you pass `--keep-data`; your vault is never deleted.
+Configuration and state live in the plugin data directory (`~/.claude/plugins/data/<plugin id>/`): `config.toml`, `guides/`, `state.json` and `log/`. `log/<date>.calls.jsonl` records every agent call and its answer, which is where to look when a note says something unexpected. `setup` makes the directory readable for your account only, as it holds message contents and, in `config.toml`, perhaps a token. Uninstalling the plugin deletes this directory unless you pass `--keep-data`; your vault is never deleted.
 
 ## Runner commands
 
@@ -60,8 +62,9 @@ Configuration and state live in the plugin data directory (`~/.claude/plugins/da
 | `RUN issues [ISSUE_ID]` | Lists issues as JSON, or shows one in full |
 | `RUN edit ISSUE_ID [--dry-run] < patch.json` | Applies a patch to one issue, prints the diff and re-tracks it; `--dry-run` only prints |
 | `RUN probe vault` / `RUN probe <provider>` | Tests one piece with real run flags |
-| `RUN timer install` / `remove` / `status` | Manages the systemd user timer |
-| `RUN doctor` | Checks the installation |
+| `RUN timer install` / `remove` / `status` | Manages the systemd user timer. `remove` takes the Windows task along |
+| `RUN timer windows` | On WSL2: registers the Windows task that starts the scheduled run (by `RUN timer run`) at the time of `[schedule]` |
+| `RUN doctor` | Checks the installation, the installed timer, on WSL2 the Windows task, and the last daily run |
 
 ## Development
 

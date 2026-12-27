@@ -1,9 +1,13 @@
 import json
 import os
+import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from scratch import setUpModule
 from tracker.agent import AgentError, Claude, builtin_tools
 from tracker.config import DEFAULTS, load
 from tracker.vault import AgentVault, DirVault, VaultError
@@ -16,6 +20,18 @@ def make_cfg(**over):
     cfg["claude"]["bin"] = FAKE
     cfg.update(over)
     return cfg
+
+
+def hanging():
+    """The scripted answer HANG stands for a call that ran into its timeout."""
+    real = subprocess.run
+
+    def run(cmd, **kw):
+        p = real(cmd, **kw)
+        if p.stdout == "HANG":
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return p
+    return mock.patch("tracker.agent.subprocess.run", run)
 
 
 class FakeDir:
@@ -98,6 +114,17 @@ class ClaudeTest(unittest.TestCase):
         self.assertEqual(self.flags(3), ("haiku", None))
         self.assertEqual(claude.switched, ["opus -> sonnet", "sonnet -> haiku"])
 
+    def test_a_timeout_moves_the_run_to_the_next_model_and_is_not_repeated_on_the_last(self):
+        claude = self.chain()
+        self.fake.reply("summary", "HANG", {"ok": 1, "_models": ["claude-sonnet-5-5"]})
+        with hanging():
+            self.assertEqual(claude.call("summary", {}, {"type": "object"}), {"ok": 1})
+            self.assertEqual((self.flags(1), claude.switched), (("sonnet", "haiku"), ["opus -> sonnet"]))
+            self.fake.reply("summary", "HANG")
+            with self.assertRaisesRegex(AgentError, "timed out"):
+                claude.call("summary", {}, {"type": "object"})
+        self.assertEqual([self.flags(n)[0] for n in range(2, len(self.fake.calls()))], ["sonnet", "haiku"])
+
     def test_other_errors_and_an_empty_chain_do_not_switch(self):
         claude = self.chain()
         self.fake.reply("summary", "API400", {"ok": 1})
@@ -133,6 +160,26 @@ class ClaudeTest(unittest.TestCase):
         with self.assertRaises(AgentError) as cm:
             self.claude.call("check", {}, {"type": "object"})
         self.assertIn("Bash", str(cm.exception))
+
+    def test_a_failure_is_told_with_its_reason(self):
+        """The CLI ends an API error with the subtype `success` and says why in `result`."""
+        for reply, words in (("API401", "check failed: API Error: 401 no luck"), ("I cannot do that.", "check failed: no structured output: I cannot do that."),
+                             ("FAIL", "check failed: error_max_turns; denied tools: Bash")):
+            with self.subTest(reply):
+                log = []
+                self.fake.reply("check", reply)
+                with self.assertRaises(AgentError):
+                    Claude(make_cfg(), self.fake.dir, log.append).call("check", {}, {"type": "object"})
+                self.assertEqual(log, [words, words])
+
+    def test_a_denied_tool_is_logged_also_when_the_call_succeeds(self):
+        log = []
+        self.fake.reply("check", {"ok": 1, "_denied": [["mcp__mail__serch", {"query": "x"}], ["Bash", {"command": "mail list |\n head"}], ["mcp__mail__serch", {}]]}, {"ok": 2})
+        claude = Claude(make_cfg(), self.fake.dir, log.append)
+        self.assertEqual(claude.call("check", {}, {"type": "object"}), {"ok": 1})
+        self.assertEqual(log, ["check: denied tools: Bash(mail list | head), mcp__mail__serch"])
+        claude.call("check", {}, {"type": "object"})
+        self.assertEqual(len(log), 1)
 
 
 class VaultContract:
@@ -203,10 +250,17 @@ class ConfigTest(unittest.TestCase):
                           ('[claude]\nfallback_models = "sonnet"\n[vault]\npath = "/v"\n', "claude.fallback_models"),
                           ('[claude]\nfallback_models = ["a,b"]\n[vault]\npath = "/v"\n', "claude.fallback_models"),
                           ('[vault]\npath = "/v"\n[limits]\nmigrate_cap = "5"\n', "limits.migrate_cap"),
-                          ('[vault]\npath = "/v"\n[limits]\nmax_turns = true\n', "limits.max_turns")]:
-            with self.assertRaises(ValueError) as cm:
+                          ('[vault]\npath = "/v"\n[limits]\nmax_turns = true\n', "limits.max_turns"),
+                          ('timezone = "Asia/Seol"\n[vault]\npath = "/v"\n', "timezone"),
+                          *((f'[vault]\npath = "/v"\n[schedule]\ndays = {d}\n', "schedule.days") for d in ('["Mon"]', '["mon", "tues"]', '"mon"', "[1]")),
+                          *((f'[vault]\npath = "/v"\n[schedule]\ntime = {t}\n', "schedule.time") for t in ('"24:00"', '"06:60"', '"6h30"', '""', "06:30:00"))]:
+            with self.subTest(text), self.assertRaisesRegex(ValueError, re.escape(key)):
                 self.load(text)
-            self.assertIn(key, str(cm.exception))
+
+    def test_a_schedule_that_systemd_takes_is_taken(self):
+        for schedule in ('time = "6:30"', 'time = "23:59"', "days = []", 'days = ["sun"]'):
+            with self.subTest(schedule):
+                self.load(f'[vault]\npath = "/v"\n[schedule]\n{schedule}\n')
 
 
 if __name__ == "__main__":

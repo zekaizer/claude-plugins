@@ -26,6 +26,28 @@ def due_in(note, today):
     return (due - today).days if due else None
 
 
+def by_urgency(items, today):
+    """Open items with the one whose date counts first: the nearest ahead, then the last one passed, then those without a date. Of equals the newest."""
+    day, items = today.isoformat(), items[::-1]
+    ahead = sorted((i for i in items if i["due"][:10] >= day), key=lambda i: f"{i['due']} 24:00"[:16])  # on one day a stated hour comes first
+    return ahead + sorted((i for i in items if i["due"][:10] < day), key=lambda i: i["due"], reverse=True)
+
+
+def next_due(items, today):
+    """The day of the deadline the issue goes by: the user's own while it is ahead, else anybody's; empty without one.
+
+    While the user owes something, a date others let pass does not count - it would make the user late.
+    """
+    day, own = today.isoformat(), by_urgency([i for i in items if i["who"] == "user"], today)
+    first = own if own and own[0]["due"][:10] >= day else by_urgency([i for i in items if i["who"] == "user" or not own or i["due"][:10] >= day], today)
+    return first[0]["due"][:10] if first else ""
+
+
+def to_do(issue, state, today):
+    """What the user themself still has to do in an issue, in by_urgency order."""
+    return by_urgency([i for i in state.issue(issue.id).get("open", []) if i["who"] == "user"], today)
+
+
 def quiet_days(note, resumed, today):
     """Days since the last event, or since the issue was opened or resumed when that is later; None without any date."""
     dates = [d for d in map(_day, (note.get("last_event"), note.get("opened"), resumed)) if d]
@@ -36,6 +58,13 @@ def due_text(L, days):
     if days is None:
         return ""
     return L["due_today"] if days == 0 else L["due_in" if days > 0 else "due_late"].format(abs(days))
+
+
+def _due_mark(L, issue, state, today):
+    """The deadline of an issue in words; on its last day with the hour, when an item of the user states one."""
+    days = due_in(issue.note, today)
+    hour = days == 0 and next((i["due"][11:] for i in to_do(issue, state, today) if i["due"][:10] == today.isoformat()), "")
+    return L["due_hour"].format(hour) if hour else due_text(L, days)
 
 
 def event(L, e):
@@ -128,9 +157,9 @@ def _entry(issue, marks, text):
     return _head(issue, marks) + (f": {text}" if text else "")
 
 
-def _reasons(L, impact, days):
+def _reasons(L, impact, due):
     """Why an entry stands where it does."""
-    return [L["why"].get(impact, ""), due_text(L, days)]
+    return [L["why"].get(impact, ""), due]
 
 
 def _events(entry):
@@ -183,19 +212,26 @@ def _section(L, title, *blocks):
 def spoken_for(L, issues, requests):
     """Keys of the requests these issues tell of: a timeline cites the message as asked or promised. Holding its thread is not enough."""
     cited = {tuple(ref.split(" ")[:2]) for i in issues for ref in i.note.refs(L) if ref.endswith(_ASKS)}
-    return {k for k, r in requests.items() if cited & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
+    told = {r.get("same", k) for k, r in requests.items() if not r["done"] and cited & {(r.get("unit", k), m) for m in r.get("messages", [])}}  # earlier versions stored neither for a mail
+    return {k for k, r in requests.items() if r.get("same", k) in told}
+
+
+def last_asked(requests):
+    """The requests without those asked again in another place, for which the later one speaks."""
+    last = {r.get("same", k): k for k, r in sorted(requests.items(), key=lambda i: i[1]["ts"])}
+    return {k: r for k, r in requests.items() if last[r.get("same", k)] == k}
 
 
 def _requests(L, issues, state, today):
     """Requests of today's note that no active issue speaks for."""
     spoken = spoken_for(L, [i for i in issues if i.status == "active"], state.data["requests"])
-    return {k: r for k, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"] and k not in spoken}
+    return last_asked({k: r for k, r in state.data["requests"].items() if not r["done"] and today.isoformat() in r["days"] and k not in spoken})
 
 
-def _actions(L, issues, state, today, idle_days):
+def _actions(L, issues, state, today, idle_days, days_covered=1):
     """(blocks of the section, issues told): the numbered entries, then what is folded - the other to-dos, the long unanswered, the chores.
 
-    An issue the summary agent said nothing about speaks by its name.
+    An issue the summary agent said nothing about speaks by its first open item, or by its name when that has no words.
     """
     day, urls = state.day(today), state.data["urls"]
     acts, changes = day.get("_acts", {}), day.get("_changes", {})
@@ -203,21 +239,22 @@ def _actions(L, issues, state, today, idle_days):
     entries, unanswered, chores = [], [], []  # entries: (sort key, date of the last message, text and the lines below it, one-line text, issue)
     for i in owed:
         days = due_in(i.note, today)
-        entry, reasons = day.get(i.id, {}), _reasons(L, i.note.get("impact"), days)
-        line = _entry(i, reasons, acts.get(i.id) or _standing(L, i))
+        entry, reasons = day.get(i.id, {}), _reasons(L, i.note.get("impact"), _due_mark(L, i, state, today))
+        act = acts.get(i.id) or next((item["what"] for item in to_do(i, state, today)), "")
+        line = _entry(i, reasons, act or _standing(L, i))
         quiet = quiet_days(i.note, state.issue(i.id).get("resumed", ""), today)
         if quiet is not None and quiet >= idle_days and _no_deadline(days):
             unanswered.append(line)
             continue
-        text = (f"{acts[i.id]} — " if i.id in acts else "") + _head(i, [_event_mark(L, entry), *reasons])
+        text = (f"{act} — " if act else "") + _head(i, [_event_mark(L, entry), *reasons])
         told = "\n   - ".join([text, *_below(L, i, entry, changes.get(i.id))])
         entries.append((_order(weight(*judged(i.note)), days), i.note.get("last_event"), told, line, i))
     for unit, r in _requests(L, issues, state, today).items():
         due = _day(r["due"])
         days = (due - today).days if due else None
-        text = r["title"] + _marks(_reasons(L, r["impact"], days)) + (f" ([{L['source']}]({urls[r.get('unit', unit)]}))" if r.get("unit", unit) in urls else "")
+        text = r["title"] + _marks(_reasons(L, r["impact"], due_text(L, days))) + (f" ([{L['source']}]({urls[r.get('unit', unit)]}))" if r.get("unit", unit) in urls else "")
         if r["impact"] == "chore":
-            chores.append((_order(0, days), text))
+            chores.append((days is None or not 0 <= days < days_covered, _order(0, days), text, due))
         else:
             entries.append((_order(weight("asked", r["impact"], r["favored"]), days), r["ts"][:10], text, text, None))
     entries.sort(key=lambda e: e[1], reverse=True)
@@ -226,8 +263,11 @@ def _actions(L, issues, state, today, idle_days):
 
     def capped(label, rows):
         return _folded(L[label].format(len(rows)), rows[:_MAX_NAMED] + ([L["more"].format(len(rows) - _MAX_NAMED)] if rows[_MAX_NAMED:] else []))
+    title, soon = L["chores"].format(len(chores)), [due for later, _, _, due in chores if not later]
+    if soon:
+        title = L["chores_due"].format(len(chores), L["due_today"] if max(soon) == today else L["due_by"].format(f"{max(soon):%m/%d}"), len(soon))
     blocks = [[f"{n}. {e[2]}" for n, e in enumerate(top, 1)], capped("also_do", rest), capped("unanswered", unanswered),
-              _folded(L["chores"].format(len(chores)), [t for _, t in sorted(chores)])]
+              _folded(title, [c[2] for c in sorted(chores)])]
     return blocks, [e[4] for e in top if e[4]]
 
 
@@ -251,14 +291,14 @@ def build(L, today, issues, state, problems, unit_md, idle_days, days_covered=1)
     """
     day = state.day(today)
     linked = {u for i in issues for u in i.note.get_list("threads")}
-    actions, acted = _actions(L, issues, state, today, idle_days)
+    actions, acted = _actions(L, issues, state, today, idle_days, days_covered)
 
     changed, worth = _changed(issues, day, today)
     told = [i for i in worth if i not in acted][:_MAX_CHANGES]
     due_now = _due_now(issues, today, days_covered)
 
     def due_mark(issue):
-        return due_text(L, due_in(issue.note, today)) if issue in due_now else ""
+        return _due_mark(L, issue, state, today) if issue in due_now else ""
     changes = []
     for i in due_now:
         if i not in changed and i not in acted:

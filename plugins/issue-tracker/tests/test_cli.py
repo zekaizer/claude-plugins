@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scratch import setUpModule
 from tracker.cli import main, unit_files
 from tracker.config import DEFAULTS
 
@@ -27,6 +28,13 @@ class CliTest(unittest.TestCase):
         self.cli("install")
         self.assertEqual((self.home / "config.toml").read_text(), "# mine\n")
 
+    def test_the_data_directory_is_closed_to_other_accounts(self):
+        """It holds tokens and what messages say. The user may have it from an earlier version, open."""
+        self.home.mkdir(parents=True, mode=0o755)
+        for _ in range(2):
+            self.cli("install")
+            self.assertEqual(self.home.stat().st_mode & 0o777, 0o700)
+
     def test_unconfigured_run_says_what_to_do(self):
         self.cli("install")
         code, out = self.cli("run")
@@ -47,8 +55,13 @@ class CliTest(unittest.TestCase):
         units = unit_files(Path("/data"), cfg)
         self.assertIn("OnCalendar=Mon,Fri *-*-* 07:15:00 Asia/Seoul", units["issue-tracker.timer"])
         self.assertIn("Persistent=true", units["issue-tracker.timer"])
-        self.assertIn("/data/issue_tracker.py --home /data run", units["issue-tracker.service"])
+        self.assertIn("/data/issue_tracker.py --home /data run --scheduled\n", units["issue-tracker.service"])
         self.assertIn('Environment="PATH=', units["issue-tracker.service"])
+
+    def test_the_service_is_started_again_when_a_run_fails_but_not_for_ever(self):
+        unit, service = unit_files(Path("/data"), DEFAULTS)["issue-tracker.service"].split("[Service]")
+        self.assertIn("\nStartLimitBurst=4\nStartLimitIntervalSec=43200\n", unit)
+        self.assertIn("\nRestart=on-failure\nRestartSec=900\n", service)
 
 
 if __name__ == "__main__":
