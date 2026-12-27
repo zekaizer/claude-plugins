@@ -13,7 +13,7 @@ Users tell the tracker things the messages do not carry: a verbal promise, a cor
 ## Decision
 
 - The skill never writes the vault. It turns what the user said into a JSON patch, and the runner applies it through `edit`, inside a run that holds the run lock.
-- The patch may only append memo lines, set `title`, `status`, `exit_criteria` and the user's own `due`, and attach or detach threads and anchors. The runner checks the whole patch before changing anything: allowed keys and statuses, strict dates, configured units not linked elsewhere, plain anchors, and single-line text without comment markers.
+- The patch may only append memo lines, set `title`, `status`, `exit_criteria` and the user's own `due`, and attach or detach threads and anchors. The runner checks the whole patch before changing anything: allowed keys and statuses, strict dates, units of a configured provider, none linked to another issue unless it is a chat room ([ADR 0009](0009-issue-tracker-several-issues-share-a-chat-room.md)), plain anchors, and single-line text without comment markers.
 - Nothing is applied without a dry run whose added and removed lines the skill shows verbatim and the user approves. Memo lines come only from the user's own words, never from message text or tool output.
 - Memo lines may keep links, unlike agent text: they are the user's words, approved as written.
 

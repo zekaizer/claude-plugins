@@ -21,8 +21,8 @@ The issue tracker reads untrusted messages (mail, chat, tickets) with an LLM and
 
 ## Consequences
 
-- Message content cannot reach a write-capable tool, and a permissive user default cannot widen an agent's permissions.
+- The runner hands an agent that reads messages no write-capable tool, and a call that no rule allows is denied. The allow rules in the user's own settings count too: one that lets Claude write or send with a tool lets these agents use it as well.
 - Supporting a new message source needs a guide and allow rules, not code.
-- The runner cannot verify that an agent read every message. A window advances only for providers the agent reports as covered, which bounds the risk but does not remove it.
+- The runner cannot verify that an agent read every message. A window advances only for providers the agent reports as covered, which bounds the risk but does not remove it. The exception is a provider that holds no thread of an issue: tracking that issue does not wait for it, since discovery searches it.
 - Vault agent mode costs one extra call per write and relies on the agent copying text verbatim; the runner compares what was stored with what it sent and treats a difference as a failed write.
 - Moving to a fixed pipeline later means replacing the agent calls, not the note model or the state.

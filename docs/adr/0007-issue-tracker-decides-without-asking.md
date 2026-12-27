@@ -4,7 +4,7 @@ Date: 2026-12-22
 
 ## Status
 
-Accepted. Replaces the checkbox proposals of [ADR 0001](0001-issue-tracker-runner-owns-writes.md). The approved patch of [ADR 0003](0003-issue-tracker-user-edits-through-approved-patches.md) stays.
+Accepted. Replaces the checkbox proposals of [ADR 0001](0001-issue-tracker-runner-owns-writes.md). The patch of [ADR 0003](0003-issue-tracker-user-edits-through-approved-patches.md) stays; its approval step is replaced by [ADR 0008](0008-issue-tracker-applies-spoken-edits-at-once.md).
 
 ## Context
 
@@ -13,7 +13,7 @@ The tracker asked the user to approve every new issue, uncertain link, ticket ke
 ## Decision
 
 - The tracker creates, links, closes and reopens issues itself. Nothing it writes waits for an answer.
-- Whatever it did appears once, in the daily note of that day.
+- Whatever it did appears in the daily note of that day. What a refresh or a run on an unscheduled day did appears once more, in the note of the next scheduled run, which is the one the user reads.
 - The user corrects by editing the issue note or through the `update` skill, and a correction is final: a thread or ticket key the user removed is not attached again, an issue the user reopened is not closed on the agent's word again, and a dropped issue never comes back.
 - Volume is bounded by a daily cap on new issues. What falls outside the cap is named once and found again when it gets new messages; there is no backlog.
 - Answers the user ticked before this change are applied once on the first run.
