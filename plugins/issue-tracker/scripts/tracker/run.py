@@ -184,8 +184,11 @@ class Runner:
             self.vault.write(path, text)
 
     def front(self):
-        stamp = self.now.strftime(self.cfg["vault"]["modified_format"])
-        return self.cfg["vault"].get("note_frontmatter", "").strip("\n").replace("{now}", stamp)
+        """The properties of a new note: the user's own and `created`, unless theirs have that key or a time of their own."""
+        own = self.cfg["vault"].get("note_frontmatter", "").strip("\n")
+        if "{now}" not in own and not Note(f"---\n{own}\n---\n").has("created"):
+            own = f"{own}\ncreated: {{now}}".lstrip("\n")
+        return own.replace("{now}", self.now.strftime(self.cfg["vault"]["modified_format"]))
 
     def save(self, issue):
         """Write the issue note if the runner changed it. Returns False when the vault refused the write or the note is no longer the one read."""
@@ -688,8 +691,7 @@ class Runner:
         if stem in self.taken_stems:
             stem = f"{stem} {iid}"
         self.taken_stems.add(stem)
-        front = self.front()
-        note = Note("---\n" + (front + "\n" if front else "") + f"---\n# {title}\n")
+        note = Note(f"---\n{self.front()}\n---\n# {title}\n")
         note.set("id", iid)
         note.set("title", title)
         note.set("status", "active")
@@ -1590,21 +1592,23 @@ class Runner:
 
         Only a note carrying guide_version is the runner's; any other note by that name is the user's and stays.
         """
+        old = None
         if self.guide_note is not None:
             try:
-                note = Note(self.guide_note)
+                old = Note(self.guide_note)
             except ValueError:
-                note = None
-            if not note or not note.has("guide_version"):
+                pass
+            if not old or not old.has("guide_version"):
                 if self.state.data.get("guide_skipped") != __version__:
                     self.state.data["guide_skipped"] = __version__
                     self.problem(f"{self.L['guide_note']}: a note of yours has this name, so the usage guide was not written", "n_guide", self.L["guide_note"])
                 return
-            if note.get("guide_version") == __version__:
+            if old.get("guide_version") == __version__:
                 return
         body = (Path(__file__).parent / "templates" / f"guide.{self.cfg['language']}.md").read_text(encoding="utf-8")
-        front = self.front()
-        note = Note(f"---\n{front}\n---\n{body}" if front else f"---\n---\n{body}")
+        note = Note(f"---\n{self.front()}\n---\n{body}")
+        if old:
+            note.set("created", old.get("created"))
         note.set("guide_version", __version__)
         if self.cfg["vault"]["modified_key"]:
             note.set(self.cfg["vault"]["modified_key"], self.now.strftime(self.cfg["vault"]["modified_format"]))
@@ -1638,7 +1642,7 @@ class Runner:
         if old.startswith("---\n") and "\n---\n" in old:
             front = old.split("\n---\n", 1)[0]
         else:
-            front = "\n".join(filter(None, ["---", self.front()]))
+            front = f"---\n{self.front()}"
             if not Note(f"{front}\n---\n").has("date"):
                 front = front.replace("---", f"---\ndate: {self.today.isoformat()}", 1)
         text = f"{front}\n---\n{body}"

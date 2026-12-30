@@ -2173,13 +2173,15 @@ class ResilienceTest(unittest.TestCase):
     def test_daily_note_is_stamped_even_without_note_frontmatter(self):
         w = World(front="")
         w.run(9)
-        self.assertTrue(w.daily(9).startswith("---\ndate: 2026-12-09\nmodified: 2026-12-09 06:30\n---\n# Issue tracker 2026-12-09"), w.daily(9))
+        self.assertTrue(w.daily(9).startswith("---\ndate: 2026-12-09\ncreated: 2026-12-09 06:30\nmodified: 2026-12-09 06:30\n---\n# Issue tracker 2026-12-09"), w.daily(9))
         w.run(9, "--refresh", hour=12)
-        self.assertTrue(w.daily(9).startswith("---\ndate: 2026-12-09\nmodified: 2026-12-09 12:30\n---\n# Issue tracker"), w.daily(9))
+        self.assertTrue(w.daily(9).startswith("---\ndate: 2026-12-09\ncreated: 2026-12-09 06:30\nmodified: 2026-12-09 12:30\n---\n# Issue tracker"), w.daily(9))
 
     def test_daily_note_is_dated_once_beside_the_users_own_properties(self):
-        for front, lines in (("tags: [a]", "date: 2026-12-09\ntags: [a]"), ("tags: [a]\\ndate: {now}", "tags: [a]\ndate: 2026-12-09 06:30"),
-                             ("due_date: x", "date: 2026-12-09\ndue_date: x")):
+        for front, lines in (("tags: [a]", "date: 2026-12-09\ntags: [a]\ncreated: 2026-12-09 06:30"),
+                             ("tags: [a]\\ndate: {now}", "tags: [a]\ndate: 2026-12-09 06:30"),
+                             ("due_date: x", "date: 2026-12-09\ndue_date: x\ncreated: 2026-12-09 06:30"),
+                             ("created: by the tracker", "date: 2026-12-09\ncreated: by the tracker")):
             for key, stamp in (('modified_key = "modified"\n', "\nmodified: 2026-12-09 06:30"), ('modified_key = ""\n', "")):
                 with self.subTest(front=front, key=key):
                     w = World(front=front, modified_key=key)
@@ -2197,7 +2199,18 @@ class ResilienceTest(unittest.TestCase):
     def test_daily_note_is_stamped_by_default(self):
         w = World(front="", modified_key="")
         w.run(9)
-        self.assertTrue(w.daily(9).startswith("---\ndate: 2026-12-09\nmodified: 2026-12-09 06:30\n---\n"), w.daily(9))
+        self.assertTrue(w.daily(9).startswith("---\ndate: 2026-12-09\ncreated: 2026-12-09 06:30\nmodified: 2026-12-09 06:30\n---\n"), w.daily(9))
+
+    def test_issue_note_is_stamped_with_the_time_it_was_made(self):
+        w = World(front="")
+        w.reply("discover", {**NO_DISCOVERY, "new_issues": [{"title": "Boot", "units": ["mail:c1"]}]}, {**NO_DISCOVERY, "active_units": [{"unit": "mail:c1"}]})
+        w.reply("track", track([fact("m1", "first", unit="mail:c1")]), track([fact("m2", "second", unit="mail:c1", ts="2026-12-10T05:00:00+09:00")]))
+        for day in (9, 10):
+            w.run(day)
+            front = w.note("Issues/Boot.md").split("\n---\n")[0]
+            self.assertEqual(front.count("\ncreated: 2026-12-09 06:30"), 1, front)
+            self.assertEqual(front.count("\ncreated:"), 1, front)
+        self.assertIn("\nmodified: 2026-12-10 06:30", front)
 
     def test_same_day_rerun_keeps_the_morning_changes(self):
         w = self.w
@@ -4545,6 +4558,19 @@ class GuideNoteTest(unittest.TestCase):
         w.run(10)
         self.assertIn(f"guide_version: {__version__}", w.note("Guide.md"))
         self.assertNotIn("old text", w.note("Guide.md"))
+
+    def test_rewritten_note_is_as_old_as_it_was(self):
+        for front in ("", "tags: [a]\\ncreated: {now}"):
+            for made in ("created: 2026-12-09 06:30\n", ""):
+                with self.subTest(front=front, made=made):
+                    w = World(front=front)
+                    w.run(9)
+                    self.assertIn("created: 2026-12-09 06:30\n", w.note("Guide.md"))
+                    w.write("Guide.md", w.note("Guide.md").replace(f"guide_version: {__version__}", "guide_version: 0.0.1").replace("created: 2026-12-09 06:30\n", made))
+                    w.run(10)
+                    front_now = w.note("Guide.md").split("\n---\n")[0] + "\n"
+                    self.assertIn("modified: 2026-12-10 06:30\n", front_now)
+                    self.assertEqual(re.findall(r"created:.*\n", front_now), [made] if made else [])
 
     def test_a_note_of_the_users_by_that_name_is_left_alone(self):
         w = World()
