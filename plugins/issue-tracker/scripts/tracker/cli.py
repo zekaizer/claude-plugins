@@ -115,8 +115,8 @@ def with_runner(home, a, dry_run, body, lock=True, start=""):
             raise
 
 
-def report_run(runner, now):
-    print(f"wrote {len(runner.plan)} notes; daily note: Daily/{now.date().isoformat()}.md")
+def report_run(runner):
+    print(f"wrote {len(runner.plan)} notes; daily note: {runner.daily_path}")
     for o in runner.ops:
         print(f"  ! {o}")
 
@@ -130,7 +130,7 @@ def cmd_run(home, a):
         if a.dry_run:
             print(json.dumps({"would_write": runner.plan, "ops": runner.ops}, ensure_ascii=False, indent=1))
         else:
-            report_run(runner, now)
+            report_run(runner)
         if a.refresh is None and runner.read_nothing():
             return EXIT_UNREAD
         if a.scheduled and not a.dry_run:
@@ -158,7 +158,7 @@ def cmd_edit(home, a):
         print(f"refused: the patch is not JSON ({e})", file=sys.stderr)
         return EXIT_REFUSED
 
-    def body(runner, now):
+    def body(runner, _now):
         if a.dry_run:
             print_diff(*runner.preview_edit(a.issue, patch))
             return 0
@@ -166,7 +166,7 @@ def cmd_edit(home, a):
         runner.log(f"edit done: {len(runner.plan)} notes written")
         print_diff(*runner.edited)
         print()
-        report_run(runner, now)
+        report_run(runner)
         issue = runner.issues[a.issue]
         saved = Note(issue.original)
         print(f"\n{issue.path} - {saved.get('status')}\n{saved.section(runner.L['state']).strip()}")
@@ -350,7 +350,7 @@ def cmd_probe(home, a):
                 vault = make_vault(cfg, home, claude)
             except ValueError as e:
                 return config_error(home, e)
-            path = "Daily/.probe.md"
+            path = f"Daily/{now:%Y/%m}/.probe.md"
             text = f"---\nprobe: {now.isoformat()}\n---\nissue-tracker probe 한글 ✓\n"
             vault.write(path, text)
             ok = vault.read([path]).get(path, "").strip() == text.strip() and path in vault.list()

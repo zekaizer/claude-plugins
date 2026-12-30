@@ -124,13 +124,15 @@ class World:
         return (self.vault / "Tracker" / rel).read_text()
 
     def write(self, rel, text):
-        (self.vault / "Tracker" / rel).write_text(text)
+        path = self.vault / "Tracker" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
 
     def issue(self, stem="SMMU", extra=""):
         self.write(f"Issues/{stem}.md", f"---\ntitle: {stem} fault\nstatus: active\n{extra}---\n\n## Memo\nmine\n")
 
     def daily(self, day):
-        return self.note(f"Daily/2026-12-{day:02d}.md")
+        return self.note(f"Daily/2026/12/2026-12-{day:02d}.md")
 
     def state(self):
         return json.loads((self.home / "state.json").read_text())
@@ -1763,7 +1765,7 @@ class UpgradeTest(unittest.TestCase):
             state["proposals"][pid] = {"id": pid, "type": kind, "issue": issue, "target": target, "text": "", "state": st, "applied": applied,
                                        "payload": {"title": f"File {target[5:]}"} if kind == "file" else {}, "created": "2026-12-09"}
             self.boxes += [f"  - [{'x' if yn == b else ' '}] Any ^p-{pid}-{b}" for b in "yn"]
-        w.write("Daily/2026-12-09.md", w.daily(9) + "\n".join(self.boxes) + "\n")
+        w.write("Daily/2026/12/2026-12-09.md", w.daily(9) + "\n".join(self.boxes) + "\n")
         (w.home / "state.json").write_text(json.dumps(state))
 
     def status(self, stem):
@@ -1856,7 +1858,7 @@ class ResilienceTest(unittest.TestCase):
         w = self.w
         (w.vault / "Tracker" / "Daily").write_text("a file where the folder should be")
         self.assertEqual(w.run(9), 1)
-        self.assertIn("vault error: vault write: Daily/2026-12-09.md", w.out)
+        self.assertIn("vault error: vault write: Daily/2026/12/2026-12-09.md", w.out)
 
     def die_tracking(self, stem):
         """The process ends when it comes to this issue; what it saved before stays."""
@@ -2200,7 +2202,7 @@ class ResilienceTest(unittest.TestCase):
         self.assertFalse((w.vault / "Tracker" / "Daily").exists())
         self.assertFalse((w.home / "state.json").exists())
         self.assertFalse((w.vault / "Tracker" / "Guide.md").exists())
-        self.assertIn("Daily/2026-12-09.md", w.out)
+        self.assertIn("Daily/2026/12/2026-12-09.md", w.out)
         self.assertNotIn("SMMU: changed", w.out)
 
     def test_broken_note_is_skipped_and_reported(self):
@@ -3003,11 +3005,12 @@ class SkippedNoteTest(unittest.TestCase):
     def test_any_other_note_that_cannot_be_read_is_named_and_left_alone(self):
         w = self.w
         tracker, words = w.vault / "Tracker", "내 메모\n".encode("cp949")
-        for rel in ("Instructions.md", "Guide.md", "Daily/2026-12-07.md"):
+        (tracker / "Daily/2026/12").mkdir(parents=True, exist_ok=True)
+        for rel in ("Instructions.md", "Guide.md", "Daily/2026/12/2026-12-07.md"):
             (tracker / rel).write_bytes(words)
         (tracker / "Issues" / "folder.md").mkdir()
         self.assertEqual(w.run(9), 0, w.out)
-        for rel in ("Instructions.md", "Guide.md", "Daily/2026-12-07.md"):
+        for rel in ("Instructions.md", "Guide.md", "Daily/2026/12/2026-12-07.md"):
             self.assertIn(f"- {rel} could not be read", w.daily(9))
             self.assertEqual((tracker / rel).read_bytes(), words)
         self.assertNotIn("folder.md", w.daily(9))
@@ -5299,6 +5302,45 @@ class MidRunEditTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("SMMU: changed", w.err)
         self.assertIn("## Memo\npromised Kim the log\n", self.path.read_text())
+
+
+class DailyFolderTest(unittest.TestCase):
+    """Daily notes are filed under Daily/YYYY/MM."""
+
+    def dailies(self, w):
+        return sorted(p.relative_to(w.vault / "Tracker").as_posix() for p in (w.vault / "Tracker" / "Daily").rglob("*.md"))
+
+    def test_a_new_note_goes_into_the_folder_of_its_month(self):
+        for mode in ("dir", "agent"):
+            with self.subTest(mode):
+                w = World(mode)
+                self.assertEqual(w.run(9), 0, w.out)
+                self.assertEqual(self.dailies(w), ["Daily/2026/12/2026-12-09.md"])
+                self.assertIn("daily note: Daily/2026/12/2026-12-09.md", w.out)
+                w.cli("run", day=31)
+                self.assertEqual(self.dailies(w), ["Daily/2026/12/2026-12-09.md", "Daily/2026/12/2026-12-31.md"])
+
+    def test_todays_note_is_rewritten_where_it_is(self):
+        w = World("agent")
+        w.write("Daily/2026-12-09.md", "---\nmood: fine\n---\nold\n")
+        self.assertEqual(w.run(9), 0, w.out)
+        self.assertEqual(self.dailies(w), ["Daily/2026-12-09.md"])
+        self.assertIn("mood: fine", w.note("Daily/2026-12-09.md"))
+        self.assertIn("# Issue tracker 2026-12-09", w.note("Daily/2026-12-09.md"))
+        self.assertIn("daily note: Daily/2026-12-09.md", w.out)
+
+    def test_the_latest_notes_are_read_whatever_their_folder(self):
+        w = World()
+        for day in range(1, 9):
+            w.write(f"Daily/2026-12-{day:02d}.md", "x")
+        for day in range(1, 31):
+            w.write(f"Daily/2026/11/2026-11-{day:02d}.md", "x")
+        read = []
+        real = DirVault.read
+        with mock.patch.object(DirVault, "read", lambda vault, paths: read.extend(paths) or real(vault, paths)):
+            w.run(9)
+        self.assertEqual(sorted(Path(p).stem for p in read if p.startswith("Daily/")),
+                         [f"2026-11-{d}" for d in range(25, 31)] + [f"2026-12-{d:02d}" for d in range(1, 9)])
 
 
 class AgentVaultRunTest(unittest.TestCase):

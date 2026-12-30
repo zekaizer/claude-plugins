@@ -27,7 +27,7 @@ Find out how the tracker reaches the user's notes.
 
 Read the vault's own conventions if it has any (a README or CLAUDE.md at its root) and set `language`, `vault.note_frontmatter`, `vault.modified_key` and `vault.modified_format` to match. Confirm `vault.tracker_dir` (default `Tracker`).
 
-Then run `RUN probe vault`. It writes, lists and reads back `Daily/.probe.md` with the exact flags a real run uses. Do not continue until it prints `ok`. In agent mode, delete the probe note afterwards.
+Then run `RUN probe vault`. It writes, lists and reads back `.probe.md` in this month's folder, `Daily/YYYY/MM/`, with the exact flags a real run uses. Do not continue until it prints `ok`. In agent mode, delete the probe note afterwards.
 
 ## 3. Providers
 

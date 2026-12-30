@@ -2,7 +2,7 @@
 
 > The tracker maintains this note and replaces it when the plugin is updated. Keep your own notes in `Instructions.md` or in an issue's memo. Remove `guide_version` from the frontmatter and the tracker leaves this note alone.
 
-At a set time (weekday mornings by default) the tracker reads your mail, chat and tickets and updates the issue notes (`Issues/`) and that day's daily note (`Daily/YYYY-MM-DD.md`). Your part is to read. The tracker finds, groups and closes issues without asking; step in only when you notice something wrong.
+At a set time (weekday mornings by default) the tracker reads your mail, chat and tickets and updates the issue notes (`Issues/`) and that day's daily note (`Daily/YYYY/MM/YYYY-MM-DD.md`). Your part is to read. The tracker finds, groups and closes issues without asking; step in only when you notice something wrong.
 
 ## Morning: read the daily note
 
