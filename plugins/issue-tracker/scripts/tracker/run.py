@@ -1635,11 +1635,14 @@ class Runner:
                            self.lim["close_idle_days"], self.days_covered())
         old = self.dailies.get(self.daily_path, "")
         key = self.cfg["vault"]["modified_key"]
-        new_front = self.front() or (key and f"{key}:")
-        front = old.split("\n---\n", 1)[0] + "\n---\n" if old.startswith("---\n") and "\n---\n" in old else (
-            f"---\n{new_front}\n---\n" if new_front else "")
-        text = front + body
-        if front and key:
+        if old.startswith("---\n") and "\n---\n" in old:
+            front = old.split("\n---\n", 1)[0]
+        else:
+            front = "\n".join(filter(None, ["---", self.front()]))
+            if not Note(f"{front}\n---\n").has("date"):
+                front = front.replace("---", f"---\ndate: {self.today.isoformat()}", 1)
+        text = f"{front}\n---\n{body}"
+        if key:
             note = Note(text)
             note.set(key, self.now.strftime(self.cfg["vault"]["modified_format"]))
             text = note.render()

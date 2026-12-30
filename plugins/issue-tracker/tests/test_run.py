@@ -164,7 +164,7 @@ class ManualIssueTest(unittest.TestCase):
         daily = w.daily(9)
         self.assertIn("## Do today\n1. Answer the vendor. — [[SMMU]] (3 days left)\n   - reproduced after resume ([source](https://mail.example/t/t1#m=m1))\n\n"
                       "## What changed\nOnly what is told above\n", daily)
-        self.assertTrue(daily.startswith("---\ntags: [issue-tracker]\ncreated: 2026-12-09 06:30"))
+        self.assertTrue(daily.startswith("---\ndate: 2026-12-09\ntags: [issue-tracker]\ncreated: 2026-12-09 06:30"))
 
     def test_first_track_backfills_and_agents_get_only_provider_tools(self):
         w = self.w
@@ -2173,14 +2173,31 @@ class ResilienceTest(unittest.TestCase):
     def test_daily_note_is_stamped_even_without_note_frontmatter(self):
         w = World(front="")
         w.run(9)
-        self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 06:30\n---\n# Issue tracker 2026-12-09"), w.daily(9))
+        self.assertTrue(w.daily(9).startswith("---\ndate: 2026-12-09\nmodified: 2026-12-09 06:30\n---\n# Issue tracker 2026-12-09"), w.daily(9))
         w.run(9, "--refresh", hour=12)
-        self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 12:30\n---\n# Issue tracker"), w.daily(9))
+        self.assertTrue(w.daily(9).startswith("---\ndate: 2026-12-09\nmodified: 2026-12-09 12:30\n---\n# Issue tracker"), w.daily(9))
+
+    def test_daily_note_is_dated_once_beside_the_users_own_properties(self):
+        for front, lines in (("tags: [a]", "date: 2026-12-09\ntags: [a]"), ("tags: [a]\\ndate: {now}", "tags: [a]\ndate: 2026-12-09 06:30"),
+                             ("due_date: x", "date: 2026-12-09\ndue_date: x")):
+            for key, stamp in (('modified_key = "modified"\n', "\nmodified: 2026-12-09 06:30"), ('modified_key = ""\n', "")):
+                with self.subTest(front=front, key=key):
+                    w = World(front=front, modified_key=key)
+                    self.assertEqual(w.run(9), 0, w.out)
+                    self.assertTrue(w.daily(9).startswith(f"---\n{lines}{stamp}\n---\n# Issue tracker"), w.daily(9))
+
+    def test_daily_note_is_left_without_a_date_the_user_took_off(self):
+        w = self.w
+        w.run(9)
+        w.write("Daily/2026/12/2026-12-09.md", w.daily(9).replace("date: 2026-12-09\n", "mood: fine\n"))
+        w.run(9, "--refresh", hour=12)
+        self.assertIn("mood: fine", w.daily(9).split("\n---\n")[0])
+        self.assertNotIn("\ndate:", w.daily(9).split("\n---\n")[0])
 
     def test_daily_note_is_stamped_by_default(self):
         w = World(front="", modified_key="")
         w.run(9)
-        self.assertTrue(w.daily(9).startswith("---\nmodified: 2026-12-09 06:30\n---\n"), w.daily(9))
+        self.assertTrue(w.daily(9).startswith("---\ndate: 2026-12-09\nmodified: 2026-12-09 06:30\n---\n"), w.daily(9))
 
     def test_same_day_rerun_keeps_the_morning_changes(self):
         w = self.w
