@@ -5329,6 +5329,44 @@ class DailyFolderTest(unittest.TestCase):
         self.assertIn("# Issue tracker 2026-12-09", w.note("Daily/2026-12-09.md"))
         self.assertIn("daily note: Daily/2026-12-09.md", w.out)
 
+    def test_earlier_notes_move_into_their_folders_unchanged(self):
+        w = World()
+        texts = {"2025-12-31": "---\nmood: fine\n---\n가\r\n", "2026-11-30": "x", "2026-12-09": "---\nmood: today\n---\nold\n"}
+        for name, text in texts.items():
+            w.write(f"Daily/{name}.md", text)
+        self.assertEqual(w.run(9), 0, w.out)
+        self.assertEqual(self.dailies(w), ["Daily/2025/12/2025-12-31.md", "Daily/2026/11/2026-11-30.md", "Daily/2026/12/2026-12-09.md"])
+        self.assertEqual((w.vault / "Tracker/Daily/2025/12/2025-12-31.md").read_bytes(), texts["2025-12-31"].encode())
+        self.assertIn("mood: today", w.daily(9))
+        self.assertIn("3 daily notes moved into the folders of their months", w.out)
+        self.assertNotIn("moved", w.daily(9))
+        w.run(10)
+        self.assertNotIn("moved into", w.out)
+
+    def test_what_is_not_a_plain_earlier_note_stays(self):
+        w = World()
+        kept = {"Daily/2026-12-08 extra.md": "a", "Daily/ideas.md": "b", "Daily/2026-13-01.md": "c", "Daily/old/2026-12-07.md": "d",
+                "Daily/2026-12-08.md": "flat", "Daily/2026/12/2026-12-08.md": "filed"}
+        for rel, text in kept.items():
+            w.write(rel, text)
+        self.assertEqual(w.run(9), 0, w.out)
+        self.assertEqual({rel: w.note(rel) for rel in kept}, kept)
+
+    def test_a_note_that_cannot_be_moved_is_left_for_the_next_run(self):
+        w = World()
+        w.write("Daily/2026-12-08.md", "x")
+        with mock.patch("tracker.vault.os.rename", side_effect=PermissionError(13, "in use")):
+            self.assertEqual(w.run(9), 0, w.out)
+        self.assertEqual(self.dailies(w), ["Daily/2026-12-08.md", "Daily/2026/12/2026-12-09.md"])
+        w.run(10)
+        self.assertNotIn("Daily/2026-12-08.md", self.dailies(w))
+
+    def test_a_dry_run_moves_nothing(self):
+        w = World()
+        w.write("Daily/2026-12-08.md", "x")
+        w.run(9, "--dry-run")
+        self.assertEqual(self.dailies(w), ["Daily/2026-12-08.md"])
+
     def test_the_latest_notes_are_read_whatever_their_folder(self):
         w = World()
         for day in range(1, 9):

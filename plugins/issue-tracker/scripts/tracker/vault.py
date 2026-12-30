@@ -55,6 +55,18 @@ class DirVault:
         except OSError as e:
             raise VaultError(f"vault write: {path}: {e.strerror}") from e
 
+    def move(self, old, new):
+        """Rename a note. Returns False when there is one at the new path or the disk refuses."""
+        target = self.root / new
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                return False
+            os.rename(self.root / old, target)
+        except OSError:
+            return False
+        return True
+
 
 class AgentVault:
     """Same contract through an agent that holds only vault tools and never sees provider messages."""
@@ -80,6 +92,10 @@ class AgentVault:
 
     def read_garbled(self, path):
         return ""
+
+    def move(self, old, new):
+        """The vault agent has no operation for it."""
+        return False
 
     def write(self, path, text):
         after = self._call("write", _WRITE, path=path, content=text)["content_after"]
