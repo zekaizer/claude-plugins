@@ -116,6 +116,10 @@ def parse_date(value):
         return None
 
 
+def _daily_path(day):
+    return f"Daily/{day:%Y/%m}/{day.isoformat()}.md"
+
+
 def file_stem(title):
     """The title as a file name legal on every system; `<` and `>` become their full-width forms, so a comparison stays one."""
     stem = re.sub(r'[\\/:*?"|#^\[\]]', " ", title.translate(str.maketrans("<>", "＜＞")))
@@ -133,6 +137,7 @@ class Runner:
         self.drafts = {}  # id -> (issue discovery found, requests it speaks for): no notes yet, for the daily cap picks from all pieces of a window
         self.skipped = []  # notes this run cannot use, as far as they can be read; never written. One without an id is no issue of its own
         self.dailies = {}
+        self.daily_path = _daily_path(self.today)
         self.instructions = ""
         self.ops = []  # everything worth a line in the log
         self.problems = []  # the part of it the daily note tells the user, in their language
@@ -280,10 +285,23 @@ class Runner:
                              f"If the notes are gone for good, remove {self.state.path} to start over")
         return paths
 
+    def _file_dailies(self, paths):
+        """Move the notes an earlier version left directly in Daily/ into the folders of their months. Returns the paths as they are now."""
+        moves = {p: _daily_path(d) for p in paths if (d := parse_date(PurePosixPath(p).stem)) and p == f"Daily/{d.isoformat()}.md"}
+        moved = {old: new for old, new in moves.items() if self.vault.move(old, new)}
+        if moved:
+            self.ops.append(f"{len(moved)} daily notes moved into the folders of their months")
+        return [moved.get(p, p) for p in paths]
+
     def load(self):
         paths = self.note_paths()
+        if not self.dry_run:
+            paths = self._file_dailies(paths)
         issue_paths = [p for p in paths if p.startswith("Issues/")]
-        daily_paths = sorted(p for p in paths if p.startswith("Daily/"))[-14:]
+        daily_paths = sorted((p for p in paths if p.startswith("Daily/")), key=lambda p: PurePosixPath(p).name)
+        if self.daily_path not in paths:  # an earlier version filed them all in one folder
+            self.daily_path = next((p for p in daily_paths if PurePosixPath(p).stem == self.today.isoformat()), self.daily_path)
+        daily_paths = daily_paths[-14:]
         extra = [p for p in (self.L["instructions"], self.L["guide_note"]) if p in paths]
         texts = self.vault.read(issue_paths + daily_paths + extra)
         for path in daily_paths + extra:
@@ -1603,7 +1621,6 @@ class Runner:
         return next((n for n in range(1, 8) if DAYS[(self.today + timedelta(days=n)).weekday()] in days), 1)
 
     def write_daily(self, full):
-        path = f"Daily/{self.today.isoformat()}.md"
         if full:
             self.state.day(self.today)["_missed"], earlier = self.missed, []
         else:
@@ -1616,17 +1633,20 @@ class Runner:
             self.log(o)
         body = daily.build(self.L, self.today, list(self.issues.values()), self.state, list(dict.fromkeys(earlier + self.problems)), self.unit_md,
                            self.lim["close_idle_days"], self.days_covered())
-        old = self.dailies.get(path, "")
+        old = self.dailies.get(self.daily_path, "")
         key = self.cfg["vault"]["modified_key"]
-        new_front = self.front() or (key and f"{key}:")
-        front = old.split("\n---\n", 1)[0] + "\n---\n" if old.startswith("---\n") and "\n---\n" in old else (
-            f"---\n{new_front}\n---\n" if new_front else "")
-        text = front + body
-        if front and key:
+        if old.startswith("---\n") and "\n---\n" in old:
+            front = old.split("\n---\n", 1)[0]
+        else:
+            front = "\n".join(filter(None, ["---", self.front()]))
+            if not Note(f"{front}\n---\n").has("date"):
+                front = front.replace("---", f"---\ndate: {self.today.isoformat()}", 1)
+        text = f"{front}\n---\n{body}"
+        if key:
             note = Note(text)
             note.set(key, self.now.strftime(self.cfg["vault"]["modified_format"]))
             text = note.render()
-        self.put(path, text)
+        self.put(self.daily_path, text)
         self.state.data["reminded"] = self.reminded
 
     # ---- entry points
